@@ -1616,12 +1616,11 @@ void jit_brgemm_kernel_t::dot_product(
 }
 
 void jit_brgemm_kernel_t::mmla(ZReg v_acc, ZReg v_a, ZReg v_b) {
-    if (brg.is_bf16) {
-        bfmmla(v_acc.s, v_a.h, v_b.h);
-    } else if (brg.is_int8) {
-        usmmla(v_acc.s, v_a.b, v_b.b);
-    } else {
-        assert(!"unsupported");
+    switch (brg.dt_a) {
+        case data_type::bf16: bfmmla(v_acc.s, v_a.h, v_b.h); break;
+        case data_type::s8: smmla(v_acc.s, v_a.b, v_b.b); break;
+        case data_type::u8: usmmla(v_acc.s, v_a.b, v_b.b); break;
+        default: assert(!"unsupported source data type");
     }
 }
 
@@ -1695,8 +1694,8 @@ void jit_brgemm_kernel_t::compute_int8_compensation(int rd_loop, int bd_b,
 }
 
 // The epilogue subtracts src_zp * sum(B), so a padded A row must contribute
-// src_zp * B to cancel it. A U8 row holds only the low byte of src_zp.
-// Add the missing (src_zp - low_byte) * sum(B) on padded rows.
+// src_zp * B to cancel it. A holds only the low byte of src_zp, interpreted
+// as signed by SMMLA and unsigned by USMMLA. Add the missing contribution.
 void jit_brgemm_kernel_t::compute_int8_compensation_mmla(
         int padded_row, int ld_block2, int b_panel_ld_block2, int rd_chunks) {
     assert(!use_mmla_packed_a);
@@ -1704,8 +1703,7 @@ void jit_brgemm_kernel_t::compute_int8_compensation_mmla(
     const PReg p_padded_row(6);
     Label compensation_done;
     ldr(W_TMP_0, ptr(sp, reg_zp_a_val_offs_));
-    // Clearing the fill byte leaves src_zp - uint8_t(src_zp).
-    and_(W_TMP_0, W_TMP_0, 0xffffff00);
+    sub(W_TMP_0, W_TMP_0, W_TMP_0, brg.dt_a == data_type::s8 ? SXTB : UXTB);
     cbz(W_TMP_0, compensation_done);
     mov(z_ones.b, 1);
     dup(z_residual.s, W_TMP_0);

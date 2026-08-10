@@ -319,6 +319,8 @@ private:
 
     void compute_int8_compensation(int rd_loop, int bd_b, int bd_e,
             int bd_block, int ld_block2, bool is_ld_tail, int vpad);
+    void compute_int8_compensation_mmla(int padded_row, int ld_block2,
+            int b_panel_ld_block2, int rd_chunks);
 
     // Load at most a word from the left hand side for broadcasting
     void load_word_for_bcast(const ZReg &dst, bool is_tail, const XReg &base,
@@ -342,8 +344,10 @@ private:
             const ZReg &z_a_tmp, int bd_block, bool row0_valid,
             bool row1_valid);
     void mmla_load_plain_a(int rd_chunk, int bd_pair, const ZReg &z_a,
-            const ZReg &z_a_tmp, int rd_tail, bool row0_valid, bool row1_valid);
-    void mmla_load_plain_a_row_k16(const ZReg &dst, int row, bool row_valid);
+            const ZReg &z_a_tmp, int rd_tail, bool row0_valid, bool row1_valid,
+            bool zp_padding);
+    void mmla_load_plain_a_row_k16(
+            const ZReg &dst, int row, bool row_valid, bool zp_padding);
     void mmla_load_b(const XReg &b_base, int ld, int z_idx);
 
     // FMLA/DOT
@@ -1490,7 +1494,7 @@ void jit_brgemm_kernel_t::restore_A_B_matrices() {
 
 void jit_brgemm_kernel_t::set_A_B_matrices() {
     if (brg.type == brgemm_addr) {
-        if (brg.brgattr.max_bs > 1) {
+        if (brg.brgattr.max_bs > 1 || vpad_exist) {
             if (brg.layout == brgemm_row_major) {
                 ldr(reg_aux_A,
                         ptr(reg_aux1_batch, GET_OFF_BATCH_ELEMENT(ptr.A)));
@@ -1505,8 +1509,7 @@ void jit_brgemm_kernel_t::set_A_B_matrices() {
                         ptr(reg_aux1_batch, GET_OFF_BATCH_ELEMENT(ptr.A)));
             }
         } else {
-            // for max_batch == 1 we stored A and B pointers at the beginning
-            // of kernel in reg_aux1_A and reg_aux1_B
+            // A single unpadded batch element already has A and B in registers.
             if (brg.layout == brgemm_row_major) {
                 mov(reg_aux_A, reg_aux1_A);
                 mov(reg_aux_B, reg_aux1_B);
@@ -1691,6 +1694,47 @@ void jit_brgemm_kernel_t::compute_int8_compensation(int rd_loop, int bd_b,
     }
 }
 
+// The epilogue subtracts src_zp * sum(B), so a padded A row must contribute
+// src_zp * B to cancel it. A U8 row holds only the low byte of src_zp.
+// Add the missing (src_zp - low_byte) * sum(B) on padded rows.
+void jit_brgemm_kernel_t::compute_int8_compensation_mmla(
+        int padded_row, int ld_block2, int b_panel_ld_block2, int rd_chunks) {
+    assert(!use_mmla_packed_a);
+    const ZReg z_ones(0), z_b0(1), z_b1(2), z_sum0(3), z_residual(4), z_sum1(5);
+    const PReg p_padded_row(6);
+    Label compensation_done;
+    ldr(W_TMP_0, ptr(sp, reg_zp_a_val_offs_));
+    // Clearing the fill byte leaves src_zp - uint8_t(src_zp).
+    and_(W_TMP_0, W_TMP_0, 0xffffff00);
+    cbz(W_TMP_0, compensation_done);
+    mov(z_ones.b, 1);
+    dup(z_residual.s, W_TMP_0);
+
+    // Select lanes 0/1 or 2/3 for the missing row in each 128-bit segment.
+    const int pair = padded_row / mmla_bd_blk();
+    index(z_b0.s, 0, 1);
+    and_(z_b0.s, 2);
+    cmpeq(p_padded_row.s, P_ALL_ONE / T_z, z_b0.s, 2 * (padded_row % 2));
+
+    for (int ld = 0; ld < ld_block2; ++ld) {
+        // Multiplying B by ones sums its columns in native MMLA lane order.
+        uni_clear(z_sum0);
+        uni_clear(z_sum1);
+        for (int chunk = 0; chunk < rd_chunks; ++chunk) {
+            const int b_block = chunk * b_panel_ld_block2 + ld;
+            mmla_load_b(reg_aux_B, b_block, z_b0.getIdx());
+            mmla(z_sum0, z_ones, z_b0);
+            mmla(z_sum1, z_ones, z_b1);
+        }
+        // Add the residual times each column sum only to the missing row.
+        mla(accm_mmla(ld_block2, pair, 2 * ld).s, p_padded_row / T_m, z_sum0.s,
+                z_residual.s);
+        mla(accm_mmla(ld_block2, pair, 2 * ld + 1).s, p_padded_row / T_m,
+                z_sum1.s, z_residual.s);
+    }
+    L(compensation_done);
+}
+
 void jit_brgemm_kernel_t::load_A_word_for_bcast(int32_t &base_offset,
         const ZReg &dst, bool is_tail, const XReg &reg_A_ptr, const int32_t bd,
         const int32_t rd, const XReg &tmp) {
@@ -1793,7 +1837,7 @@ void jit_brgemm_kernel_t::mmla_load_packed_a(int rd_chunk, int bd_pair,
 
 void jit_brgemm_kernel_t::mmla_load_plain_a(int rd_chunk, int bd_pair,
         const ZReg &z_a, const ZReg &z_a_tmp, int rd_tail, bool row0_valid,
-        bool row1_valid) {
+        bool row1_valid, bool zp_padding) {
     const int bd = mmla_bd_blk() * bd_pair;
     const int rd_off = rd_chunk * mmla_rd_chunk_elems();
     const int valid_rd_elems
@@ -1817,7 +1861,12 @@ void jit_brgemm_kernel_t::mmla_load_plain_a(int rd_chunk, int bd_pair,
 
     const auto load_a_row = [&](const ZReg &z, bool row_valid, int row) {
         if (!row_valid) {
-            uni_clear(z);
+            if (zp_padding) {
+                ldr(W_TMP_0, ptr(sp, reg_zp_a_val_offs_));
+                dup(z.b, W_TMP_0);
+            } else {
+                uni_clear(z);
+            }
             return;
         }
 
@@ -1842,14 +1891,20 @@ void jit_brgemm_kernel_t::mmla_load_plain_a(int rd_chunk, int bd_pair,
 
 // Load one K16 row for the caller to pair with another using TRN1/TRN2.
 void jit_brgemm_kernel_t::mmla_load_plain_a_row_k16(
-        const ZReg &dst, int row, bool row_valid) {
+        const ZReg &dst, int row, bool row_valid, bool zp_padding) {
     constexpr int qreg_bytes = 16;
     assert(brg.is_int8 && one_of(brg.isa_impl, sve_128, sve_256));
     assert(mmla_rd_block() * brg.typesize_A == qreg_bytes);
     assert(brg.LDA % mmla_rd_block() == 0);
 
     if (!row_valid) {
-        uni_clear(dst);
+        // Use the low byte of the source ZP for virtual padding, zero otherwise.
+        if (zp_padding) {
+            ldr(W_TMP_0, ptr(sp, reg_zp_a_val_offs_));
+            dup(dst.b, W_TMP_0);
+        } else {
+            uni_clear(dst);
+        }
         return;
     }
 
@@ -1888,7 +1943,9 @@ void jit_brgemm_kernel_t::gemm_microkernel_mmla(bool is_bdb_tail, int ld_block2,
     const int bd_block = (is_bdb_tail) ? brg.bdb_tail : brg.bd_block;
     const int bd_b = nstl::max(0, vpad);
     const int bd_e = nstl::min(bd_block, bd_block + vpad);
-    if (bd_b >= bd_e) return;
+    const bool zp_padding = vpad != 0 && brg.is_int8
+            && brg.zp_type_a == brgemm_broadcast_t::per_tensor;
+    if (bd_b >= bd_e && !zp_padding) return;
 
     const int bd_pair_count = mmla_bd_pairs(bd_block);
     const int rd_tail = is_rd_tail ? brg.rdb_tail : mmla_rd_block();
@@ -1898,6 +1955,14 @@ void jit_brgemm_kernel_t::gemm_microkernel_mmla(bool is_bdb_tail, int ld_block2,
 
     const int tmp_reg_count
             = max_effective_vregs - mmla_bd_blk() * bd_pair_count * ld_block2;
+    if (zp_padding) {
+        assert(tmp_reg_count >= 6 && rd_tail % mmla_rd_chunk_elems() == 0);
+        assert(vpad == 1 || vpad == -1);
+        const int padded_row = vpad > 0 ? 0 : bd_block - 1;
+        compute_int8_compensation_mmla(
+                padded_row, ld_block2, b_panel_ld_block2, rd_chunks);
+    }
+
     const int all_a_reg_count = rd_chunks * bd_pair_count;
     const bool all_a_in_regs
             = all_a_reg_count + mmla_ld_regs_per_block() <= tmp_reg_count;
@@ -1919,7 +1984,7 @@ void jit_brgemm_kernel_t::gemm_microkernel_mmla(bool is_bdb_tail, int ld_block2,
         const int bd = mmla_bd_blk() * bd_pair;
         if (!use_mmla_packed_a) {
             mmla_load_plain_a(rd_chunk, bd_pair, z_a, z_a_tmp, rd_tail,
-                    row_valid(bd), row_valid(bd + 1));
+                    row_valid(bd), row_valid(bd + 1), zp_padding);
         } else {
             mmla_load_packed_a(rd_chunk, bd_pair, z_a, z_a_tmp, bd_block,
                     row_valid(bd), row_valid(bd + 1));
@@ -1952,8 +2017,9 @@ void jit_brgemm_kernel_t::gemm_microkernel_mmla(bool is_bdb_tail, int ld_block2,
         for (int bd_pair = 0; bd_pair < bd_pair_count; ++bd_pair) {
             const int bd = mmla_bd_blk() * bd_pair;
             const ZReg lo(bd_pair), hi(bd_pair_count + bd_pair), tmp(tmp_reg_0);
-            mmla_load_plain_a_row_k16(tmp, bd, row_valid(bd));
-            mmla_load_plain_a_row_k16(hi, bd + 1, row_valid(bd + 1));
+            mmla_load_plain_a_row_k16(tmp, bd, row_valid(bd), zp_padding);
+            mmla_load_plain_a_row_k16(
+                    hi, bd + 1, row_valid(bd + 1), zp_padding);
             // Pair the low eight bytes of both rows, then the high eight.
             trn1(lo.d, tmp.d, hi.d);
             trn2(hi.d, tmp.d, hi.d);
@@ -2326,7 +2392,8 @@ void jit_brgemm_kernel_t::ldb_loop(int bd_block2, bool is_bdb_tail,
             restore_A_B_matrices();
 
             if (brg.req_s8s8_compensation) { assert(!"unsupported\n"); }
-            if (need_comp_pads && brg.zp_type_a != brgemm_broadcast_t::none) {
+            if (!use_mmla && need_comp_pads
+                    && brg.zp_type_a != brgemm_broadcast_t::none) {
                 str(reg_bdb_loop, ptr(sp, reg_bdb_loop_offs_));
                 const auto reg32_scratch = WReg(reg_zp_a_input_shift.getIdx());
                 mov(z_one_bytes().b, 1);
@@ -2670,6 +2737,16 @@ void jit_brgemm_kernel_t::generate() {
 
     vpad_exist
             = brg.brgattr.max_top_vpad > 0 || brg.brgattr.max_bottom_vpad > 0;
+
+    // Source zero-point compensation uses exactly one of these paths:
+    // - In the K loop (DOT with req_cal_comp_pads): subtract src_zp * B
+    //   for valid rows only.
+    // - In the epilogue (DOT or MMLA): subtract src_zp * sum(B) using
+    //   precomputed weight sums.
+    //
+    // The precomputed sums include weights for virtual padding. To make
+    // padded rows contribute zero, DOT adds back src_zp * B. MMLA fills A
+    // with the low byte of src_zp and adds any residual separately.
     const bool has_int8_compensation = brg.req_s8s8_compensation
             || brg.zp_type_a != brgemm_broadcast_t::none;
     need_comp_pads

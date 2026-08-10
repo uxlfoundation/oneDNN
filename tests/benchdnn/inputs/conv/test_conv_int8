@@ -17,3 +17,12 @@
 
 # 1x1 with a source zero point.
 --reset --impl=brgconv --dir=FWD_I --dt=u8:s8:f32 --stag=axb --dtag=axb --attr-zero-points=src:common:3 mb1ic72ih20oc64oh20kh1
+
+# 5x3 stride-2 with a source zero point above the u8 range. IC72 allows
+# MMLA and IC68 keeps DOT; both use the padding compensation kernel.
+--reset --impl=brgconv --dir=FWD_I --dt=u8:s8:f32 --stag=axb --dtag=axb --attr-zero-points=src:common:300
+mb1ic72ih33iw15oc64oh17ow8kh5kw3sh2sw2ph2pw1
+mb1ic68ih33iw15oc64oh17ow8kh5kw3sh2sw2ph2pw1
+
+# Single-pixel output with horizontal-only padding and a source zero point.
+--reset --impl=brgconv --dir=FWD_I --dt=u8:s8:f32 --stag=axb --dtag=axb --attr-zero-points=src:common:3 mb1ic24ih1iw1oc64oh1ow1kh1kw3ph0pw1

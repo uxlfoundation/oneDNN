@@ -738,6 +738,12 @@ status_t brgemm_desc_finalize(brgemm_desc_t *brg) {
     if (!brg->can_dispatch_uker() && !base_ker_d_stride_ok())
         return status::unimplemented;
 
+    // The workspace layout is derived from the blocking, so it can only be
+    // built once blocking is final. Nothing may query the workspace before
+    // this point; brgemm_desc_t::get_wsp_base_offset() and friends assert on
+    // that.
+    CHECK(brg->init_wsp_offsets());
+
     return status::success;
 }
 

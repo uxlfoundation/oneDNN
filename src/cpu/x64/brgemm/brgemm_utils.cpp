@@ -77,6 +77,8 @@ void init_common_conf(brgemm_desc_t *brg, brgemm_batch_kind_t type, float alpha,
     brg->beta = beta;
     brg->alpha = alpha;
     brg->type = type;
+    // Re-initialization invalidates any previously finalized WSP layout.
+    brg->wsp_initialized_ = false;
     brg->with_bias = false;
     brg->with_eltwise = false;
     brg->with_sum = false;

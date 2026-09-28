@@ -17,6 +17,8 @@
 #ifndef CPU_X64_BRGEMM_BRGEMM_TYPES_HPP
 #define CPU_X64_BRGEMM_BRGEMM_TYPES_HPP
 
+#include <limits>
+
 #include "common/primitive_attr.hpp"
 #include "cpu/platform.hpp"
 #include "cpu/x64/cpu_isa_traits.hpp"
@@ -280,6 +282,7 @@ struct brgemm_desc_t {
     dim_t LDD = 0;
 
     bool fused_copy_a = false;
+
     // we use two isa_ variables
     // isa_user to store the user provided isa value
     // isa_impl to store actual implementation. This can change until the kernel
@@ -715,13 +718,30 @@ struct brgemm_desc_t {
                 brgemm_hint_mem_advice_A_B);
     }
 
+    // ACE-specific transform caching.
+    //
+    // `save_transform_A()` / `save_transform_B()` describe the *generic* AMX
+    // convert path, where a transformed tile is parked inside the convert
+    // region (see `wsp_convert`). ACE instead keeps A transformed in its own
+    // WSP region (`wsp_a_transform`), which is sized from the predicate
+    // below. Every ACE code path that addresses `wsp_a_transform` must use
+    // `ace_save_transform_A()`, never `save_transform_A()`
+    bool ace_save_transform_A() const noexcept {
+        return is_ace() && save_transform_A();
+    }
+
     dim_t get_convert_wsp_buffer_size() const noexcept {
         if (!is_input_convert()) return 0;
-        const dim_t n_bdb = bd_block2;
-        const dim_t n_rdb = rdb + (rdb_tail != 0);
-        const dim_t n_ldb = ldb + (ldb_tail != 0);
-        const dim_t downcvt_tiles = brgattr.max_bs * n_rdb * (n_bdb + n_ldb);
-        return downcvt_tiles * tilesize;
+        if (!save_transform_A() && !save_transform_B()) return tilesize;
+
+        const dim_t n_rdb = all_rdb();
+        const dim_t atiles
+                = save_transform_A() ? brgattr.max_bs * n_rdb * bd_block2 : 1;
+        const dim_t btiles = save_transform_B()
+                ? brgattr.max_bs * n_rdb * (ldb + (ldb_tail != 0))
+                : 1;
+        const dim_t total_tiles = atiles + btiles;
+        return total_tiles * tilesize;
     }
 
     dim_t get_fused_copy_a_wsp_buffer_size() const noexcept {
@@ -750,23 +770,97 @@ struct brgemm_desc_t {
         return bd_block2 * ace_transformed_A_bd_block_size();
     }
 
-    dim_t get_wsp_buffer_size() const noexcept {
-        dim_t sz = 0;
-        if (is_ace()) {
-            // ACE transforms and caches A only; B is consumed directly from
-            // its source matrix by the ZMM load path. No C tile area is
-            // reserved either, ACE reads accumulators out with tilemovrow.
-            if (save_transform_A())
-                sz = static_cast<dim_t>(ace_transformed_A_bd_block2_size())
-                        * brgattr.max_bs * all_rdb();
-        } else if (is_tmm) {
-            sz = get_num_C_tiles() * tilesize; // postops buffer
-            sz += get_convert_wsp_buffer_size();
-            if (amx_wary_k_tail()) sz += tilesize;
-            sz += get_fused_copy_a_wsp_buffer_size();
+    // ========================= Workspace (WSP) layout ======================
+    //
+    // Every tile kernel (AMX and ACE) receives one per-thread scratch buffer
+    // through `brgemm_kernel_params_t::ptr_buf`; the uker keeps its base in
+    // `reg_buf`. The buffer is a concatenation of the regions below, laid out
+    // in enum order. `init_wsp_offsets()` is the single place that sizes and
+    // orders them; every consumer must address a region as
+    // `reg_buf + get_wsp_base_offset(<kind>)` and never re-derive an offset
+    // by summing sizes locally.
+    //
+    //   0                                                 wsp_size
+    //   +----------+-------------+---------+--------+----------+
+    //   | C tiles  | A transform | convert | wary   | fused    |
+    //   |          |    (ACE)    |         | K tail | copy A   |
+    //   +----------+-------------+---------+--------+----------+
+
+    enum wsp_buffer_t {
+        wsp_c_tiles = 0,
+        wsp_a_transform,
+        wsp_convert,
+        wsp_wary_k_tail,
+        wsp_fused_copy_a,
+        wsp_num_buffers,
+    };
+
+    int wsp_offsets_[wsp_num_buffers + 1] = {0};
+    bool wsp_initialized_ = false;
+
+    dim_t get_wsp_buffer_kind_size(int kind) const noexcept {
+        switch (kind) {
+            case wsp_c_tiles:
+                return is_ace()
+                        ? 0
+                        : static_cast<dim_t>(get_num_C_tiles()) * tilesize;
+            case wsp_a_transform:
+                return ace_save_transform_A()
+                        ? static_cast<dim_t>(ace_transformed_A_bd_block2_size())
+                                * brgattr.max_bs * all_rdb()
+                        : 0;
+            case wsp_convert: return get_convert_wsp_buffer_size();
+            case wsp_wary_k_tail: return amx_wary_k_tail() ? tilesize : 0;
+            case wsp_fused_copy_a: return get_fused_copy_a_wsp_buffer_size();
+            default: assert(!"unknown WSP buffer kind"); return 0;
         }
-        return sz;
     }
+
+    status_t init_wsp_offsets() {
+        wsp_initialized_ = false;
+
+        dim_t offsets[wsp_num_buffers + 1] = {0};
+        if (is_tmm) {
+            for (int i = 0; i < wsp_num_buffers; i++) {
+                const dim_t sz = get_wsp_buffer_kind_size(i);
+                assert(sz >= 0);
+                // Every region starts 64B-aligned so consumers can use plain
+                // vmovups/tilestored against the region base.
+                offsets[i + 1] = offsets[i] + dnnl::impl::utils::rnd_up(sz, 64);
+            }
+        }
+
+        // Kernels fold the offsets into EVEX displacements, which are signed
+        // 32-bit immediates, so a workspace that does not fit is rejected
+        // before anything is stored.
+        if (offsets[wsp_num_buffers] > std::numeric_limits<int32_t>::max())
+            return status::unimplemented;
+
+        for (int i = 0; i <= wsp_num_buffers; i++)
+            wsp_offsets_[i] = static_cast<int>(offsets[i]);
+        wsp_initialized_ = true;
+        return status::success;
+    }
+
+    // Byte displacement of `kind` from the start of the workspace.
+    int get_wsp_base_offset(int kind) const noexcept {
+        assert(wsp_initialized_);
+        assert(kind >= 0 && kind < wsp_num_buffers);
+        return wsp_offsets_[kind];
+    }
+
+    int get_wsp_size(int kind) const noexcept {
+        assert(wsp_initialized_);
+        assert(kind >= 0 && kind < wsp_num_buffers);
+        return wsp_offsets_[kind + 1] - wsp_offsets_[kind];
+    }
+
+    dim_t get_wsp_buffer_size() const noexcept {
+        assert(wsp_initialized_);
+        return wsp_offsets_[wsp_num_buffers];
+    }
+
+    bool is_wsp_initialized() const noexcept { return wsp_initialized_; }
 
     // A class version of the `static` version of the function.
     // Note: used in benchdnn only, not used inside the library.

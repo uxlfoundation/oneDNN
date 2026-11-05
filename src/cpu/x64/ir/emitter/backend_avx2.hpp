@@ -70,7 +70,9 @@ struct avx2_backend_t {
     void vload(int d, int base, dim_t disp, data_type_t mem_dt,
             data_type_t reg_dt, mem_hint_t /*hint*/) {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
-        if (mem_dt == data_type::f32 && reg_dt == data_type::f32)
+        if (mem_dt == reg_dt
+                && utils::one_of(
+                        reg_dt, data_type::f32, data_type::s8, data_type::u8))
             gen().vmovups(Xbyak::Ymm(d), addr);
         else { JIT_ASSERT(!"vload: dtype not implemented"); }
     }
@@ -102,11 +104,22 @@ struct avx2_backend_t {
         else { JIT_ASSERT(!"vstore_scalar: dtype not implemented"); }
     }
 
-    // Load one element and replicate it across `dst`. An s32, s8, or u8
-    // element is converted to f32.
+    // Broadcast one element or a dword group. Partial groups are zero-padded.
+    // Only single elements are converted to f32.
     void vload_bcast(int d, int base, dim_t disp, data_type_t mem_dt,
-            data_type_t reg_dt) {
+            data_type_t reg_dt, int group, int n) {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
+        if (group > 1) {
+            const int size = int(types::data_type_size(mem_dt));
+            JIT_ASSERT(mem_dt == reg_dt && group * size == 4);
+            if (n == group) {
+                gen().vpbroadcastd(Xbyak::Ymm(d), addr);
+            } else {
+                gen().load_bytes(Xbyak::Xmm(d), addr, n * size);
+                gen().vpbroadcastd(Xbyak::Ymm(d), Xbyak::Xmm(d));
+            }
+            return;
+        }
         if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vbroadcastss(Xbyak::Ymm(d), addr);
         } else if (mem_dt == data_type::s32 && reg_dt == data_type::f32) {
@@ -137,7 +150,6 @@ struct avx2_backend_t {
         else { JIT_ASSERT(!"vmul: dtype not implemented"); }
     }
 
-    // dst += a * b. The multiplicand dtype `src_dt` selects the instruction.
     // f32 inputs use `vfmadd231ps`. The accumulator (dst) is always f32.
     void vdot(int d, int a, int b, data_type_t src_dt) {
         if (src_dt == data_type::f32)
@@ -184,17 +196,19 @@ struct avx2_backend_t {
         gen().vmovups(Xbyak::Ymm(d), gen().ptr[gen().rip + lbl]);
     }
 
-    // Load the elements selected by `mask` and zero the rest of `dst`. There is
-    // no hinted form, as for `vload`.
+    // Each mask lane selects one f32 element or one dword group.
+    // Inactive lanes read as zero.
     void vload_masked(int d, int base, dim_t disp, int mask, data_type_t mem_dt,
-            data_type_t reg_dt, mem_hint_t /*hint*/) {
+            data_type_t reg_dt, mem_hint_t /*hint*/, int group) {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
 
-        if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
+        if (group > 1) {
+            JIT_ASSERT(mem_dt == reg_dt
+                    && group * types::data_type_size(mem_dt) == 4);
+            gen().vpmaskmovd(Xbyak::Ymm(d), Xbyak::Ymm(mask), addr);
+        } else if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vmaskmovps(Xbyak::Ymm(d), Xbyak::Ymm(mask), addr);
         } else {
-            // vmaskmovps applies only to f32. Other precisions need a different
-            // mechanism here.
             JIT_ASSERT(!"vload_masked: dtype not implemented");
         }
     }

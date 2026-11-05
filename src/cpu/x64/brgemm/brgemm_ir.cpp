@@ -599,7 +599,7 @@ void emit_batch_level(ir::ir_t &ir, const conf_t &cfg,
 // type of the value in memory.
 ir::vreg_t load_common(ir::ir_t &ir, ir::vreg_t ptr, data_type_t mem_dt) {
     const ir::vreg_t v = ir.new_vec(data_type::f32);
-    ir.vload_bcast(v, ptr, 0, mem_dt);
+    ir.vload_bcast(v, ptr, 0, mem_dt, 1, 1);
     return v;
 }
 

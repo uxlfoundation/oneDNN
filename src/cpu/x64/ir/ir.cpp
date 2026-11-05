@@ -147,10 +147,13 @@ void ir_t::vstore_scalar(
     ops_.push_back(op);
 }
 
-void ir_t::vload_bcast(
-        vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt) {
+void ir_t::vload_bcast(vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt,
+        int group, int n) {
+    assert(n > 0 && n <= group);
     op_t op;
     op.kind = op_kind_t::vload_bcast;
+    op.group = group;
+    op.imm = n;
     op.dst = dst;
     op.mem.base = base;
     op.mem.disp = disp;
@@ -202,11 +205,13 @@ void ir_t::set_mask_imm(vreg_t mask, int n_elems) {
 }
 
 void ir_t::vload_masked(vreg_t dst, vreg_t base, dim_t disp, vreg_t mask,
-        data_type_t mem_dt, mem_hint_t hint) {
+        data_type_t mem_dt, mem_hint_t hint, int group) {
     assert(mask != vreg_t::none && "vload_masked: mask is required");
+    assert(group > 0);
 
     op_t op;
     op.kind = op_kind_t::vload_masked;
+    op.group = group;
     op.dst = dst;
     op.s1 = mask;
     op.mem.base = base;

@@ -375,7 +375,7 @@ void emit_bcast_load(ir::ir_t &ir, ir::vreg_t dst, ir::vreg_t base, dim_t disp,
     if (n_elems == 1)
         ir.vload_scalar(dst, base, disp, mem_dt);
     else
-        ir.vload_bcast(dst, base, disp, mem_dt);
+        ir.vload_bcast(dst, base, disp, mem_dt, 1, 1);
 }
 
 // Creates the accumulators of an M block covering `rows` outputs and seeds
@@ -633,7 +633,7 @@ void emit_microkernel(ir::ir_t &ir, const brgemv_ir_conf_t &cfg,
         ir::vreg_t a_ptr, ir::vreg_t x_ptr) {
     const ir::vreg_t x = ir.new_vec(cfg.dt_x_reg);
     const ir::vreg_t a = ir.new_vec(cfg.dt_a_reg);
-    ir.vload_bcast(x, x_ptr, 0, cfg.dt_x);
+    ir.vload_bcast(x, x_ptr, 0, cfg.dt_x, 1, 1);
     for (int acc_idx = 0; acc_idx < (int)acc.size(); acc_idx++) {
         const dim_t a_off = acc_off(cfg, acc_idx, cfg.dt_sz_a);
         if (cfg.pf_a_off > 0)

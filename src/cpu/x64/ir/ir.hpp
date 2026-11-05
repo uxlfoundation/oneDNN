@@ -125,9 +125,10 @@ enum class op_kind_t {
     vload_scalar,
     // [base + disp] = s0 (store one element)
     vstore_scalar,
-    // dst = broadcast([base + disp]) (load one element, replicated across dst)
+    // Broadcast a group of elements. Load n and zero the rest of the group.
     vload_bcast,
-    // dst += sum_{i=0}^{N-1} (s0[i] * s1[i]), where N is the dot length
+    // Per lane, dst += sum_{i=0}^{N-1} (s0[i] * s1[i]). N is 1 for f32,
+    // 2 for bf16 and 4 for u8/s8 in either order.
     vdot,
     // dst += s0 (vector add)
     vadd,
@@ -151,8 +152,8 @@ enum class op_kind_t {
 
     // Masked vector load/store
     //
-    // dst = [base + disp] under the mask vreg s1. Masked-out elements read as
-    // zero.
+    // dst = [base + disp] under mask s1. One bit per group of elements.
+    // Masked-out groups read as zero.
     vload_masked,
     // [base + disp] = s0 under the mask vreg s1.
     vstore_masked,
@@ -263,6 +264,7 @@ enum class prefetch_kind_t { t0, t1, write };
 //         * mov_imm        -> literal constant
 //         * loop_begin     -> loop trip count
 //         * set_mask_imm   -> active element count
+//         * vload_bcast    -> elements loaded per group
 //         * inject_postops -> index into inject_postops_args()
 //         * if_begin       -> right-hand side of the comparison when s1 is
 //                             none
@@ -291,6 +293,7 @@ struct op_t {
     int match = -1;
     cmp_t cmp = cmp_t::eq;
     bool init_is_reg = false;
+    int group = 1;
 };
 
 // Metadata for virtual registers that contains the register kind and the
@@ -405,7 +408,8 @@ struct DNNL_API ir_t {
     void vstore(vreg_t base, dim_t disp, vreg_t src, data_type_t mem_dt);
     void vload_scalar(vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt);
     void vstore_scalar(vreg_t base, dim_t disp, vreg_t src, data_type_t mem_dt);
-    void vload_bcast(vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt);
+    void vload_bcast(vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt,
+            int group, int n);
     void vdot(vreg_t dst, vreg_t a, vreg_t b);
     void vadd(vreg_t dst, vreg_t src);
     void vmul(vreg_t dst, vreg_t src);
@@ -418,7 +422,8 @@ struct DNNL_API ir_t {
     // for a full vector and `vload_scalar`/`vstore_scalar` for one element,
     // since neither needs a mask register.
     void vload_masked(vreg_t dst, vreg_t base, dim_t disp, vreg_t mask,
-            data_type_t mem_dt, mem_hint_t hint = mem_hint_t::none);
+            data_type_t mem_dt, mem_hint_t hint = mem_hint_t::none,
+            int group = 1);
     void vstore_masked(vreg_t base, dim_t disp, vreg_t src, vreg_t mask,
             data_type_t mem_dt);
 

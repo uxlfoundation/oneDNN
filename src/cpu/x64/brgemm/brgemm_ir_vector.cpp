@@ -99,7 +99,7 @@ struct vector_compute_path_t : public compute_path_t {
             int n_pf_b = 0;
             for (int bd = 0; bd < blk.bd_block; bd++) {
                 ir.vload_bcast(a, a_ptr, cfg.a_off(blk.bd_start + bd, rd_pos),
-                        cfg.compute_path.dt_a);
+                        cfg.compute_path.dt_a, 1, 1);
                 if (n_pf_b < blk.ld_block2) {
                     // The prefetch address is one K block past the B loads, so
                     // it can be outside B. `check_displacements()` does not

@@ -1264,6 +1264,19 @@ status_t jit_sve_1x1_conv_kernel_t<isa>::init_conf(jit_1x1_conv_conf_t &jcp,
         jcp.load_loop_iter_step = jcp.oc_block;
 
         /* --- */
+
+        // Parallelization overhead dominates small BWD_W problems.
+        // The channel and multiply-accumulate (MAC) limits are empirical;
+        // larger weight tensors can benefit from threading even with a short
+        // reduction dimension. Round channels to SIMD width to account for the
+        // cost of tails.
+        const dim_t work_ic = utils::rnd_up(jcp.ic, simd_w);
+        const dim_t work_oc = utils::rnd_up(jcp.oc, simd_w);
+        if (jcp.mb == 1 && work_ic <= 64 && work_oc <= 64) {
+            const dim_t macs = static_cast<dim_t>(jcp.mb) * work_ic * work_oc
+                    * jcp.od * jcp.oh * jcp.ow;
+            if (macs <= 64 * 1024) jcp.nthr = 1;
+        }
         balance(jcp);
 
         load_blocking = div_up(jcp.load_dim, jcp.load_block);

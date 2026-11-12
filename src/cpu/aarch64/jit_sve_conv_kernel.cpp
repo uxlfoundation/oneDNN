@@ -4393,6 +4393,19 @@ status_t jit_sve_conv_bwd_weights_kernel_f32_t<isa>::init_conf(
             && jcp.oc <= diff_weights_d.padded_dims()[with_groups + 0];
     if (!args_ok) return status::unimplemented;
 
+    // Match the small-problem thread cap in the specialized 1x1 BWD_W
+    // kernel, since this implementation can also handle those convolutions.
+    const dim_t work_ic = utils::rnd_up(jcp.ic, jcp.simd_w);
+    const dim_t work_oc = utils::rnd_up(jcp.oc, jcp.simd_w);
+    const bool is_dense_1x1 = everyone_is(1, jcp.kd, jcp.kh, jcp.kw,
+            jcp.stride_d, jcp.stride_h, jcp.stride_w);
+    if (jcp.ngroups == 1 && jcp.mb == 1 && work_ic <= 64 && work_oc <= 64
+            && is_dense_1x1) {
+        const dim_t macs = static_cast<dim_t>(jcp.mb) * work_ic * work_oc
+                * jcp.od * jcp.oh * jcp.ow;
+        if (macs <= 64 * 1024) jcp.nthr = jcp.aligned_threads = 1;
+    }
+
     int nthr, nthr_mb, nthr_g, nthr_oc_b, nthr_ic_b;
     if (jcp.harness == harness_nxc) {
         // The harness_nxc is quite different from the other kernels. The

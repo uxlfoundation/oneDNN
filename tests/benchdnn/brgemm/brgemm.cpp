@@ -171,6 +171,11 @@ dnnl_status_t brgemm_attr_init(
         PROCESS_SETTING_KEY_VAL(hint_prfB.dist2, hint_prfB_dist2);
         PROCESS_SETTING_KEY_VAL(hint_prfC.dist1, hint_prfC_dist1);
         PROCESS_SETTING_KEY_VAL(hint_prfC.dist2, hint_prfC_dist2);
+#if defined(brg_x64)
+        // Sprinkled prefetch exists only in the x64 brgemm.
+        PROCESS_SETTING_KEY_VAL(hint_prfA.sprinkled, hint_prfA_sprinkled);
+        PROCESS_SETTING_KEY_VAL(hint_prfB.sprinkled, hint_prfB_sprinkled);
+#endif
 
 #undef PROCESS_SETTING_KEY_VAL
 #undef PROCESS_KEY_VAL

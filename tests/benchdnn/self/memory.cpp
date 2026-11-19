@@ -76,9 +76,55 @@ static int check_init_md_status() {
     return OK;
 }
 
+#if DNNL_EXPERIMENTAL_GROUPED_MEMORY
+static int check_logical_dims() {
+    // A grouped md has `total` at the variable dim, and a mask over it drops G
+    dnnl_dims_t var_m_dims = {4, DNNL_VARIABLE_DIM_VAL, 32};
+    benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> var_m;
+    SELF_CHECK_EQ(
+            dnn_mem_t::init_grouped_md(var_m, 3, var_m_dims, dnnl_f32, 16),
+            dnnl_success);
+    dnnl_dims_t dims {};
+    int mask = 3;
+    get_logical_dims(var_m, dims, mask);
+    SELF_CHECK_EQ(dims[0], 4);
+    SELF_CHECK_EQ(dims[1], 16);
+    SELF_CHECK_EQ(dims[2], 32);
+    SELF_CHECK_EQ(mask, 2);
+    mask = 5;
+    get_logical_dims(var_m, dims, mask);
+    SELF_CHECK_EQ(mask, 5);
+
+    dnnl_dims_t var_k_dims = {4, 24, DNNL_VARIABLE_DIM_VAL};
+    benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> var_k;
+    SELF_CHECK_EQ(
+            dnn_mem_t::init_grouped_md(var_k, 3, var_k_dims, dnnl_f32, 128),
+            dnnl_success);
+    mask = 7;
+    get_logical_dims(var_k, dims, mask);
+    SELF_CHECK_EQ(dims[1], 24);
+    SELF_CHECK_EQ(dims[2], 128);
+    SELF_CHECK_EQ(mask, 6);
+
+    // Dense mds are as is
+    dnnl_dims_t dense_dims = {4, 16, 32};
+    benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> dense;
+    SELF_CHECK_EQ(dnn_mem_t::init_md(dense, 3, dense_dims, dnnl_f32, tag::abx),
+            dnnl_success);
+    mask = 7;
+    get_logical_dims(dense, dims, mask);
+    SELF_CHECK_EQ(dims[1], 16);
+    SELF_CHECK_EQ(mask, 7);
+    return OK;
+}
+#endif
+
 void memory() {
     RUN(check_bool_operator());
     RUN(check_init_md_status());
+#if DNNL_EXPERIMENTAL_GROUPED_MEMORY
+    RUN(check_logical_dims());
+#endif
 }
 
 } // namespace self

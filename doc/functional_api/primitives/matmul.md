@@ -565,7 +565,6 @@ The following are supported:
   the grouped dst, and the layout must be the default one.
 
 - Bias (variable-M variant only) supports per-group shape `[num_groups, 1, N]`.
-- Only default attributes are supported for the variable-K variant.
 - Runtime dimensions and strides are not supported.
 - Supported on CPU and GPU engines.
 - On AMD Zen CPUs, the optimized grouped matmul for `f16` source and weights

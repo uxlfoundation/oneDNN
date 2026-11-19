@@ -795,11 +795,12 @@ benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> dnn_mem_t::init_host_scalar_md(
 dnnl_status_t dnn_mem_t::init_grouped_md(
         benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> &md_out, int ndims,
         const dnnl_dims_t dims, dnnl_data_type_t data_type, dnnl_dim_t total,
-        dnnl_data_type_t offsets_dt) {
+        const dims_t &strides, dnnl_data_type_t offsets_dt) {
     dnnl_memory_desc_t md {};
 #if DNNL_EXPERIMENTAL_GROUPED_MEMORY
-    DNN_SAFE_STATUS(dnnl_memory_desc_create_with_grouped_encoding(
-            &md, ndims, dims, data_type, total, nullptr, offsets_dt));
+    DNN_SAFE_STATUS(dnnl_memory_desc_create_with_grouped_encoding(&md, ndims,
+            dims, data_type, total, strides.empty() ? nullptr : strides.data(),
+            offsets_dt));
 #endif
     md_out.reset(md);
     return dnnl_success;

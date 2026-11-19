@@ -76,9 +76,50 @@ static int check_init_md_status() {
     return OK;
 }
 
+#if DNNL_EXPERIMENTAL_GROUPED_MEMORY
+static int check_logical_dims() {
+    // A grouped md has `total` at the variable dim, and G = 1 for a mask over it
+    dnnl_dims_t var_m_dims = {4, DNNL_VARIABLE_DIM_VAL, 32};
+    benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> var_m;
+    SELF_CHECK_EQ(
+            dnn_mem_t::init_grouped_md(var_m, 3, var_m_dims, dnnl_f32, 16),
+            dnnl_success);
+    dnnl_dims_t dims {};
+    get_logical_dims(var_m, dims, 3);
+    SELF_CHECK_EQ(dims[0], 1);
+    SELF_CHECK_EQ(dims[1], 16);
+    SELF_CHECK_EQ(dims[2], 32);
+    get_logical_dims(var_m, dims, 5);
+    SELF_CHECK_EQ(dims[0], 4);
+
+    dnnl_dims_t var_k_dims = {4, 24, DNNL_VARIABLE_DIM_VAL};
+    benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> var_k;
+    SELF_CHECK_EQ(
+            dnn_mem_t::init_grouped_md(var_k, 3, var_k_dims, dnnl_f32, 128),
+            dnnl_success);
+    get_logical_dims(var_k, dims, 7);
+    SELF_CHECK_EQ(dims[0], 1);
+    SELF_CHECK_EQ(dims[1], 24);
+    SELF_CHECK_EQ(dims[2], 128);
+
+    // Dense mds are as is
+    dnnl_dims_t dense_dims = {4, 16, 32};
+    benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> dense;
+    SELF_CHECK_EQ(dnn_mem_t::init_md(dense, 3, dense_dims, dnnl_f32, tag::abx),
+            dnnl_success);
+    get_logical_dims(dense, dims, 7);
+    SELF_CHECK_EQ(dims[0], 4);
+    SELF_CHECK_EQ(dims[1], 16);
+    return OK;
+}
+#endif
+
 void memory() {
     RUN(check_bool_operator());
     RUN(check_init_md_status());
+#if DNNL_EXPERIMENTAL_GROUPED_MEMORY
+    RUN(check_logical_dims());
+#endif
 }
 
 } // namespace self

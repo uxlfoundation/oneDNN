@@ -313,7 +313,7 @@ static const std::string help_bia_mask
           "which bias dimensions coincide with C matrix dimensions, when `1` "
           "is on a correspondent dimension.\n    Note: for grouped matmul "
           "(--grouped) only `bia_mask=2` (N-only) is supported; the bias "
-          "shape becomes `[G, N]` (one value per column per expert). The "
+          "shape becomes `[G, 1, N]` (one value per column per expert). The "
           "variable K variant takes no bias.\n";
 
 static const std::string help_runtime_dims_masks

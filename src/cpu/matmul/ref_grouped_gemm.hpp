@@ -35,9 +35,9 @@ namespace impl {
 namespace cpu {
 namespace matmul {
 
-// Two grouped matmul patterns are supported:
-// 2D grouped src (variable M) x 3D dense wei -> 2D grouped dst (variable M)
-// 2D grouped src (variable K) x 2D grouped wei (variable M) -> dense 3D dst
+// Two grouped matmul patterns are supported, `*` is the variable dim:
+// grouped src {G, *, K} x dense wei [G, K, N] -> grouped dst {G, *, N}
+// grouped src {G, M, *} x grouped wei {G, *, N} -> dense dst [G, M, N]
 struct ref_grouped_t : public primitive_t {
     struct pd_t : public cpu_matmul_pd_t {
         using cpu_matmul_pd_t::cpu_matmul_pd_t;
@@ -105,18 +105,9 @@ struct ref_grouped_t : public primitive_t {
             VDISPATCH_MATMUL(ref_post_ops_t::post_ops_ok(attr()->post_ops_),
                     VERBOSE_UNSUPPORTED_POSTOP);
 
-            // Resolve format_any for dense binary post-ops
-            const auto &po = attr()->post_ops_;
-            for (int i = 0; i < po.len(); ++i) {
-                auto &e = attr_.post_ops_.entry_[i];
-                if (e.is_binary()) {
-                    const memory_desc_wrapper src1_d(e.binary.src1_desc);
-                    if (src1_d.format_any()) {
-                        CHECK(memory_desc_init_by_strides(
-                                e.binary.src1_desc, nullptr));
-                    }
-                }
-            }
+            // A dense binary src1 is [G, 1, 1], so `any` resolves to plain
+            VDISPATCH_MATMUL_SC(attr_.post_ops_.set_default_formats(dst_md(0)),
+                    VERBOSE_UNSUPPORTED_POSTOP);
 
             return status::success;
         }

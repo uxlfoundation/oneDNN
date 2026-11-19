@@ -234,15 +234,21 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
         }
     }
 
+    // Attribute masks of a grouped matmul are over the 3D dims of the
+    // operands, e.g., dst {G, M, N}, while prb_t has no G
     attr_args_t attr_args;
-    DNN_SAFE_STATUS(attr_args.prepare_post_ops_mds(
-            prb->attr, prb->ndims, prb->dst_dims.data()));
+    const bool grouped = prb->sparse_options.is_grouped(DNNL_ARG_SRC);
+    const int attr_ndims = grouped ? 3 : prb->ndims;
+    const dnnl_dims_t dst_dims_3d
+            = {prb->sparse_options.get_group_count(), prb->m, prb->n};
+    DNN_SAFE_STATUS(attr_args.prepare_post_ops_mds(prb->attr, attr_ndims,
+            grouped ? dst_dims_3d : prb->dst_dims.data()));
 
     const auto overload_quant_mask = [&](policy_t policy, int arg) {
         // Overload PER_OC/PER_OCIC mask definition for batched cases.
         if (policy == policy_t::PER_OC || policy == policy_t::PER_OCIC) {
-            int mask = 1 << (prb->ndims - 1);
-            if (policy == policy_t::PER_OCIC) mask += 1 << (prb->ndims - 2);
+            int mask = 1 << (attr_ndims - 1);
+            if (policy == policy_t::PER_OCIC) mask += 1 << (attr_ndims - 2);
             attr_args.prepare_quant(prb->attr, arg, mask);
         }
     };
@@ -263,7 +269,7 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
 
     benchdnn_dnnl_wrapper_t<dnnl_primitive_attr_t> dnnl_attr;
     DNN_SAFE_STATUS(
-            create_dnnl_attr(dnnl_attr, prb->attr, attr_args, prb->ndims));
+            create_dnnl_attr(dnnl_attr, prb->attr, attr_args, attr_ndims));
 
 #ifdef BENCHDNN_INTEL_GPU_KERNEL_OVERRIDE
     // GPU-only internal attribute; skipped for cpu (e.g. prim_ref) engines.
@@ -851,14 +857,26 @@ void prb_t::skip_invalid(res_t *res) const {
         }
     }
 
-    // Grouped binary post-op operands are not created by benchdnn yet
-    if (prb->sparse_options.is_grouped(DNNL_ARG_SRC)
-            && prb->attr.post_ops.binary_index() != -1) {
-        BENCHDNN_PRINT(2, "[SKIP][%s:%d]: %s\n", __FILE__, __LINE__,
-                "Binary post-ops with grouped memory are not supported yet.");
-        res->state = SKIPPED;
-        res->reason = reason_t::skip_not_supported;
-        return;
+    // Over a grouped dst, a binary tensor is grouped exactly when it varies
+    // along M
+    if (prb->sparse_options.is_grouped(DNNL_ARG_DST)) {
+        const auto &po = prb->attr.post_ops;
+        const auto po_masks = po.get_po_masks(3);
+        for (int idx = 0; idx < po.len(); ++idx) {
+            const int arg
+                    = DNNL_ARG_ATTR_MULTIPLE_POST_OP(idx) | DNNL_ARG_SRC_1;
+            for (const auto &arg_mask : po_masks) {
+                if (arg_mask.first != arg) continue;
+                const bool varies_along_m = arg_mask.second & (1 << 1);
+                if (po.entry[idx].binary.grouped == varies_along_m) continue;
+                BENCHDNN_PRINT(2, "[INVALID][%s:%d]: %s\n", __FILE__, __LINE__,
+                        "Grouped binary post-op tensors must vary along M, "
+                        "dense ones must not.");
+                res->state = SKIPPED;
+                res->reason = reason_t::invalid;
+                return;
+            }
+        }
     }
 }
 

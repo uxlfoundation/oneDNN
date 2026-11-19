@@ -469,10 +469,12 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
     VDISPATCH_MATMUL(dst_d.strides()[ndims() - 1] == 1,
             VERBOSE_UNSUPPORTED_TAG_S, "dst");
 
-    VDISPATCH_MATMUL_SC(attr_.post_ops_.set_default_formats(dst_md(0)),
-            VERBOSE_UNSUPPORTED_POSTOP);
-
     // Resolve format_any to plain dense
+    for (auto &e : attr_.post_ops_.entry_) {
+        if (e.is_binary()
+                && memory_desc_wrapper(e.binary.src1_desc).format_any())
+            CHECK(memory_desc_init_by_strides(e.binary.src1_desc, nullptr));
+    }
     if (wei_d.format_any())
         CHECK(memory_desc_init_by_strides(weights_md_, nullptr));
 

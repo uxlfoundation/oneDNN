@@ -120,9 +120,13 @@ struct ref_grouped_t : public primitive_t {
         // groups and the column, so a grouped src1 {G, *, N} is viewed as a
         // dense [1, total_M, N]. Dense src1 are used as is
         status_t setup_post_ops(const impl::engine_t *engine) {
-            // A dense src1 is [G, 1, 1], so `any` resolves to plain
-            VDISPATCH_MATMUL_SC(attr_.post_ops_.set_default_formats(dst_md()),
-                    VERBOSE_UNSUPPORTED_POSTOP);
+            // Resolve format_any for dense binary post-ops
+            for (auto &e : attr_.post_ops_.entry_) {
+                if (e.is_binary()
+                        && memory_desc_wrapper(e.binary.src1_desc).format_any())
+                    CHECK(memory_desc_init_by_strides(
+                            e.binary.src1_desc, nullptr));
+            }
             generic_po_ = attr_.post_ops_;
 
             // 3D view of grouped dst [G, DNNL_RUNTIME_DIM_VAL, N]

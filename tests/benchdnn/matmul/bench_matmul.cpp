@@ -222,10 +222,10 @@ int verify_input(const settings_t &s, const settings_t &def) {
 // Validate input consistency for grouped encoding
 //
 // Two configurations are supported:
-//  - 2Dx3D with variable_dim_idx=0: src is [total_M, K] with dim 0
+//  - variable M with variable_dim_idx=0: src is [total_M, K] with dim 0
 //    variable (row-major), wei is dense 3D [G, K, N],
 //    dst is [total_M, N] with dim 0 variable,
-//  - 2Dx2D with variable_dim_idx=1: src is [M, total_K] with dim 1
+//  - variable K with variable_dim_idx=1: src is [M, total_K] with dim 1
 //    variable (col-major), wei is [total_K, N] with dim 0
 //    variable (row-major), dst is dense 3D [G, M, N]
 int verify_grouped_input(const settings_t &s) {
@@ -251,27 +251,27 @@ int verify_grouped_input(const settings_t &s) {
         const int variable_dim_idx
                 = i_sparse_options.get_variable_dim_idx(DNNL_ARG_SRC);
 
-        // The 2Dx2D variant additionally requires wei dim 0 == src dim 1
+        // The variable K variant additionally requires wei dim 0 == src dim 1
         // (i.e., shared contraction dim)
         if (variable_dim_idx == 1) {
             const auto &wei_dims = s.prb_vdims.vdims[1];
             if (wei_dims.size() != 2) {
                 BENCHDNN_PRINT(0, "%s\n",
-                        "ERROR: 2Dx2D variant (variable_dim_idx=1) requires "
-                        "2D weights with shape [total_K, N]");
+                        "ERROR: variable K variant (variable_dim_idx=1) "
+                        "requires 2D weights with shape [total_K, N]");
                 SAFE_V(FAIL);
             }
             if (wei_dims[0] != src_dims[1]) {
                 BENCHDNN_PRINT(0,
-                        "ERROR: 2Dx2D variant wei dim 0 (%lld) must match "
-                        "src dim 1 (%lld)\n",
+                        "ERROR: variable K variant wei dim 0 (%lld) must "
+                        "match src dim 1 (%lld)\n",
                         (long long)wei_dims[0], (long long)src_dims[1]);
                 SAFE_V(FAIL);
             }
             for (const auto &i_bia_dt : s.bia_dt) {
                 if (i_bia_dt == dnnl_data_type_undef) continue;
-                BENCHDNN_PRINT(
-                        0, "%s\n", "ERROR: 2Dx2D grouped matmul takes no bias");
+                BENCHDNN_PRINT(0, "%s\n",
+                        "ERROR: variable K grouped matmul takes no bias");
                 SAFE_V(FAIL);
             }
         }
@@ -314,7 +314,7 @@ static const std::string help_bia_mask
           "is on a correspondent dimension.\n    Note: for grouped matmul "
           "(--grouped) only `bia_mask=2` (N-only) is supported; the bias "
           "shape becomes `[G, N]` (one value per column per expert). The "
-          "2Dx2D variant takes no bias.\n";
+          "variable K variant takes no bias.\n";
 
 static const std::string help_runtime_dims_masks
         = "UINT:UINT    (Default: `0:0`)\n    Specifies a bit-mask for "

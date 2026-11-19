@@ -390,9 +390,8 @@ class StridesMixin:
         strides = []
         for arg in self.strides_args:
             md = md_map.get(arg)
-            # Verbose shows the strides of a sparse md only for grouped ones.
-            # benchdnn creates those with the default layout, the only one
-            # grouped matmul takes
+            # Verbose shows the strides of a sparse md only for grouped ones,
+            # which take their layout from a tag
             if md is None or md.format_kind == "sparse":
                 strides.append("")
                 continue
@@ -429,8 +428,10 @@ class PerTensorTagStridesMixin(StridesMixin):
         tags = []
         for arg, arg_strides in zip(self.strides_args, strides):
             md = md_map.get(arg)
+            if md is None or arg_strides:
+                continue
             # Sparse md keeps its encoding in the tag field.
-            if md is None or md.format_kind == "sparse" or arg_strides:
+            if md.format_kind == "sparse" and md.tag != "grouped":
                 continue
             tags.append(f"--{arg[0]}tag={self._get_strides_tag(arg, md)}")
         return " ".join(tags + [self._strides_flag(strides)]).strip()
@@ -768,6 +769,21 @@ class MatmulConverter(
             groups = [int(g) for g in scale.groups.split("x")]
             unit = max(unit, groups[-1] if arg.startswith("src") else groups[0])
         return unit
+
+    def _get_strides_tag(self, arg: str, md: ir.MemoryDescriptor) -> str:
+        if md.tag != "grouped":
+            return super()._get_strides_tag(arg, md)
+        # benchdnn `abc` gives strides {*, cols, 1} and `acb` {*, 1, rows}
+        # for the [rows, cols] matrix of a grouped operand, unit extents may
+        # make both strides 1
+        src, wei = (s.split("x") for s in self.entry.shapes.split(":")[:2])
+        dims = {"src": src[1:], "wei": wei[1:], "dst": [src[1], wei[2]]}
+        rows, cols = dims[arg]
+        matrix_strides = md.strides.split("x")[1:]
+        if matrix_strides == ["1", rows] and matrix_strides != [cols, "1"]:
+            return "acb"
+        # otherwise the contiguous dim picks the layout
+        return "abc" if matrix_strides[-1] == "1" else "acb"
 
     @property
     def aux(self):

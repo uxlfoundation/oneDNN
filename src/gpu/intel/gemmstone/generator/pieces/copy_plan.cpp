@@ -3939,6 +3939,8 @@ void CopyPlan::optimizeWidenIntegers()
 //   The instructions may overlap partially or completely.
 //   On the initial pass (initial = true), there is no limit on the SIMD width.
 //   Otherwise, do not concatenate beyond SIMD32, or two registers.
+//   Instructions that each fill a separate temporary are concatenated by placing
+//   the temporaries back to back (up to two registers in total).
 //
 // Example input:
 //    mov (8)  r0.0<1>:uw  r10.0<1>:uw
@@ -3950,6 +3952,20 @@ void CopyPlan::optimizeConcatenate(bool initial)
 {
     const auto grf = ngen::GRF::bytes(hw);
     auto ninsn = insns.size();
+    const int maxMergedTempBytes = 2 * grf;
+
+    std::vector<int> tempWriteCount(temps.size());
+    for (const auto &i: insns)
+        if (!i.isInvalid() && i.dst.temp) tempWriteCount[i.dst.value]++;
+
+    // True if i is the only writer of its destination temporary and fills all of it, in whole GRFs.
+    auto isSoleFullWriter = [&](const CopyInstruction &i) {
+        const auto &d = i.dst;
+        if (!d.temp || d.kind != CopyOperand::GRF || d.grf || d.offset || d.stride != 1) return false;
+        const auto &t = temps[d.value];
+        return tempWriteCount[d.value] == 1 && t.bytes % grf == 0 && t.bytes == elementsToBytes(i.simd, d.type);
+    };
+
     for (size_t n1 = 0; n1 < ninsn; n1++) {
         auto &i1 = insns[n1];
         if (i1.isInvalid()) continue;
@@ -3980,8 +3996,13 @@ void CopyPlan::optimizeConcatenate(bool initial)
                 return (elems == simd1) && ((lead & (o1.stride - 1)) == 0) && (lead >= 0) && (lead <= breadth);
             };
 
+            // Separate destination temporaries can be made contiguous by placing i2's right after i1's.
+            const auto t1 = i1.dst.value, t2 = i2.dst.value;
+            bool appendTemp = isSoleFullWriter(i1) && isSoleFullWriter(i2) && i1.dst.type == i2.dst.type
+                    && temps[t1].bytes + temps[t2].bytes <= maxMergedTempBytes;
+
             bool tooFar = false;
-            bool doJoin = joinable(i1.dst, i2.dst, &tooFar) && joinable(i1.src0, i2.src0)
+            bool doJoin = (appendTemp || joinable(i1.dst, i2.dst, &tooFar)) && joinable(i1.src0, i2.src0)
                        && joinable(i1.src1, i2.src1) && joinable(i1.src2, i2.src2);
 
             int simd = std::max(simd1 + i2.simd, i1.simd);
@@ -3996,8 +4017,16 @@ void CopyPlan::optimizeConcatenate(bool initial)
                 if (simd == i1.simd)
                     // i1 completely overlaps i2; remove it.
                     i2.invalidate();
-                else if (auto &i = join(i1, i2))
+                else if (auto &i = join(i1, i2)) {
                     i.simd = simd;
+                    if (appendTemp) {
+                        const int shift = temps[t1].bytes / grf;
+                        for (auto &j: insns)
+                            for (auto o: {&j.dst, &j.src0, &j.src1, &j.src2})
+                                if (o->temp && o->value == t2) o->value = t1, o->grf += shift;
+                        temps[t1].bytes += temps[t2].bytes;
+                    }
+                }
             }
         }
     }

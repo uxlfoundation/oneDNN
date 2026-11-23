@@ -722,7 +722,7 @@ class MatmulConverter(
         for md in self.entry.mds:
             if md.arg not in counts:
                 continue
-            if md.format_kind != "sparse" or md.grouped:
+            if md.format_kind != "sparse" or md.is_grouped:
                 continue
             count = counts[md.arg]
             nnz = max(200, count // 100)
@@ -735,15 +735,15 @@ class MatmulConverter(
 
     @property
     def grouped(self) -> str:
-        # grouped params come from the src variable dim
-        src_md = next((md for md in self.entry.mds if md.arg == "src"), None)
-        desc = src_md.grouped if src_md is not None else None
-        if desc is None:
+        # grouped src is {G, *, K} with grouped dst, or {G, M, *} with grouped
+        # wei, and its dims show the size summed over all groups at `*`
+        grouped_args = {md.arg for md in self.entry.mds if md.is_grouped}
+        if "src" not in grouped_args:
             return ""
-        var_idx, count = desc.variable_dim_idx, desc.group_count
-        # verbose omits per-group sizes, so split the src dim evenly
+        var_idx = 0 if "dst" in grouped_args else 1
         src_dims = self.entry.shapes.split(":")[0].split("x")
-        total_dim = int(src_dims[var_idx])
+        count, total_dim = int(src_dims[0]), int(src_dims[var_idx + 1])
+        # verbose omits per-group sizes, so split the src dim evenly
         group_size, remainder = divmod(total_dim, count)
         sizes = [group_size] * count
         for i in range(remainder):

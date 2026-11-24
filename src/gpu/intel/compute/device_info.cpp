@@ -55,6 +55,34 @@ bool starts_with(
             && std::equal(prefix.begin(), prefix.end(), blob.begin());
 }
 
+// The header is compared as raw bytes before any field is read because the
+// field layout of a blob of another kind or from another build is unknown.
+status_t strip_header(const std::vector<uint8_t> &cache_blob,
+        serialization_stream_t &fields) {
+    VERROR_ENGINE(!cache_blob.empty(), status::invalid_arguments,
+            "cache blob is empty");
+
+    serialization_stream_t magic;
+    magic.append(engine_cache_blob_magic);
+    VERROR_ENGINE(starts_with(cache_blob, magic.get_data()),
+            status::invalid_arguments,
+            "cache blob is not an engine cache blob");
+
+    serialization_stream_t header;
+    append_header(header);
+    const auto &header_data = header.get_data();
+    VERROR_ENGINE(starts_with(cache_blob, header_data),
+            status::invalid_arguments,
+            "cache blob was created by a different oneDNN version");
+
+    // Fields are read without bounds checks: a matching version guarantees
+    // the layout, and a blob that matches the version but has a different
+    // layout can only come from a non-production build with local changes.
+    fields = serialization_stream_t::from_data(std::vector<uint8_t>(
+            cache_blob.begin() + header_data.size(), cache_blob.end()));
+    return status::success;
+}
+
 } // namespace
 
 uint64_t get_future_extensions(
@@ -469,32 +497,19 @@ status_t device_info_t::init_serialized_device_info(
     return status::success;
 }
 
+status_t device_info_t::get_runtime_kind(
+        const std::vector<uint8_t> &cache_blob, runtime_kind_t &runtime_kind) {
+    serialization_stream_t s;
+    CHECK(strip_header(cache_blob, s));
+    deserializer_t d(s);
+    d.pop(runtime_kind);
+    return status::success;
+}
+
 status_t device_info_t::init_from_cache_blob(
         const std::vector<uint8_t> &cache_blob) {
-    VERROR_ENGINE(!cache_blob.empty(), status::invalid_arguments,
-            "cache blob is empty");
-
-    // The header is compared as raw bytes before any field is read because
-    // the field layout of a blob of another kind or from another build is
-    // unknown.
-    serialization_stream_t magic;
-    magic.append(engine_cache_blob_magic);
-    VERROR_ENGINE(starts_with(cache_blob, magic.get_data()),
-            status::invalid_arguments,
-            "cache blob is not an engine cache blob");
-
-    serialization_stream_t header;
-    append_header(header);
-    const auto &header_data = header.get_data();
-    VERROR_ENGINE(starts_with(cache_blob, header_data),
-            status::invalid_arguments,
-            "cache blob was created by a different oneDNN version");
-
-    // Fields are read without bounds checks: a matching version guarantees
-    // the layout, and a blob that matches the version but has a different
-    // layout can only come from a non-production build with local changes.
-    auto s = serialization_stream_t::from_data(std::vector<uint8_t>(
-            cache_blob.begin() + header_data.size(), cache_blob.end()));
+    serialization_stream_t s;
+    CHECK(strip_header(cache_blob, s));
     deserializer_t d(s);
 
     d.pop(runtime_kind_);

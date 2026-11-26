@@ -202,9 +202,12 @@ Footnotes:
    primitives might up-convert the data to `f32` before performing math operations.
    This can lead to scenarios where an `f16` primitive may perform slower than
    similar `f32` primitive.
-4. `f4_e2m1` weights are supported by MatMul with `f32` source and destination
-   via decompression to `f32` using Intel AVX-512. This includes MXFP4 weights
-   with `e8m0` scales for groups of 32 elements along the reduction dimension.
+4. MatMul supports `f4_e2m1` weights with `f32` source on Intel AVX-512,
+   `bf16` source on Intel AVX-512 BF16, and `f16` source on Intel AVX-512 FP16.
+   Intel AVX10.2 supports all three source types. The destination can be `f32`
+   or match the source type. Weights are decompressed before computation.
+   This includes MXFP4 weights with `e8m0` scales for groups of 32 elements
+   along the reduction dimension.
 
 ### Intel Graphics
 

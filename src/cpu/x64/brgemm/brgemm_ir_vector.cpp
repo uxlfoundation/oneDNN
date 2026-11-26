@@ -72,10 +72,10 @@ struct vector_compute_path_t : public compute_path_t {
         const ir::vreg_t a = ir.new_vec(cfg.compute_path.dt_a);
         const int rd_step = cfg.compute_path.vnni_granularity;
         assert(rd_start % rd_step == 0);
-        assert(rd_loop % rd_step == 0);
 
         for (int rd = 0; rd < rd_loop; rd += rd_step) {
             const dim_t rd_pos = rd_start + rd;
+            const int count = std::min(rd_step, rd_loop - rd);
 
             // Only the last register of a block can be partial, and a block
             // that has one holds nothing else, so the mask covers every B load
@@ -97,8 +97,12 @@ struct vector_compute_path_t : public compute_path_t {
             // exactly once.
             int n_pf_b = 0;
             for (int bd = 0; bd < blk.bd_block; bd++) {
+                // A looped M block may be the last, so only count rows in it.
+                const bool full = !cfg.compute_path.wary_a_k_tail_read
+                        && (blk.bd_block - bd - 1) * cfg.compute_path.lda
+                                >= rd_step - count;
                 ir.vload_bcast(a, a_ptr, cfg.a_off(blk.bd_start + bd, rd_pos),
-                        cfg.compute_path.dt_a, rd_step, rd_step);
+                        cfg.compute_path.dt_a, rd_step, full ? rd_step : count);
                 if (n_pf_b < blk.ld_block2) {
                     // The prefetch address is one K block past the B loads, so
                     // it can be outside B. `check_displacements()` does not

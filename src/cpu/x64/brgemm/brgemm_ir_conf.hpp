@@ -78,8 +78,8 @@ struct out_block_t {
 // How the product is computed. The caller chooses it when it creates the
 // descriptor, and the kernel never changes it.
 //
-//   vector - broadcasts one A element and multiply-adds it with B vectors into
-//            vector accumulators
+//   vector - broadcasts a K group of A and accumulates dot products with
+//            B vectors into vector accumulators
 //   tmul   - multiplies tiles of A and B into tile accumulators
 enum class compute_path_kind_t { vector, tmul };
 
@@ -381,8 +381,8 @@ struct conf_t {
     dim_t wei_scale_off(dim_t ld) const { return dt_sz_wei_scales() * ld; }
 
     // Load-dimension element the vector `ld` of the block starts at, counted
-    // from where the B and C pointers stand. B and C differ only in the
-    // element size they scale it by.
+    // from where the B and C pointers stand. b_off() accounts for B packing;
+    // c_off() addresses one accumulator element per column.
     dim_t ld_pos(const out_block_t &blk, int ld) const {
         return blk.ld_start + (dim_t)ld * blocking.ld_block;
     }

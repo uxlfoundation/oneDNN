@@ -116,7 +116,7 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
         if (this->sparse_options.has_deferred_profile()) {
             const int vdi
                     = this->sparse_options.get_variable_dim_idx(DNNL_ARG_SRC);
-            SAFE_V(this->sparse_options.resolve_profile(srcdims[vdi]));
+            SAFE_V(this->sparse_options.resolve_profile(vdi == 0 ? m : k));
         }
 
         dst_dims[ndims - 2] = m;
@@ -129,6 +129,8 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
         const auto nelems = std::accumulate(dst_dims.begin(), dst_dims.end(),
                 (dnnl_dim_t)1, std::multiplies<dnnl_dim_t>());
         ops = 2. * nelems * k;
+        // Groups split the variable dim, they add no flops
+        if (this->sparse_options.is_grouped(DNNL_ARG_SRC)) ops /= mb;
         repro = set_repro_line(); // must be last in ctor to collect right info
     }
 

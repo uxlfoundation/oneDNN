@@ -168,7 +168,7 @@ static chunk_params_t make_chunk_params(const prb_t *prb, const args_t &args) {
     p.dst_N_group = !dsg.empty() ? dsg[1] : 1;
     p.dst_scale_groups = dsg;
 
-    p.v_po_masks = prb->attr.post_ops.get_po_masks(p.dst_m->ndims());
+    p.v_po_masks = prb->attr.post_ops.get_po_masks(prb->ndims);
 
     p.src_zp_single = p.has_src_single_zp ? p.src_zps->get_elem(0) : 0;
     p.wei_zp_single = p.has_wei_single_zp ? p.wei_zps->get_f32_elem(0) : 0.f;

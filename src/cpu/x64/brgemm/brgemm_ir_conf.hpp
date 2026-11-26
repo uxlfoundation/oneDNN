@@ -133,6 +133,7 @@ struct blocking_conf_t {
 //   dt_a/dt_b                 - element data type of A and B in memory
 //   dt_acc                    - accumulation data type
 //   lda/ldb                   - leading dimensions of A and B, in elements
+//   wary_a_k_tail_read        - never read past K in any row of A
 //   vnni_granularity          - K elements of a column that B stores
 //                               together, 1 for a plain B
 //   batch_kind                - how a batch element gives the address of its
@@ -159,6 +160,7 @@ struct compute_path_conf_t {
     data_type_t dt_b = data_type::undef;
     data_type_t dt_acc = data_type::undef;
     dim_t lda = 0, ldb = 0;
+    bool wary_a_k_tail_read = true;
     int vnni_granularity = 1;
     brgemm_batch_kind_t batch_kind = brgemm_addr;
     ir::tile_shape_t a_tile[2] = {}, b_tile[2] = {}, c_tile[2][2] = {};
@@ -351,6 +353,7 @@ struct conf_t {
         return dt_sz_a() * (bd * compute_path.lda + rd);
     }
 
+    // At an INT8 K tail, B still holds four bytes per active column.
     dim_t b_off(dim_t rd, dim_t ld) const {
         return dt_sz_b()
                 * (rd * compute_path.ldb + ld * compute_path.vnni_granularity);

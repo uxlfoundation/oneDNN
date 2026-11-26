@@ -326,8 +326,8 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
         //   src : per-tensor only (mask 0)
         //   wei : per-tensor (0) or per-channel along N/OC (wei_qmask_N())
         //   dst : per-tensor only (mask 0)
-        // ZenDNN's AOCL-DLP int8 path supports a per-channel weights scale but
-        // only a per-tensor dst scale, so per-channel dst scales are rejected.
+        // ZenDNN's int8 path supports a per-channel weights scale but only a
+        // per-tensor dst scale, so per-channel dst scales are rejected.
         const auto &scales = attr()->scales_;
         auto scale_arg_ok
                 = [&](int arg, std::initializer_list<int> allowed_masks) {
@@ -371,9 +371,9 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
     }
 
     // oneDNN applies the dst scale as a division after bias/post-ops, whereas
-    // ZenDNN's AOCL-DLP applies it as a multiply SCALE post-op. We therefore
-    // pass ZenDNN the reciprocal of the dst scale, computed at execute() into
-    // this scratchpad (per-tensor: 1 element). The reciprocal is always stored
+    // ZenDNN applies it as a multiply SCALE post-op. We therefore pass ZenDNN
+    // the reciprocal of the dst scale, computed at execute() into this
+    // scratchpad (per-tensor: 1 element). The reciprocal is always stored
     // as f32 -- computing 1/scale in f32 avoids the extra rounding error a
     // bf16 reciprocal buffer would introduce versus oneDNN's f32 division.
     // (WOQ has no dst scale, so this books nothing for that path.)
@@ -794,7 +794,7 @@ status_t zen_lowp_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
     params.dtypes.dst = to_zen_dt(dst_dt);
     params.dtypes.bias = (bias ? to_zen_dt(bia_dt) : zd::none);
     // Static int8: leave compute unset (none) so ZenDNN infers s32 accumulation
-    // for the AOCL-DLP int8 path (a non-none value selects dynamic-quant).
+    // (a non-none value selects dynamic-quant).
     params.dtypes.compute = zd::none;
 
     // 'r' = pre-packed, 'n' = plain weights.

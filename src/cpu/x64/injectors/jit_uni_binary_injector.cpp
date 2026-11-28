@@ -358,53 +358,53 @@ static_params_t::static_params_t(const Xbyak::Reg64 &param1,
               rhs_arg_static_params) {}
 
 rhs_arg_static_params_t::rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-        const Xbyak::Reg64 &rhs_addr_reg, const Xbyak::Reg64 &rhs_helper_reg,
-        const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+        const Xbyak::Reg64 &rhs1_addr_reg, const Xbyak::Reg64 &rhs_helper_reg,
+        const Xbyak::Reg64 &rhs1_addr_cache_reg, bool preserve_gpr_helpers,
         bool preserve_vmm_helper, int abi_param_offset, dim_t dst_orig_offset,
         const memory_desc_wrapper &dst_d, int tail_size,
         bool use_exact_tail_scalar_bcast)
-    : rhs_arg_static_params_t(rhs_dt_helper_vmm_idx, rhs_addr_reg,
-              rhs_helper_reg, rhs_addr_cache_reg, preserve_gpr_helpers,
+    : rhs_arg_static_params_t(rhs_dt_helper_vmm_idx, rhs1_addr_reg,
+              rhs_helper_reg, rhs1_addr_cache_reg, preserve_gpr_helpers,
               preserve_vmm_helper, abi_param_offset, dst_orig_offset, dst_d,
               tail_size, Xbyak::Opmask(2), use_exact_tail_scalar_bcast,
               rhs_helper_reg, false /*is_opmask_set*/) {}
 
 rhs_arg_static_params_t::rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-        const Xbyak::Reg64 &rhs_addr_reg, const Xbyak::Reg64 &rhs_helper_reg,
-        const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+        const Xbyak::Reg64 &rhs1_addr_reg, const Xbyak::Reg64 &rhs_helper_reg,
+        const Xbyak::Reg64 &rhs1_addr_cache_reg, bool preserve_gpr_helpers,
         bool preserve_vmm_helper, int abi_param_offset, dim_t dst_orig_offset,
         const memory_desc_wrapper &dst_d, int tail_size,
         const Xbyak::Opmask &tail_opmask, bool use_exact_tail_scalar_bcast)
-    : rhs_arg_static_params_t(rhs_dt_helper_vmm_idx, rhs_addr_reg,
-              rhs_helper_reg, rhs_addr_cache_reg, preserve_gpr_helpers,
+    : rhs_arg_static_params_t(rhs_dt_helper_vmm_idx, rhs1_addr_reg,
+              rhs_helper_reg, rhs1_addr_cache_reg, preserve_gpr_helpers,
               preserve_vmm_helper, abi_param_offset, dst_orig_offset, dst_d,
               tail_size, tail_opmask, use_exact_tail_scalar_bcast,
               rhs_helper_reg, true /*is_opmask_set*/) {}
 
 rhs_arg_static_params_t::rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-        const Xbyak::Reg64 &rhs_addr_reg, const Xbyak::Reg64 &rhs_helper_reg,
-        const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+        const Xbyak::Reg64 &rhs1_addr_reg, const Xbyak::Reg64 &rhs_helper_reg,
+        const Xbyak::Reg64 &rhs1_addr_cache_reg, bool preserve_gpr_helpers,
         bool preserve_vmm_helper, int abi_param_offset, dim_t dst_orig_offset,
         const memory_desc_wrapper &dst_d, int tail_size,
         const Xbyak::Opmask &tail_opmask, const Xbyak::Reg64 &reg_tail_size,
         bool use_exact_tail_scalar_bcast)
-    : rhs_arg_static_params_t(rhs_dt_helper_vmm_idx, rhs_addr_reg,
-              rhs_helper_reg, rhs_addr_cache_reg, preserve_gpr_helpers,
+    : rhs_arg_static_params_t(rhs_dt_helper_vmm_idx, rhs1_addr_reg,
+              rhs_helper_reg, rhs1_addr_cache_reg, preserve_gpr_helpers,
               preserve_vmm_helper, abi_param_offset, dst_orig_offset, dst_d,
               tail_size, tail_opmask, use_exact_tail_scalar_bcast,
               reg_tail_size, true /*is_opmask_set*/) {}
 
 rhs_arg_static_params_t::rhs_arg_static_params_t(int rhs_dt_helper_vmm_idx,
-        const Xbyak::Reg64 &rhs_addr_reg, const Xbyak::Reg64 &rhs_helper_reg,
-        const Xbyak::Reg64 &rhs_addr_cache_reg, bool preserve_gpr_helpers,
+        const Xbyak::Reg64 &rhs1_addr_reg, const Xbyak::Reg64 &rhs_helper_reg,
+        const Xbyak::Reg64 &rhs1_addr_cache_reg, bool preserve_gpr_helpers,
         bool preserve_vmm_helper, int abi_param_offset, dim_t dst_orig_offset,
         const memory_desc_wrapper &dst_d, int tail_size,
         const Xbyak::Opmask &tail_opmask, bool use_exact_tail_scalar_bcast,
         const Xbyak::Reg64 &reg_tail_size, bool is_opmask_set)
     : rhs_dt_helper_vmm_idx(rhs_dt_helper_vmm_idx)
-    , rhs_addr_reg(rhs_addr_reg)
+    , rhs1_addr_reg(rhs1_addr_reg)
     , rhs_helper_reg(rhs_helper_reg)
-    , rhs_addr_cache_reg(rhs_addr_cache_reg)
+    , rhs1_addr_cache_reg(rhs1_addr_cache_reg)
     , preserve_gpr_helpers(preserve_gpr_helpers)
     , preserve_vmm_helper(preserve_vmm_helper)
     , abi_param_offset(abi_param_offset)
@@ -569,8 +569,8 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range(
     // for the call. That gpr is saved and restored around it.
     const auto &sp = rhs_arg_static_params_;
     const auto is_helper_gpr = [&](const Xbyak::Reg64 &reg) {
-        return utils::one_of(
-                reg, sp.rhs_addr_reg, sp.rhs_helper_reg, sp.rhs_addr_cache_reg);
+        return utils::one_of(reg, sp.rhs1_addr_reg, sp.rhs_helper_reg,
+                sp.rhs1_addr_cache_reg);
     };
 
     if (!rhs_arg_params.out_reg || !is_helper_gpr(*rhs_arg_params.out_reg)) {
@@ -734,8 +734,8 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
         const Vmm rhs_vmm(vmm_hint);
         const auto rhs_addr = prepare_rhs_arg_addr(start_idx, rhs_arg_idx,
                 rhs_arg_params, rhs_broadcasting_strategy,
-                rhs_arg_static_params_.rhs_addr_reg,
-                rhs_arg_static_params_.rhs_addr_cache_reg, src1_desc, true,
+                rhs_arg_static_params_.rhs1_addr_reg,
+                rhs_arg_static_params_.rhs1_addr_cache_reg, src1_desc, true,
                 false);
         execute_broadcast_no_tail(
                 rhs_arg_data_type, rhs_vmm, remove_bcast_bit(rhs_addr));
@@ -771,8 +771,8 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
                     = get_src2_desc(post_op, dst_d).data_type;
             rhs2_arg_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx + 1,
                     rhs_arg_params, broadcasting_strategy_t::no_broadcast,
-                    rhs_arg_static_params_.rhs_addr_reg,
-                    rhs_arg_static_params_.rhs_addr_cache_reg, src2_desc, true,
+                    rhs_arg_static_params_.rhs1_addr_reg,
+                    rhs_arg_static_params_.rhs1_addr_cache_reg, src2_desc, true,
                     true);
 
             const bool ternary_with_tail = rhs_arg_static_params_.is_tail
@@ -798,8 +798,8 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
                 || load_addr) {
             rhs1_arg_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx,
                     rhs_arg_params, rhs_broadcasting_strategy,
-                    rhs_arg_static_params_.rhs_addr_reg,
-                    rhs_arg_static_params_.rhs_addr_cache_reg, src1_desc,
+                    rhs_arg_static_params_.rhs1_addr_reg,
+                    rhs_arg_static_params_.rhs1_addr_cache_reg, src1_desc,
                     is_start_idx || load_addr, false);
         }
 
@@ -823,18 +823,19 @@ std::vector<Xbyak::Reg64> jit_uni_binary_injector_t<Vmm>::get_gpr_to_preserve(
     std::vector<Xbyak::Reg64> gpr_to_preserve;
 
     if (only_rhs_addr_reg_used) {
-        if (sp.preserve_gpr_helpers) gpr_to_preserve.push_back(sp.rhs_addr_reg);
+        if (sp.preserve_gpr_helpers)
+            gpr_to_preserve.push_back(sp.rhs1_addr_reg);
         return gpr_to_preserve;
     }
 
     if (sp.preserve_gpr_helpers) {
         gpr_to_preserve.insert(
-                gpr_to_preserve.end(), {sp.rhs_addr_reg, sp.rhs_helper_reg});
+                gpr_to_preserve.end(), {sp.rhs1_addr_reg, sp.rhs_helper_reg});
     }
 
     if (sp.preserve_gpr_helpers || use_offset_conversions) {
         gpr_to_preserve.insert(gpr_to_preserve.end(),
-                {sp.rhs_addr_cache_reg, host_->rax, host_->rdx});
+                {sp.rhs1_addr_cache_reg, host_->rax, host_->rdx});
     }
 
     if (!use_offset_conversions) return gpr_to_preserve;
@@ -2988,7 +2989,7 @@ void jit_uni_binary_injector_t<Vmm>::load_acc_as_f32(const Vmm &dst,
 
     // The RHS address register, reused here to point at accumulator memory
     // (see the declaration on reusing the RHS load path).
-    const auto addr_reg = rhs_arg_static_params_.rhs_addr_reg;
+    const auto addr_reg = rhs_arg_static_params_.rhs1_addr_reg;
     const auto tmp_reg = rhs_arg_static_params_.rhs_helper_reg;
     const bool byte_off_fits = byte_off <= std::numeric_limits<int>::max();
 
@@ -3571,13 +3572,13 @@ bool jit_uni_binary_injector_t<Vmm>::preload_scalar_rhs(int vmm_idx,
 
     const injector_utils::conditional_register_preserve_guard_t register_guard {
             rhs_arg_static_params_.preserve_gpr_helpers, host_,
-            {rhs_arg_static_params_.rhs_addr_reg}};
+            {rhs_arg_static_params_.rhs1_addr_reg}};
     const Vmm rhs_vmm(vmm_idx);
     const auto src1_desc = get_src1_desc(post_op, rhs_arg_static_params_.dst_d);
     const auto rhs_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx,
             rhs_arg_dynamic_params_t(), broadcasting_strategy_t::scalar,
-            rhs_arg_static_params_.rhs_addr_reg,
-            rhs_arg_static_params_.rhs_addr_cache_reg, src1_desc,
+            rhs_arg_static_params_.rhs1_addr_reg,
+            rhs_arg_static_params_.rhs1_addr_cache_reg, src1_desc,
             /* is_first = */ true, /* is_ternary_input = */ false);
     const auto rhs_dt = src1_desc.data_type;
     execute_broadcast_no_tail(rhs_dt, rhs_vmm, remove_bcast_bit(rhs_addr));
@@ -3620,16 +3621,16 @@ bool jit_uni_binary_injector_t<Vmm>::preload_per_oc_rhs(int vmm_idx,
             vmm_idx, sp.rhs_dt_helper_vmm_idx, 0, isa_num_vregs(isa_) - 1));
     // The rhs address is written before `out_reg` is read. The offset
     // conversion reads `out_reg` first and keeps it when it is rax or rdx.
-    assert(!utils::one_of(out_reg, sp.rhs_addr_reg, sp.rhs_helper_reg,
-            sp.rhs_addr_cache_reg));
+    assert(!utils::one_of(out_reg, sp.rhs1_addr_reg, sp.rhs_helper_reg,
+            sp.rhs1_addr_cache_reg));
 
     const injector_utils::register_preserve_guard_t register_guard {host_,
             sp.preserve_gpr_helpers
-                    ? std::initializer_list<Xbyak::Reg64>({sp.rhs_addr_reg,
-                              sp.rhs_helper_reg, sp.rhs_addr_cache_reg,
+                    ? std::initializer_list<Xbyak::Reg64>({sp.rhs1_addr_reg,
+                              sp.rhs_helper_reg, sp.rhs1_addr_cache_reg,
                               host_->rax, host_->rdx})
                     : std::initializer_list<Xbyak::Reg64>(
-                              {sp.rhs_addr_cache_reg, host_->rax, host_->rdx}),
+                              {sp.rhs1_addr_cache_reg, host_->rax, host_->rdx}),
             {}};
 
     rhs_arg_dynamic_params_t rhs_arg_params;
@@ -3639,8 +3640,8 @@ bool jit_uni_binary_injector_t<Vmm>::preload_per_oc_rhs(int vmm_idx,
     const Vmm rhs_vmm(vmm_idx);
     const auto src1_desc = get_src1_desc(post_op, sp.dst_d);
     const auto rhs_addr = prepare_rhs_arg_addr(vmm_idx, rhs_arg_idx,
-            rhs_arg_params, broadcasting_strategy_t::per_oc, sp.rhs_addr_reg,
-            sp.rhs_addr_cache_reg, src1_desc,
+            rhs_arg_params, broadcasting_strategy_t::per_oc, sp.rhs1_addr_reg,
+            sp.rhs1_addr_cache_reg, src1_desc,
             /* is_first = */ true, /* is_ternary_input = */ false);
     const auto rhs_dt = src1_desc.data_type;
     load_rhs(rhs_dt, rhs_vmm, rhs_addr, tail_lode_mode_t::DEFAULT, with_tail);

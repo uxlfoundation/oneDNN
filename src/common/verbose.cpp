@@ -586,7 +586,7 @@ std::string md2fmt_strides_str(const memory_desc_t *md) {
 //
 // There are two formats:
 // - dense: defined as: 'dt:[a|p|o|0]:fmt_kind:fmt:strides:extra'.
-// - sparse: defined as: 'dt:[a|p|o|0]:fmt_kind:encoding:extra'.
+// - sparse: defined as: 'dt:[a|p|o|0]:fmt_kind:encoding:strides:extra'.
 // Here:
 //  - dt       -- data type
 //  - a        -- indicates memory desc was created with fmt_kind `any`.
@@ -596,7 +596,8 @@ std::string md2fmt_strides_str(const memory_desc_t *md) {
 //  - fmt_kind -- format kind (blocked, wino, etc...)
 //  - encoding -- [sparse_desc only] sparse encoding (csr, etc...)
 //  - fmt      -- [blocking_desc only] extended format string
-//  - strides  -- [blocking_desc only] non-dense strides string (dims style)
+//  - strides  -- strides string (dims style): if non-dense for blocking_desc,
+//                always for the grouped encoding
 //  - extra    -- shows extra fields (underspecified)
 //
 // Note: `user_format` is an information that is not available in memory descs
@@ -641,12 +642,12 @@ std::string md2fmt_str(
         case format_kind::rnn_packed:
         case format_kind::zen_packed:
         case format_kind::opaque: ss << "::"; break;
-        case format_kind::sparse: ss << ":" << mdw.encoding();
-#if DNNL_EXPERIMENTAL_GROUPED_MEMORY
+        case format_kind::sparse:
+            ss << ":" << mdw.encoding() << ":";
+            // No format tag carries the order of a grouped md, so its strides
+            // are always shown
             if (mdw.is_grouped_desc())
-                ss << ":" << md2dim_str(md, dims_type_t::strides);
-#endif
-            ss << ":";
+                ss << md2dim_str(md, dims_type_t::strides);
             break;
         case format_kind::any: ss << ":any:"; break;
         default:

@@ -344,17 +344,7 @@ struct inject_postops_args_t {
 //
 // * The builder fills it through the helpers below
 // * The allocator and emitter read it
-//
-// Export for testing.
-#ifdef _MSC_VER
-// ir_t is exported whole so that new member functions are covered automatically
-// without annotating each one. It has std::vector members, which triggers
-// C4251. The library and the tests are build by the same compiler, so no
-// mismatch is possible. Silence it.
-#pragma warning(push)
-#pragma warning(disable : 4251)
-#endif
-struct DNNL_API ir_t {
+struct ir_t {
     ir_t() = default;
     // `n_inject_postops_workspace_vecs` is the size of the `workspace` of
     // each `inject_postops` operation with `use_workspace`, which the JIT
@@ -531,9 +521,6 @@ private:
     // opened.
     std::vector<open_region_t> open_regions_;
 };
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
 
 // Loop helpers shared by IR builders.
 //

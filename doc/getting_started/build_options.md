@@ -38,12 +38,10 @@ some oneDNN functionality will still benefit from targeting a specific
 processor architecture at build time. You can use `ONEDNN_ARCH_OPT_FLAGS` CMake
 option for this.
 
-For Intel(R) C++ Compilers, the default option is `-xSSE4.1`, which instructs
-the compiler to generate the code for the processors that support SSE4.1
-instructions. This option would not allow you to run the library on
+For GNU\* Compilers and Clang on x64, the default option is `-msse4.1`, which
+instructs the compiler to generate the code for the processors that support
+SSE4.1 instructions. This option would not allow you to run the library on
 older processor architectures.
-
-For GNU\* Compilers and Clang, the default option is `-msse4.1`.
 
 @warning
 While use of `ONEDNN_ARCH_OPT_FLAGS` option gives better performance, the

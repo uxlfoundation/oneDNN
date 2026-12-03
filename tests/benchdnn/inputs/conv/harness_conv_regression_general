@@ -482,6 +482,14 @@ g1mb1ic48ih10iw1oc48kh128kw1ph64pw0
 mb67ic16ih7oc176oh4kh6ph2
 mb67ic16ih7oc176oh7kh1ph0
 
+# BRGEMM-based cases with per-oc binary post-ops, nspc dst and ld tail
+--reset
+--dir=FWD_I --stag=axb --dtag=axb
+--dt=f32,u8:s8:u8,bf16:bf16:f32
+--attr-post-ops=add:f32:per_oc,div:s8:per_oc,add:f32:per_oc+relu+mul:bf16:per_oc,mul:u8:per_oc+max:s32:per_oc
+mb2ic16ih10oc37oh10kh3ph1
+mb2ic32ih9oc40oh9kh1ph0
+
 # fp8 select post-op on AMX brgemm conv (uker and post-ops kernel)
 --reset
 --dt=f16,bf16 --attr-post-ops=select:f8_e4m3.per_tensor:per_tensor.acdb

@@ -134,6 +134,22 @@ void Generator<hw>::emul(const ngen::InstructionModifier &mod, const ngen::RegDa
         mov(tmp_mod, temp(1), src1);
         mul(mod, dst, src0, temp(src1.getVS(), src1.getWidth(), src1.getHS()));
         state.ra.safeRelease(tempRange);
+    } else if (hw < HW::Xe3p && dstBf && src1F && dst.getHS() == 1 && dst.getOffset() % 16) {
+        // Pre-Xe3p bf16/f32 mixed mode requires a packed bf16 dst to start at sub-GRF offset 0 or 16:
+        //  compute in an aligned temporary, then copy to dst.
+        auto tempRange = state.ra.alloc_range(div_up(mod.getExecSize(), elementsPerGRF(hw, DataType::bf)));
+        auto temp = tempRange[0].bf(0)(1);
+        if (src0Bf) {
+            auto src0UW = src0;
+            src0UW.setType(DataType::uw);
+            mov(mod, tempRange[0].uw(0)(1), src0UW, loc);
+            mul(mod, temp, temp, src1, loc);
+        } else
+            mul(mod, temp, src0, src1, loc);
+        auto dstUW = dst;
+        dstUW.setType(DataType::uw);
+        mov(mod, dstUW, tempRange[0].uw(0)(1), loc);
+        state.ra.safeRelease(tempRange);
     } else if (src0Bf && src1F && src0.getHS() != 1 && !(src0.getHS() == 0 && src0.getVS() == 0)) {
         // bf16/f32 mixed mode requires packed bf16 sources: repack src0 first.
         auto tempRange = state.ra.alloc_range(div_up(mod.getExecSize(), elementsPerGRF(hw, DataType::bf)));

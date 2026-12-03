@@ -507,7 +507,8 @@ template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::compute_vector_range(
         const injector_utils::vmm_index_set_t &vmm_idxs, int rhs_arg_idx,
         const dnnl_post_ops::entry_t &post_op,
-        const rhs_arg_dynamic_params_t &rhs_arg_params) const {
+        const rhs_arg_dynamic_params_t &rhs_arg_params,
+        int rhs_dt_helper_vmm_idx) const {
 
     if (vmm_idxs.empty()) return;
     const auto start_idx = *(vmm_idxs.begin());
@@ -527,9 +528,24 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range(
     }
 
     // Phase 1 Validate temporary vmm user hint
+    //
+    // A helper vmm passed for the call replaces the hint until the call
+    // returns, so the next call starts from the hint again.
     const int max_vmm_idx = isa_num_vregs(isa_) - 1;
     auto &vmm_hint = rhs_arg_static_params_.rhs_dt_helper_vmm_idx;
-    vmm_hint = adjust_temp_vmm_hint(vmm_hint, start_idx, end_idx, max_vmm_idx);
+    const int hint_before_call = vmm_hint;
+    const bool helper_passed = rhs_dt_helper_vmm_idx >= 0;
+    if (helper_passed) {
+        JIT_ASSERT(vmm_idxs.count(rhs_dt_helper_vmm_idx) == 0
+                && "binary injector: the helper vmm passed is in the set");
+        vmm_hint = rhs_dt_helper_vmm_idx;
+    } else {
+        vmm_hint = adjust_temp_vmm_hint(
+                vmm_hint, start_idx, end_idx, max_vmm_idx);
+    }
+    // A helper passed for the call is never saved.
+    const bool preserve_vmm_helper
+            = !helper_passed && rhs_arg_static_params_.preserve_vmm_helper;
 
     const auto dst_d = rhs_arg_static_params_.dst_d;
     const auto src1_desc = get_src1_desc(post_op, dst_d);
@@ -672,7 +688,7 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range(
                                                       .rhs_addr_cache_reg,
                                               host_->rax, host_->rdx})
                             : std::initializer_list<Xbyak::Reg64>()),
-            (rhs_arg_static_params_.preserve_vmm_helper && dt_helper_vmm_needed
+            (preserve_vmm_helper && dt_helper_vmm_needed
                             ? std::initializer_list<Xbyak::Xmm>({Vmm(vmm_hint)})
                             : std::initializer_list<Xbyak::Xmm>())};
 
@@ -689,6 +705,7 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range(
             const Vmm dst_vmm(vmm_idx);
             execute_binary(post_op.binary.alg, dst_vmm, dst_vmm, rhs_vmm);
         }
+        if (helper_passed) vmm_hint = hint_before_call;
         return;
     }
 
@@ -783,6 +800,7 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range(
     if (vmm0_was_preserved) pop_vmm(host_, zero_vmm);
     if (post_op.is_prelu() && has_avx512_core_)
         pop_opmask(host_, get_aux_kmask());
+    if (helper_passed) vmm_hint = hint_before_call;
 }
 
 template <typename Vmm>

@@ -61,13 +61,16 @@ struct ref_grouped_t : public primitive_t {
             is_var_K_ = wei_d.is_grouped_desc();
             VDISPATCH_MATMUL(set_default_formats(), VERBOSE_UNSUPPORTED_TAG);
 
+            if (attr_.post_ops_.len() > 0) CHECK(setup_post_ops(engine));
+
             return is_var_K_ ? init_var_K(engine) : init_var_M(engine);
         }
 
         // Re-interpretted binary src1 as 3D view, while attr_.post_ops_
         // keeps the original grouped md
         post_ops_t generic_po_;
-        // Re-interpretted grouped dst md as 3D view
+        // Re-interpretted grouped dst md as 3D view, or the dense dst md for
+        // variable K
         memory_desc_t group_po_dst_md_ = types::zero_md();
 
     private:
@@ -111,8 +114,6 @@ struct ref_grouped_t : public primitive_t {
                                      utils::one_of(src_type, f32, bf16, f16)),
                     VERBOSE_UNSUPPORTED_DT_CFG);
 
-            if (attr_.post_ops_.len() > 0) CHECK(setup_post_ops(engine));
-
             return status::success;
         }
 
@@ -129,11 +130,16 @@ struct ref_grouped_t : public primitive_t {
             }
             generic_po_ = attr_.post_ops_;
 
-            // 3D view of grouped dst [G, DNNL_RUNTIME_DIM_VAL, N]
-            const dims_t po_dst_dims
-                    = {src_md()->dims[0], DNNL_RUNTIME_DIM_VAL, N()};
-            CHECK(memory_desc_init_by_strides(group_po_dst_md_, 3, po_dst_dims,
-                    dst_md()->data_type, nullptr));
+            // 3D view of grouped dst [G, DNNL_RUNTIME_DIM_VAL, N], or the
+            // dense dst for variable K
+            if (is_var_K_) {
+                group_po_dst_md_ = *dst_md();
+            } else {
+                const dims_t po_dst_dims
+                        = {src_md()->dims[0], DNNL_RUNTIME_DIM_VAL, N()};
+                CHECK(memory_desc_init_by_strides(group_po_dst_md_, 3,
+                        po_dst_dims, dst_md()->data_type, nullptr));
+            }
 
             for (int i = 0; i < generic_po_.len(); ++i) {
                 auto &e = generic_po_.entry_[i];

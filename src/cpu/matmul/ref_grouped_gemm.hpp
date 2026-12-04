@@ -58,6 +58,21 @@ struct ref_grouped_t : public primitive_t {
             for (const auto *md : {src_md(), weights_md(0), dst_md()})
                 VDISPATCH_MATMUL(platform::has_data_type_support(md->data_type),
                         VERBOSE_UNSUPPORTED_DT);
+            VDISPATCH_MATMUL(ref_post_ops_t::post_ops_ok(attr()->post_ops_),
+                    VERBOSE_UNSUPPORTED_POSTOP);
+
+            // Resolve format_any for dense binary post-ops
+            const auto &po = attr()->post_ops_;
+            for (int i = 0; i < po.len(); ++i) {
+                auto &e = attr_.post_ops_.entry_[i];
+                if (e.is_binary()) {
+                    const memory_desc_wrapper src1_d(e.binary.src1_desc);
+                    if (src1_d.format_any()) {
+                        CHECK(memory_desc_init_by_strides(
+                                e.binary.src1_desc, nullptr));
+                    }
+                }
+            }
 
             return is_var_K_ ? init_var_K(engine) : init_var_M(engine);
         }
@@ -102,21 +117,6 @@ struct ref_grouped_t : public primitive_t {
             VDISPATCH_MATMUL(IMPLICATION(with_bias(),
                                      platform::has_data_type_support(bia_type)),
                     VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_MATMUL(ref_post_ops_t::post_ops_ok(attr()->post_ops_),
-                    VERBOSE_UNSUPPORTED_POSTOP);
-
-            // Resolve format_any for dense binary post-ops
-            const auto &po = attr()->post_ops_;
-            for (int i = 0; i < po.len(); ++i) {
-                auto &e = attr_.post_ops_.entry_[i];
-                if (e.is_binary()) {
-                    const memory_desc_wrapper src1_d(e.binary.src1_desc);
-                    if (src1_d.format_any()) {
-                        CHECK(memory_desc_init_by_strides(
-                                e.binary.src1_desc, nullptr));
-                    }
-                }
-            }
 
             return status::success;
         }

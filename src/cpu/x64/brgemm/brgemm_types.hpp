@@ -427,6 +427,12 @@ struct brgemm_desc_t {
     // shift and no compensation. The caller accounts for the B shift.
     bool int8_b_as_unsigned = false;
     int int8_b_shift = 0;
+    // Int8: every call subtracts a_sums[m] * (b_zp[n] + int8_b_shift) from
+    // the int32 result, a_sums being the sums of A over the K of the call.
+    // b_zp is per N (dt_b_zp) or absent (only int8_b_shift is compensated).
+    bool with_b_zp_per_call = false;
+    data_type_t dt_b_zp = data_type::undef;
+    dim_t a_sums_m_stride = 0; // in bytes
     // `with_weights_scale_adjust` is controlled by the implementation and not
     // by kernel API.
     bool with_weights_scale_adjust = false;
@@ -1051,6 +1057,8 @@ struct brgemm_kernel_params_t {
     const void *b_zp_compensations = nullptr;
     const void *a_zp_values = nullptr;
     const void *c_zp_values = nullptr;
+    const void *b_zp_values = nullptr;
+    const void *a_sums = nullptr;
     size_t skip_accm = 0;
     int32_t zp_a_val = 1;
     dim_t dynamic_LDA = 0;
@@ -1154,6 +1162,9 @@ struct brgemm_post_ops_data_t {
     const void *wei_scales = nullptr;
     const void *dst_scales = nullptr;
     const void *a_zp_values = nullptr;
+    // See brgemm_desc_t::with_b_zp_per_call.
+    const void *b_zp_values = nullptr;
+    const void *a_sums = nullptr;
 };
 
 } // namespace x64

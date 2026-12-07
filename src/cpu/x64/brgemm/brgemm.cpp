@@ -171,6 +171,8 @@ void brgemm_kernel_execute_postops(const brgemm_kernel_t *brg_kernel, dim_t bs,
     brgemm_p.a_zp_compensations = post_ops_data.a_zp_compensations;
     brgemm_p.b_zp_compensations = post_ops_data.b_zp_compensations;
     brgemm_p.c_zp_values = post_ops_data.c_zp_values;
+    brgemm_p.b_zp_values = post_ops_data.b_zp_values;
+    brgemm_p.a_sums = post_ops_data.a_sums;
     if (dynamic_values) {
         brgemm_p.dynamic_LDA = dynamic_values->dynamic_LDA;
         brgemm_p.dynamic_LDB = dynamic_values->dynamic_LDB;
@@ -215,6 +217,8 @@ void brgemm_kernel_execute_postops(const brgemm_kernel_t *brg_kernel, dim_t bs,
     brgemm_p.b_zp_compensations = post_ops_data.b_zp_compensations;
     brgemm_p.a_zp_values = post_ops_data.a_zp_values;
     brgemm_p.c_zp_values = post_ops_data.c_zp_values;
+    brgemm_p.b_zp_values = post_ops_data.b_zp_values;
+    brgemm_p.a_sums = post_ops_data.a_sums;
     if (dynamic_values) {
         brgemm_p.dynamic_LDA = dynamic_values->dynamic_LDA;
         brgemm_p.dynamic_LDB = dynamic_values->dynamic_LDB;
@@ -967,6 +971,9 @@ int brgemm_cmp(const brgemm_desc_t &lhs, const brgemm_desc_t &rhs) {
     CMP_BRGEMM_FIELD(with_src_scales);
     CMP_BRGEMM_FIELD(is_per_k_src_scales);
     CMP_BRGEMM_FIELD(src_scale_m_stride);
+    CMP_BRGEMM_FIELD(with_b_zp_per_call);
+    CMP_BRGEMM_FIELD(dt_b_zp);
+    CMP_BRGEMM_FIELD(a_sums_m_stride);
     CMP_BRGEMM_FIELD(dt_src_scales);
     CMP_BRGEMM_FIELD(with_wei_scales);
     CMP_BRGEMM_FIELD(with_dst_scales);

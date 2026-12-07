@@ -171,6 +171,9 @@ enum {
     // int8 grouped quantization matmul.
     key_brgemm_primitive_per_mn_comp_u,
     key_brgemm_primitive_per_mn_comp_v,
+    // Sums of A over the K range of every brgemm call, see
+    // brgemm_matmul_conf_t::with_wei_zp_per_call.
+    key_brgemm_primitive_wei_zp_a_sums,
     key_brgemm_primitive_buffer_reduce,
     key_brgemm_primitive_fp8_convert_wsp,
     key_brgemm_conv_fp8_src,

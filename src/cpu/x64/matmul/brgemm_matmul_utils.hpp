@@ -33,6 +33,10 @@ namespace matmul {
 
 constexpr int max_batch_ndims = DNNL_MAX_NDIMS - 2;
 
+// The grouped int8 path with the wei zero points per call repeats the work on
+// B for every M block. Above this M the copy B path is faster.
+constexpr dim_t int8_per_call_max_M = 128;
+
 /**
  * GEMV strategy used by matmul when M or N dimension is 1.
  *
@@ -271,6 +275,10 @@ struct brgemm_matmul_conf_t {
     // Zero-point / s8-shift compensation of the grouped int8 path, computed by
     // brgemm_matmul_per_mn_comp_t as C = -U * V, U (M x K'), V (K' x N).
     bool with_per_mn_compensation = false;
+    // The wei zero points and the s4 shift of the grouped int8 path are
+    // compensated in the brgemm kernel on every call, see
+    // brgemm_desc_t::with_b_zp_per_call.
+    bool with_wei_zp_per_call = false;
     // K' = per_mn_comp_wei_rows + per_mn_comp_src_rows: the wei zp term has
     // one row per group of per_mn_comp_wei_gsize K values, the src term
     // (src zp or s8 shift) one row per per_mn_comp_src_gsize K values.
@@ -383,6 +391,22 @@ struct brgemm_matmul_conf_t {
     }
 };
 
+// Rows of A that use the same weights: with the weights broadcast over the
+// batch, the batch is merged into M or the weights are reused for every
+// batch element. Valid before and after the merge.
+inline dim_t get_M_per_B(const brgemm_matmul_conf_t &bgmmc) {
+    return bgmmc.bcast_B_desc.bcast_across_all_batch_dims
+            ? bgmmc.M * bgmmc.batch
+            : bgmmc.M;
+}
+
+// The vector int8 brgemm kernel can do the per call work on B (wei zero
+// points, int4 read) for this M.
+inline bool is_int8_per_call_small_m(const brgemm_matmul_conf_t &bgmmc) {
+    return !bgmmc.is_amx && is_superset(bgmmc.isa, avx512_core)
+            && !bgmmc.is_runtime_M && get_M_per_B(bgmmc) <= int8_per_call_max_M;
+}
+
 struct brgemm_matmul_conf_utils_t {
 
     brgemm_matmul_conf_utils_t(brgemm_matmul_conf_t &bgmmc, const cpu_isa_t isa,
@@ -434,7 +458,8 @@ struct brgemm_matmul_conf_utils_t {
         if (bgmmc.is_f32_with_int_wei) return true;
         if (bgmmc.with_int8_grouped_quantization
                 && (bgmmc.is_int4_weights
-                        || bgmmc.wei_zp_type != brgemm_broadcast_t::none))
+                        || (bgmmc.wei_zp_type != brgemm_broadcast_t::none
+                                && !bgmmc.with_wei_zp_per_call)))
             return true;
         if (bgmmc.apply_scales_in_buffer_b) return true;
         if (bgmmc.is_gemv) return false;

@@ -193,6 +193,7 @@ private:
     Xbyak::Label f16_perm_even_table_;
     Xbyak::Label f16_perm_odd_table_;
     Xbyak::Label b_zp_table_;
+    Xbyak::Label int4_b_table_;
     using reg64_t = const Xbyak::Reg64;
 
     registry_scratchpad_t regscratchpad_ {*this, brg.isa_impl};
@@ -346,6 +347,7 @@ private:
             used_vregs += 2;
         // Fused f4: LUT + permd table.
         if (brg.is_f4_fused_decompress_non_amx()) used_vregs += 2;
+        if (brg.is_b_int4_non_amx()) used_vregs += 1;
         return isa_num_vregs(brg.isa_impl) - used_vregs;
     }
 
@@ -454,6 +456,9 @@ private:
     Vmm vmm_f4_permd() const noexcept {
         return Vmm(isa_num_vregs(brg.isa_impl) - 2);
     }
+
+    // The lowest reserved register, below the non-VNNI int8 ones.
+    Vmm vmm_int4_tmp() const noexcept { return Vmm(max_effective_vregs); }
 
     // fp8 emulation convert
     Vmm vmm_fp8_emu_aux1() const noexcept {
@@ -706,6 +711,8 @@ dim_t jit_brgemm_kernel_t<Wmm>::B_offset(
     if (brg.is_f4_fused_decompress_non_amx()) {
         return (rd * brg.LDB + ld * brg.ld_block) / 2;
     }
+    // Int4 B has the int8 layout with two elements per byte.
+    const dim_t int4_div = brg.is_b_int4_non_amx() ? 2 : 1;
     if (is_amx) {
         return brg.typesize_B * (brg.rd_step * ld * brg.ld_block);
     } else {
@@ -715,7 +722,8 @@ dim_t jit_brgemm_kernel_t<Wmm>::B_offset(
         // hence no `rd % brg.ld_step`
         return brg.typesize_B
                 * (rdb0 * brg.ld_step * brg.LDB
-                        + brg.ld_step * ld * brg.ld_block);
+                        + brg.ld_step * ld * brg.ld_block)
+                / int4_div;
     }
 }
 
@@ -750,6 +758,7 @@ dim_t jit_brgemm_kernel_t<Wmm>::rdb_B_offset() const noexcept {
         return static_cast<dim_t>(brg.rd_block) * brg.typesize_B;
     if (brg.is_f4_fused_decompress_non_amx())
         return static_cast<dim_t>(brg.rd_block) * brg.LDB / 2;
+    if (brg.is_b_int4_non_amx()) return brg.rd_block_B_size() * brg.LDB / 2;
     return brg.rd_block_B_size() * brg.LDB;
 }
 
@@ -761,8 +770,10 @@ dim_t jit_brgemm_kernel_t<Wmm>::ldb_B_offset(
                          : ld_block2 * brg.ld_block * brg.ld_step / 2;
     // For TMM/AMX with blocked format, use rd_step instead of ld_step
     const auto step = brg.is_tmm ? brg.rd_step : brg.ld_step;
-    return (is_tail) ? brg.typesize_B * brg.ldb_tail * step
-                     : brg.typesize_B * ld_block2 * brg.ld_block * step;
+    const dim_t int4_div = brg.is_b_int4_non_amx() ? 2 : 1;
+    return (is_tail)
+            ? brg.typesize_B * brg.ldb_tail * step / int4_div
+            : brg.typesize_B * ld_block2 * brg.ld_block * step / int4_div;
 }
 
 template <typename Wmm>
@@ -3676,7 +3687,9 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel(int bd_block2, bool is_bdb_tail,
     } else
         rd_loop = brg.rd_block;
 
-    if (brg.req_src_s8_shift || brg.int8_b_shift != 0) {
+    // The int4 B loads apply int8_b_shift themselves.
+    if (brg.req_src_s8_shift
+            || (brg.int8_b_shift != 0 && !brg.is_b_int4_non_amx())) {
         reg_bdb_loop.save();
         mov(reg_s8_input_shift, brg.req_src_s8_shift ? 128 : brg.int8_b_shift);
         uni_vpbroadcastb(vmm_inp_shift(), reg_s8_input_shift.cvt8());
@@ -3757,6 +3770,22 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel(int bd_block2, bool is_bdb_tail,
             vpsrld(vmm_out | f4_k_hi_mask, vmm_out, 4);
             // ZMM vpermps uses only the low four index bits.
             vpermps(vmm_out, vmm_out, vmm_f4_lut());
+            return;
+        }
+        if (brg.is_b_int4_non_amx()) {
+            // Every byte holds two K neighbours of a VNNI group, the low
+            // nibble first: widen bytes to words and move the high nibble
+            // to the high byte. The blocked B is padded, so the N tail needs
+            // no mask.
+            const Vmm vmm_out = load(vmm_load_idx);
+            const Vmm vmm_t = vmm_int4_tmp();
+            vpmovzxbw(vmm_out, ptr[reg_aux_B + B_offset(ld, rd)]);
+            vpsllw(vmm_t, vmm_out, 4);
+            // (out | t) & 0x0f
+            vpternlogd(vmm_out, vmm_t, ptr_b[rip + int4_b_table_], 0xa8);
+            // s4 + 8, see int8_b_shift.
+            if (brg.dt_b_int4 == data_type::s4)
+                vpxord(vmm_out, vmm_out, ptr_b[rip + int4_b_table_ + 4]);
             return;
         }
         const bool mem_advice_B = brg.read_shared_B()
@@ -4615,6 +4644,14 @@ void jit_brgemm_kernel_t<Wmm>::generate() {
         dd(0xf);
         dd(8);
         dd(brg.int8_b_shift);
+    }
+
+    if (brg.is_b_int4_non_amx()) {
+        // [0]: nibble mask, [4]: s4 sign bit. See load_B in gemm_microkernel.
+        align(64);
+        L(int4_b_table_);
+        dd(0x0f0f0f0f);
+        dd(0x08080808);
     }
 }
 

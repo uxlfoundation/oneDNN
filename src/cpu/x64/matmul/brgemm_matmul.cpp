@@ -422,6 +422,11 @@ status_t brgemm_matmul_base_t::pd_t::init(
             brg.skip_zp_a_compensation = true;
             brg.skip_zp_b_compensation = true;
         }
+        // An int8 brgemm with an f32 accumulator (e.g. int4 weights) must
+        // convert the int32 sums on every call: without scales and post-ops
+        // nothing converts them later.
+        if (one_of(bgmmc_.orig_src_dt, s8, u8) && bgmmc_.acc_dt == f32)
+            brg.req_f32_acc = true;
         if (bgmmc_.with_wei_decompression && bgmmc_.has_zero_point_b)
             brg.skip_zp_b_compensation = true;
         // The kernel subtracts zp_b(n) * sum_k(A(m, k)) on every call, the
@@ -483,6 +488,9 @@ status_t brgemm_matmul_base_t::pd_t::init(
             }
         }
         brg.is_f4_fused_decompress = bgmmc_.is_f4_fused_decompress;
+        // The blocking may still choose copy B, which widens int4 to int8.
+        if (bgmmc_.is_int4_b_in_kernel && !bgmmc_.use_buffer_b)
+            brg.dt_b_int4 = bgmmc_.orig_wei_dt;
         CHECK(brgemm_desc_set_postops(
                 &brg, attr(), &dst_md_, LDD, bgmmc_.bia_dt));
 
@@ -965,6 +973,10 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
         }
 
         B_ptr_shift_b_ = bgmmc.B_ptr_shift_b;
+        data_B_k_blk_ = init_data_B_k_blk();
+        data_B_vnni_factor_ = bgmmc_.blocked_B
+                ? data_B_k_blk_ / get_wei_k_blk(f32)
+                : vnni_factor;
         copy_B_wei_stride_ = is_runtime_value(bgmmc_.copy_B_wei_stride)
                 ? helper.get_b_stride(bgmmc.ndims - 2) * bgmmc.b_dt_sz
                 : bgmmc_.copy_B_wei_stride;
@@ -1088,7 +1100,11 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
         return batch_ptr + A_strides_[1] * m + A_strides_[0] * k;
     }
 
-    dim_t get_data_B_k_blk() const {
+    dim_t get_data_B_k_blk() const { return data_B_k_blk_; }
+
+    dim_t get_data_B_vnni_factor() const { return data_B_vnni_factor_; }
+
+    dim_t init_data_B_k_blk() const {
         if (!bgmmc_.blocked_B) return bgmmc_.wei_k_blk;
 
         const auto &blocking = wei_d_.blocking_desc();
@@ -1102,11 +1118,6 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
             }
         }
         return has_k_block ? k_blk : bgmmc_.wei_k_blk;
-    }
-
-    dim_t get_data_B_vnni_factor() const {
-        if (!bgmmc_.blocked_B) return vnni_factor;
-        return get_data_B_k_blk() / get_wei_k_blk(f32);
     }
 
     dim_t get_data_B_kn_off(dim_t k, dim_t n) const {
@@ -2007,6 +2018,8 @@ private:
     dim_t A_ptr_shift_b_;
     dim_t copy_A_src_stride_;
     dim_t B_strides_[3];
+    dim_t data_B_k_blk_;
+    dim_t data_B_vnni_factor_;
     dim_t B_ptr_shift_b_;
     dim_t C_strides_[3];
     dim_t C_ptr_shift_b_;

@@ -192,6 +192,7 @@ private:
     Xbyak::Label avx_tail_mask_;
     Xbyak::Label f16_perm_even_table_;
     Xbyak::Label f16_perm_odd_table_;
+    Xbyak::Label b_zp_table_;
     using reg64_t = const Xbyak::Reg64;
 
     registry_scratchpad_t regscratchpad_ {*this, brg.isa_impl};
@@ -251,6 +252,9 @@ private:
     const reg64_savable_t reg_zp_c_values {regscratchpad_, rbx, r31};
     const reg64_savable_t reg_aux_zp_c_values {regscratchpad_, rbx};
     const reg64_savable_t reg_D_shift_bytes {regscratchpad_, rbx};
+    const reg64_savable_t reg_b_zp {regscratchpad_, rbx};
+    const reg64_savable_t reg_aux_b_zp {regscratchpad_, r10};
+    const reg64_savable_t reg_a_sums {regscratchpad_, rbx};
 
     const reg64_savable_t reg_aux_src_scales {regscratchpad_, r10};
     const reg64_savable_t reg_aux_wei_scales {regscratchpad_, r10};
@@ -542,6 +546,7 @@ private:
     void apply_scales(int bd_block, int ld_block2, bool is_ld_tail);
     void apply_scales_and_bias(int bd_block, int ld_block2, bool is_ld_tail,
             bool dq2ps_required, bool &dq2ps_cvt_done);
+    void apply_b_zp_per_call(int bd_block, int ld_block2, bool is_ld_tail);
     void apply_post_ops(int bd_block, int ld_block2, dim_t ldb_and_bdb_offset,
             bool is_ld_tail, bool is_bdb_tail);
     void gemv_apply_bias(int bd_block, bool is_bdb_tail);
@@ -639,6 +644,7 @@ private:
     dim_t bdb_zp_comp_b_offset(
             int bd_block2, bool is_tail = false) const noexcept;
     dim_t zp_c_values_offset(int ld, bool is_tail = false) const noexcept;
+    dim_t b_zp_offset(int ld, bool is_tail = false) const noexcept;
 
     dim_t buf_A_offset(int bd, int rd) const noexcept;
 
@@ -908,6 +914,14 @@ dim_t jit_brgemm_kernel_t<Wmm>::zp_c_values_offset(
 }
 
 template <typename Wmm>
+dim_t jit_brgemm_kernel_t<Wmm>::b_zp_offset(
+        int ld, bool is_tail) const noexcept {
+    if (brg.dt_b_zp == data_type::undef) return 0;
+    const dim_t ld_offset = is_tail ? brg.ldb_tail : ld * brg.ld_block;
+    return ld_offset * types::data_type_bits(brg.dt_b_zp) / 8;
+}
+
+template <typename Wmm>
 dim_t jit_brgemm_kernel_t<Wmm>::buf_A_offset(int bd, int rd) const noexcept {
     return bd * zmm_width_in_bytes_ + sizeof(float16_t) * rd;
 }
@@ -1121,6 +1135,12 @@ void jit_brgemm_kernel_t<Wmm>::ldb_regs_shift(int ld_block2, bool is_tail) {
                           : zp_c_values_offset(ld_block2));
         reg_aux_zp_c_values.save();
     }
+    if (brg.with_b_zp_per_call) {
+        reg_aux_b_zp.restore();
+        add(reg_aux_b_zp,
+                (is_tail) ? b_zp_offset(1, true) : b_zp_offset(ld_block2));
+        reg_aux_b_zp.save();
+    }
 }
 
 template <typename Wmm>
@@ -1178,6 +1198,11 @@ void jit_brgemm_kernel_t<Wmm>::copy_post_ops_stack_values_to_aux(
         if (brg.zp_type_c != brgemm_broadcast_t::none) {
             reg_zp_c_values.restore();
             reg_zp_c_values.saveTo(reg_aux_zp_c_values);
+        }
+
+        if (brg.with_b_zp_per_call) {
+            reg_b_zp.restore();
+            reg_b_zp.saveTo(reg_aux_b_zp);
         }
     }
     if (brg.zp_type_b != brgemm_broadcast_t::none) {
@@ -1242,6 +1267,13 @@ void jit_brgemm_kernel_t<Wmm>::read_params() {
     if (brg.zp_type_c != brgemm_broadcast_t::none) {
         mov(reg_zp_c_values, ptr[param1 + GET_OFF(c_zp_values)]);
         reg_zp_c_values.save();
+    }
+
+    if (brg.with_b_zp_per_call) {
+        mov(reg_b_zp, ptr[param1 + GET_OFF(b_zp_values)]);
+        reg_b_zp.save();
+        mov(reg_a_sums, ptr[param1 + GET_OFF(a_sums)]);
+        reg_a_sums.save();
     }
 
     if (brg.with_dst_scales) {
@@ -1951,6 +1983,67 @@ void jit_brgemm_kernel_t<Wmm>::apply_src_scales_per_k(int bd_block,
         }
     }
     dq2ps_cvt_done = true;
+}
+
+// Subtracts a_sums[m] * (b_zp[n] + int8_b_shift) from the int32 accumulators
+// on every call, see brgemm_desc_t::with_b_zp_per_call.
+template <typename Wmm>
+void jit_brgemm_kernel_t<Wmm>::apply_b_zp_per_call(
+        int bd_block, int ld_block2, bool is_ld_tail) {
+    assert(brg.with_b_zp_per_call && brg.is_int8 && !brg.is_tmm);
+    assert(is_superset(brg.isa_impl, avx512_core));
+    const bool with_zp = brg.dt_b_zp != data_type::undef;
+    const int simd = vreg_traits_t<Vmm>::vlen / sizeof(int32_t);
+    const Vmm vmm_zp = vmm_tmp(0);
+    const Vmm vmm_prod = vmm_tmp(1);
+    const Xmm xmm_zp = Xmm(vmm_zp.getIdx());
+
+    if (with_zp) reg_aux_b_zp.restore();
+    reg_a_sums.restore();
+    for (int ld = 0; ld < ld_block2; ld++) {
+        const bool is_tail = is_ld_tail && ld + 1 == ld_block2;
+        const auto addr = ptr[reg_aux_b_zp + b_zp_offset(ld)];
+        const Vmm vmm_zp_masked
+                = vmm_mask(vmm_zp, is_tail, false, ld_tail_mask);
+        switch (brg.dt_b_zp) {
+            case data_type::undef:
+                vpbroadcastd(vmm_zp, ptr[rip + b_zp_table_ + 72]);
+                break;
+            case data_type::s32: vmovdqu32(vmm_zp_masked, addr); break;
+            case data_type::s8: vpmovsxbd(vmm_zp_masked, addr); break;
+            case data_type::u8: vpmovzxbd(vmm_zp_masked, addr); break;
+            case data_type::s4:
+            case data_type::u4: {
+                // Two nibbles per byte: duplicate every byte into a dword
+                // pair and shift the odd dwords to take the high nibble.
+                const int n_elems = is_tail ? brg.ldb_tail : simd;
+                const int n_bytes = utils::div_up(n_elems, 2);
+                if (n_bytes == 8)
+                    vmovq(xmm_zp, addr);
+                else
+                    load_bytes(xmm_zp, addr, n_bytes);
+                vpunpcklbw(xmm_zp, xmm_zp, xmm_zp);
+                vpmovzxbd(vmm_zp, xmm_zp);
+                vpsrlvd(vmm_zp, vmm_zp, ptr[rip + b_zp_table_]);
+                vpandd(vmm_zp, vmm_zp, ptr_b[rip + b_zp_table_ + 64]);
+                if (brg.dt_b_zp == data_type::s4) {
+                    vpxord(vmm_zp, vmm_zp, ptr_b[rip + b_zp_table_ + 68]);
+                    vpsubd(vmm_zp, vmm_zp, ptr_b[rip + b_zp_table_ + 68]);
+                }
+                break;
+            }
+            default: assert(!"unsupported b zero point data type");
+        }
+        if (with_zp && brg.int8_b_shift != 0)
+            vpaddd(vmm_zp, vmm_zp, ptr_b[rip + b_zp_table_ + 72]);
+
+        for (int bd = 0; bd < bd_block; bd++) {
+            const auto vmm = accm(ld_block2, bd, ld);
+            vpmulld(vmm_prod, vmm_zp,
+                    ptr_b[reg_a_sums + bd * brg.a_sums_m_stride]);
+            vpsubd(vmm, vmm, vmm_prod);
+        }
+    }
 }
 
 // Sibling stage to post-ops; called every brgemm K-call when per-K scales
@@ -2736,6 +2829,9 @@ void jit_brgemm_kernel_t<Wmm>::store_accumulators(int bd_block2,
 
             L_aligned(label_store_without_comp);
         }
+
+        if (brg.with_b_zp_per_call && !skip_accumulation)
+            apply_b_zp_per_call(bd_block, ld_block2, is_ld_tail);
 
         if (brg.has_per_call_acc())
             apply_scales(bd_block, ld_block2, is_ld_tail);
@@ -4143,6 +4239,12 @@ void jit_brgemm_kernel_t<Wmm>::bdb_loop() {
                 add(reg_src_scales, src_scales_offset);
         }
 
+        if (brg.with_b_zp_per_call) {
+            const auto adj_bd_block = is_bdb_tail ? brg.bdb_tail : brg.bd_block;
+            add(qword[reg_a_sums.getStoragePtr().getRegExp()],
+                    adj_bd_block * bd_block2 * brg.a_sums_m_stride);
+        }
+
         if (brg.is_gemv && brg.treat_y_as_row) {
             if (brg.with_bias) {
                 reg_bias.restore();
@@ -4490,6 +4592,18 @@ void jit_brgemm_kernel_t<Wmm>::generate() {
                 dw(uint16_t(2 * i + 1));
             else
                 dw(uint16_t(0));
+    }
+
+    if (brg.with_b_zp_per_call) {
+        // [0]: nibble shifts, [64]: nibble mask, [68]: s4 sign bit,
+        // [72]: int8_b_shift. See apply_b_zp_per_call().
+        align(64);
+        L(b_zp_table_);
+        for (int i = 0; i < 16; ++i)
+            dd(i % 2 ? 4 : 0);
+        dd(0xf);
+        dd(8);
+        dd(brg.int8_b_shift);
     }
 }
 

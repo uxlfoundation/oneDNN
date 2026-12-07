@@ -1877,6 +1877,13 @@ void reset_blocking_state(brgemm_matmul_conf_t &bgmmc,
     bgmmc.M_chunk_size = bgmmc.N_chunk_size = bgmmc.K_chunk_size = 1;
 }
 
+// Blocked int4 weights are addressed in whole VNNI row groups, so every
+// brgemm K block has to start at one.
+dim_t blocked_int4_k_granularity(const brgemm_matmul_conf_t &bgmmc) {
+    if (!bgmmc.blocked_B || !bgmmc.is_int4_weights) return 1;
+    return brgemm_matmul_conf_utils_t::int4_blocked_B_vnni_granularity();
+}
+
 // Clamp the K blocking so that a single brgemm call never spans more than one
 // per-K quantization group (see `compute_k_group()`).
 // Returns true when the resulting blocking forces a C buffer.
@@ -1889,10 +1896,29 @@ bool apply_per_k_constraints(
         bgmmc.K_blk = rnd_up(
                 nstl::min(bgmmc.K, k_group), bgmmc.required_k_granularity);
         bgmmc.brgemm_batch_size = 1;
-    } else {
-        const dim_t max_bs = nstl::max<dim_t>(1, k_group / bgmmc.K_blk);
-        if (bgmmc.brgemm_batch_size > max_bs)
-            bgmmc.brgemm_batch_size = static_cast<int>(max_bs);
+    } else if (k_group < bgmmc.K) {
+        // A call must not cross a group boundary, so the K block and the call
+        // size have to divide the group, e.g. group 1536 with K_blk 1024.
+        // The group is a multiple of the granularity, so the loop ends.
+        const dim_t gran
+                = math::lcm(static_cast<dim_t>(bgmmc.required_k_granularity),
+                        blocked_int4_k_granularity(bgmmc));
+        const dim_t max_K_blk = nstl::max(gran, rnd_dn(bgmmc.K_blk, gran));
+        bgmmc.K_blk = max_K_blk;
+        while (bgmmc.K_blk > gran && k_group % bgmmc.K_blk != 0)
+            bgmmc.K_blk -= gran;
+        // A group without a large divisor (e.g. 2096 = 16 * 131) would get a
+        // tiny K block: one call per group is faster then.
+        if (2 * bgmmc.K_blk < max_K_blk) {
+            bgmmc.K_blk = k_group;
+            bgmmc.brgemm_batch_size = 1;
+        } else {
+            dim_t bs = nstl::min<dim_t>(
+                    bgmmc.brgemm_batch_size, k_group / bgmmc.K_blk);
+            while (bs > 1 && k_group % (bgmmc.K_blk * bs) != 0)
+                bs--;
+            bgmmc.brgemm_batch_size = static_cast<int>(nstl::max<dim_t>(1, bs));
+        }
     }
 
     const dim_t new_chunk_K = bgmmc.K_blk * bgmmc.brgemm_batch_size;
@@ -2570,6 +2596,24 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     VCONDCHECK_BG(IMPLICATION(bgmmc.is_mxfp8, bgmmc.batch == 1),
             VERBOSE_UNSUPPORTED_FEATURE, "MXFP8 does not support batch > 1");
 
+    bgmmc.bcast_A_desc.set_params(
+            src_d.dims(), dst_d.dims(), bgmmc.batch_ndims, bgmmc.batch);
+    bgmmc.bcast_B_desc.set_params(
+            weights_d.dims(), dst_d.dims(), bgmmc.batch_ndims, bgmmc.batch);
+
+    // The vector int8 kernels subtract the wei zero points (and the s4 shift)
+    // on every brgemm call, using the sums of A over the K of the call. The
+    // zero points have the int4 data type of the weights, see the check above.
+    const bool is_wei_zp_per_call_dt_ok = bgmmc.is_wei_zp_per_n
+            && !bgmmc.is_runtime_N && bgmmc.N % 2 == 0
+            && one_of(bgmmc.wei_zp_dt, s4, u4);
+    bgmmc.with_wei_zp_per_call = bgmmc.with_per_mn_compensation
+            && !bgmmc.has_zero_point_a && !bgmmc.s8s8_compensation_required
+            && IMPLICATION(bgmmc.has_zero_point_b, is_wei_zp_per_call_dt_ok)
+            && is_int8_per_call_small_m(bgmmc) && !bgmmc.is_runtime_K
+            && one_of(bgmmc.orig_src_dt, s8, u8) && bgmmc.is_int4_weights;
+    if (bgmmc.with_wei_zp_per_call) bgmmc.with_per_mn_compensation = false;
+
     // A per-K group spanning all of K is really just a single group, so the per-K JIT path is
     // redundant; clear per-K here. If is_wei_scale_per_n is true this downgrades to per-N;
     // otherwise it uses per-batch or common scales.
@@ -2714,11 +2758,6 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
 
     bgmmc.batch_without_first_dim
             = bgmmc.batch_ndims > 1 ? helper.batch() / dst_d.dims()[0] : 0;
-
-    bgmmc.bcast_A_desc.set_params(
-            src_d.dims(), dst_d.dims(), bgmmc.batch_ndims, bgmmc.batch);
-    bgmmc.bcast_B_desc.set_params(
-            weights_d.dims(), dst_d.dims(), bgmmc.batch_ndims, bgmmc.batch);
 
     // required granularity for k dimension
     bgmmc.required_k_granularity = bgmmc.is_amx
@@ -3574,6 +3613,11 @@ void init_scratchpad(memory_tracking::registrar_t &scratchpad,
 
     if (bgmmc.with_per_mn_compensation)
         brgemm_matmul_per_mn_comp_t::book_scratchpad(scratchpad, bgmmc);
+
+    if (bgmmc.with_wei_zp_per_call)
+        scratchpad.book(key_brgemm_primitive_wei_zp_a_sums,
+                bgmmc.batch * bgmmc.M * 2 * bgmmc.num_K_blocks,
+                types::data_type_size(s32));
 
     if (isa_has_tile_accumulators(bgmmc.isa))
         scratchpad.book(key_conv_amx_tile_buffer,

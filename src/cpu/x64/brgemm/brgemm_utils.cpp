@@ -316,9 +316,13 @@ int calculate_max_bcast_block(brgemm_desc_t *brg, const int adj_ld_block2) {
             brg->is_bf16_emu, is_superset(brg->isa_impl, avx512_core)));
     const int bf16_emu_regs = brg->is_bf16_emu ? 4 : 0;
 
+    // see apply_b_zp_per_call() in brgemm kernel
+    const int b_zp_per_call_regs = brg->with_b_zp_per_call ? 2 : 0;
+
     const auto store_regs = nstl::max(beta_regs,
-            nstl::max(
-                    postops_regs, nstl::max(compensation_regs, bf16_emu_regs)));
+            nstl::max(postops_regs,
+                    nstl::max(compensation_regs,
+                            nstl::max(bf16_emu_regs, b_zp_per_call_regs))));
 
     const auto store_max_reg_count = max_isa_regs - store_regs;
 

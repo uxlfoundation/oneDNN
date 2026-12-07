@@ -2753,6 +2753,8 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     bgmmc.is_f4_fused_decompress
             = bm_conf_utils.is_f32_with_f4_wei() && !bgmmc.use_buffer_b;
     if (bgmmc.is_f4_fused_decompress) bgmmc.apply_scales_in_buffer_b = false;
+    bgmmc.is_int4_b_in_kernel
+            = bm_conf_utils.is_int4_b_in_kernel() && !bgmmc.use_buffer_b;
 
     if ((bm_conf_utils.is_f32_f16() || bm_conf_utils.is_f32_bf16())
             && is_superset(bgmmc.isa, avx2) && bm_conf_utils.use_buffer_b()) {

@@ -33,8 +33,9 @@ namespace matmul {
 
 constexpr int max_batch_ndims = DNNL_MAX_NDIMS - 2;
 
-// The grouped int8 path with the wei zero points per call repeats the work on
-// B for every M block. Above this M the copy B path is faster.
+// The grouped int8 paths with the wei zero points per call or with the int4
+// read in the kernel repeat the work on B for every M block. Above this M the
+// copy B path is faster.
 constexpr dim_t int8_per_call_max_M = 128;
 
 /**
@@ -269,6 +270,8 @@ struct brgemm_matmul_conf_t {
     // compensated in the brgemm kernel on every call, see
     // brgemm_desc_t::with_b_zp_per_call.
     bool with_wei_zp_per_call = false;
+    // Mirrors brgemm_desc_t::dt_b_int4.
+    bool is_int4_b_in_kernel = false;
     // K' = per_mn_comp_wei_rows + per_mn_comp_src_rows: the wei zp term has
     // one row per group of per_mn_comp_wei_gsize K values, the src term
     // (src zp or s8 shift) one row per per_mn_comp_src_gsize K values.
@@ -428,6 +431,21 @@ struct brgemm_matmul_conf_utils_t {
         return static_cast<dim_t>(data_type_vnni_granularity(data_type::s8));
     }
 
+    // Blocked int4 weights are read by the vector int8 brgemm kernel without
+    // copy B, see brgemm_desc_t::dt_b_int4.
+    inline bool is_int4_b_in_kernel() const {
+        // Without any compensation the kernel needs only the int4 read.
+        const bool no_comp = bgmmc.with_int8_grouped_quantization
+                && !bgmmc.with_per_mn_compensation && !bgmmc.has_zero_point_a
+                && !bgmmc.has_zero_point_b && !bgmmc.s8s8_compensation_required
+                && is_int8_per_call_small_m(bgmmc);
+        return (bgmmc.with_wei_zp_per_call || no_comp) && bgmmc.is_int4_weights
+                && get_blocked_B() && !bgmmc.apply_scales_in_buffer_b
+                && !bgmmc.is_gemv
+                && IMPLICATION(bgmmc.orig_wei_dt == data_type::s4,
+                        bgmmc.int8_b_as_unsigned);
+    }
+
     inline bool use_buffer_b(bool use_heuristic = true) const {
         if (bgmmc.is_runtime_N) return true;
         if (bgmmc.is_xf16_fp8) return true;
@@ -447,7 +465,7 @@ struct brgemm_matmul_conf_utils_t {
         if (bgmmc.is_f16_with_int_wei) return true;
         if (bgmmc.is_f32_with_int_wei) return true;
         if (bgmmc.with_int8_grouped_quantization
-                && (bgmmc.is_int4_weights
+                && ((bgmmc.is_int4_weights && !is_int4_b_in_kernel())
                         || (bgmmc.wei_zp_type != brgemm_broadcast_t::none
                                 && !bgmmc.with_wei_zp_per_call)))
             return true;

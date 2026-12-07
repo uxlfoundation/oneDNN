@@ -407,6 +407,10 @@ struct brgemm_desc_t {
     bool with_b_zp_per_call = false;
     data_type_t dt_b_zp = data_type::undef;
     dim_t a_sums_m_stride = 0; // in bytes
+    // Int8: B is VNNI-blocked s4 or u4 (two K neighbours per byte, the low
+    // nibble first) and is widened to int8 by the vector kernel. s4 requires
+    // int8_b_as_unsigned with int8_b_shift = 8.
+    data_type_t dt_b_int4 = data_type::undef;
     // `with_weights_scale_adjust` is controlled by the implementation and not
     // by kernel API.
     bool with_weights_scale_adjust = false;
@@ -623,6 +627,10 @@ struct brgemm_desc_t {
 
     bool is_f4_fused_decompress_non_amx() const {
         return is_f4_fused_decompress && is_zmm;
+    }
+
+    bool is_b_int4_non_amx() const {
+        return dt_b_int4 != data_type::undef && is_zmm;
     }
 
     bool is_input_convert() const { return is_bf32 || is_fp8_via_convert(); }

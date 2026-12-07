@@ -279,13 +279,16 @@ int calculate_max_bcast_block(brgemm_desc_t *brg, const int adj_ld_block2) {
     const int f4_decompress_regs
             = brg->is_f4_fused_decompress_non_amx() ? 2 : 0;
 
+    // see vmm_int4_tmp() in brgemm kernel
+    const int b_int4_regs = brg->is_b_int4_non_amx() ? 1 : 0;
+
     max_isa_regs -= b_vnni_regs + non_int8_vnni_regs + fp8_emu_regs
-            + f4_decompress_regs;
+            + f4_decompress_regs + b_int4_regs;
 
     // --------------- microkernel ---------------
     // see vmm_inp_shift() in brgemm kernel
     const int compensation_regs = brg->req_src_s8_shift
-                    || brg->int8_b_shift != 0
+                    || (brg->int8_b_shift != 0 && !brg->is_b_int4_non_amx())
                     || brg->zp_type_a != brgemm_broadcast_t::none
             ? 1
             : 0;

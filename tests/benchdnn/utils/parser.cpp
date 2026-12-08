@@ -514,7 +514,8 @@ attr_t::fpmath_mode_t str2attr_fpmath_mode(const std::string &s) {
     return v;
 }
 
-attr_t::rounding_mode_t str2attr_rounding_mode(const std::string &s) {
+attr_t::rounding_mode_t str2attr_rounding_mode(
+        const std::string &s, const arg_names_t &names) {
     attr_t::rounding_mode_t rm;
 
     if (s.empty()) return rm;
@@ -524,7 +525,7 @@ attr_t::rounding_mode_t str2attr_rounding_mode(const std::string &s) {
         auto subs = parser::get_substr(s, start_pos, '+');
         size_t subs_pos = 0;
 
-        auto arg = str2arg(parser::get_substr(subs, subs_pos, ':'));
+        auto arg = str2arg(parser::get_substr(subs, subs_pos, ':'), names);
         if (arg == DNNL_ARG_UNDEF) {
             BENCHDNN_PRINT(0, "%s\n", "Error: undefined argument index");
             SAFE_V(FAIL);
@@ -1180,37 +1181,40 @@ bool parse_attr_post_ops(std::vector<attr_t::post_ops_t> &po, const char *str,
 }
 
 bool parse_attr_scales(std::vector<attr_t::arg_scales_t> &scales,
-        const char *str, const std::string &option_name = "attr-scales") {
+        const char *str, const arg_names_t &names,
+        const std::string &option_name = "attr-scales") {
     static const std::string help
             = "ARG:MASK_INPUT[:SCALE[:DATA_TYPE[:GROUPS]]][+...]\n"
               "    Specifies input scales attribute.\n"
               "    More details at "
             + doc_url + "knobs_attr.md\n";
-    return parse_subattr(scales, str, option_name, help);
+    return parse_subattr(scales, str, option_name, help, names);
 }
 
 bool parse_attr_zero_points(std::vector<attr_t::zero_points_t> &zp,
-        const char *str, const std::string &option_name = "attr-zero-points") {
+        const char *str, const arg_names_t &names,
+        const std::string &option_name = "attr-zero-points") {
     static const std::string help
             = "ARG:MASK_INPUT[:ZEROPOINT[:DATA_TYPE[:GROUPS]]][+...]\n"
               "    Specifies zero-points attribute.\n"
               "    More details at "
             + doc_url + "knobs_attr.md\n";
-    return parse_subattr(zp, str, option_name, help);
+    return parse_subattr(zp, str, option_name, help, names);
 }
 
 bool parse_attr_precomputed_reductions(
         std::vector<attr_t::precomputed_reductions_t> &pr, const char *str,
+        const arg_names_t &names,
         const std::string &option_name = "attr-precomputed-reductions") {
     static const std::string help
             = "ARG:MASK_INPUT:DATA_TYPE:GROUPS[+...]\n    Specifies "
               "precomputed reductions attribute.\n    More details at "
             + doc_url + "knobs_attr.md\n";
-    return parse_subattr(pr, str, option_name, help);
+    return parse_subattr(pr, str, option_name, help, names);
 }
 
 bool parse_attr_rounding_mode(std::vector<attr_t::rounding_mode_t> &rm,
-        const char *str,
+        const char *str, const arg_names_t &names,
         const std::string &option_name = "attr-rounding-mode") {
     static const std::string help
             = "ARG:MODE[:SEED][+...]    (Default: `environment`)\n    "
@@ -1218,8 +1222,10 @@ bool parse_attr_rounding_mode(std::vector<attr_t::rounding_mode_t> &rm,
               "rounding mode MODE to be applied upon conversion of argument "
               "ARG.\n    More details at "
             + doc_url + "knobs_attr.md\n";
-    return parse_vector_option(
-            rm, {}, parsers::str2attr_rounding_mode, str, option_name, help);
+    const auto str2rm = [&names](const std::string &s) {
+        return parsers::str2attr_rounding_mode(s, names);
+    };
+    return parse_vector_option(rm, {}, str2rm, str, option_name, help);
 }
 
 bool parse_attr_scratchpad_mode(
@@ -1283,9 +1289,11 @@ bool parse_attr_deterministic(
 
 bool parse_attributes(
         base_settings_t &s, const base_settings_t &def, const char *str) {
-    const bool parsed_attrs = parse_attr_scales(s.scales, str)
-            || parse_attr_zero_points(s.zero_points, str)
-            || parse_attr_precomputed_reductions(s.precomputed_reductions, str)
+    const auto &names = *s.arg_names;
+    const bool parsed_attrs = parse_attr_scales(s.scales, str, names)
+            || parse_attr_zero_points(s.zero_points, str, names)
+            || parse_attr_precomputed_reductions(
+                    s.precomputed_reductions, str, names)
             || parse_attr_post_ops(s.post_ops, str)
             || parse_attr_dropout(s.dropout, def.dropout, str)
             || parse_attr_scratchpad_mode(
@@ -1293,7 +1301,7 @@ bool parse_attributes(
             || parse_attr_fpmath_mode(s.fpmath_mode, def.fpmath_mode, str)
             || parse_attr_acc_mode(s.acc_mode, def.acc_mode, str)
             || parse_attr_deterministic(s.deterministic, def.deterministic, str)
-            || parse_attr_rounding_mode(s.rounding_mode, str);
+            || parse_attr_rounding_mode(s.rounding_mode, str, names);
     return parsed_attrs;
 }
 

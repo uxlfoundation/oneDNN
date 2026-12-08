@@ -133,9 +133,12 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
         DNN_SAFE_STATUS(attr_args.prepare_post_ops_mds(
                 prb->attr, prb->ndims, prb->score_dims.data()));
     }
+    // Scales and zero points go to the KQ and VS attributes per `quant_args`.
+    attr_t attr = prb->attr;
+    attr.scales = attr_t::arg_scales_t();
+    attr.zero_points = attr_t::zero_points_t();
     benchdnn_dnnl_wrapper_t<dnnl_primitive_attr_t> dnnl_attr;
-    DNN_SAFE_STATUS(
-            create_dnnl_attr(dnnl_attr, prb->attr, attr_args, prb->ndims));
+    DNN_SAFE_STATUS(create_dnnl_attr(dnnl_attr, attr, attr_args, prb->ndims));
 
     const auto mask_ptr
             = prb->with_mask() ? (const_dnnl_memory_desc_t)mask_d : nullptr;
@@ -147,6 +150,15 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
         attr_t kq, vs;
         kq.insert(prb->kq_acc_mode);
         vs.insert(prb->vs_acc_mode);
+        for (const auto &q : quant_args) {
+            if (!prb->with_quant(q.arg, q.kind)) continue;
+            attr_t &stage = q.stage == QUANT_STAGE_KQ ? kq : vs;
+            if (q.kind == QUANT_SCALES)
+                stage.scales.set(q.stage_arg, prb->attr.scales.get(q.arg));
+            else
+                stage.zero_points.set(
+                        q.stage_arg, prb->attr.zero_points.get(q.arg));
+        }
         benchdnn_dnnl_wrapper_t<dnnl_primitive_attr_t> kq_attr, vs_attr;
         DNN_SAFE_STATUS(create_stage_attr(kq_attr, kq, prb->ndims));
         DNN_SAFE_STATUS(create_stage_attr(vs_attr, vs, prb->ndims));
@@ -312,8 +324,26 @@ void prb_t::skip_invalid(res_t *res) const {
         return;
     }
 
+    // Anything outside `quant_args` would never reach the primitive.
+    for (const auto &e : prb->attr.scales.scales) {
+        if (e.second.is_def() || find_quant_arg(e.first, QUANT_SCALES))
+            continue;
+        res->state = SKIPPED;
+        res->reason = reason_t::invalid;
+        return;
+    }
+    for (const auto &e : prb->attr.zero_points.points) {
+        if (e.second.is_def() || find_quant_arg(e.first, QUANT_ZERO_POINTS))
+            continue;
+        res->state = SKIPPED;
+        res->reason = reason_t::invalid;
+        return;
+    }
+
     // The backward primitive has no KQ and VS attributes.
-    if ((prb->dir & FLAG_BWD) && prb->with_f16_acc()) {
+    if ((prb->dir & FLAG_BWD)
+            && (prb->with_f16_acc() || !prb->attr.scales.is_def()
+                    || !prb->attr.zero_points.is_def())) {
         res->state = SKIPPED;
         res->reason = reason_t::invalid;
         return;

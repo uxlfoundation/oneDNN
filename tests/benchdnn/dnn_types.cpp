@@ -96,17 +96,21 @@ const char *prop2str(dnnl_prop_kind_t prop) {
     return "unknown prop_kind";
 }
 
-static const std::map<int, std::vector<const char *>> supported_args {
-        {DNNL_ARG_SRC, {"src", "src0"}},
-        {DNNL_ARG_SRC_1, {"src1"}},
-        {DNNL_ARG_WEIGHTS, {"wei"}},
-        {DNNL_ARG_DST, {"dst"}},
-        {DNNL_ARG_ATTR_POST_OP_DW | DNNL_ARG_DST, {"attr_post_op_dw_dst"}},
-        {DNNL_ARG_ATTR_POST_OP_DW | DNNL_ARG_WEIGHTS, {"attr_post_op_dw_wei"}},
-};
+const arg_names_t &default_arg_names() {
+    static const arg_names_t names {
+            {DNNL_ARG_SRC, {"src", "src0"}},
+            {DNNL_ARG_SRC_1, {"src1"}},
+            {DNNL_ARG_WEIGHTS, {"wei"}},
+            {DNNL_ARG_DST, {"dst"}},
+            {DNNL_ARG_ATTR_POST_OP_DW | DNNL_ARG_DST, {"attr_post_op_dw_dst"}},
+            {DNNL_ARG_ATTR_POST_OP_DW | DNNL_ARG_WEIGHTS,
+                    {"attr_post_op_dw_wei"}},
+    };
+    return names;
+}
 
-int str2arg(const std::string &str) {
-    for_(const auto &arg : supported_args)
+int str2arg(const std::string &str, const arg_names_t &names) {
+    for_(const auto &arg : names)
     for (const auto &s : arg.second)
         if (str.compare(s) == 0) return arg.first;
 
@@ -125,9 +129,8 @@ int str2arg(const std::string &str) {
     return DNNL_ARG_UNDEF;
 }
 
-std::string arg2str(int arg) {
-    if (supported_args.find(arg) != supported_args.end())
-        return std::string(supported_args.at(arg)[0]);
+std::string arg2str(int arg, const arg_names_t &names) {
+    if (names.find(arg) != names.end()) return std::string(names.at(arg)[0]);
     if (arg & DNNL_ARG_MULTIPLE_SRC) {
         std::string msrc("msrc");
         const int index = arg - DNNL_ARG_MULTIPLE_SRC;
@@ -490,7 +493,8 @@ int attr_t::precomputed_reductions_t::entry_t::from_str(const std::string &s) {
 
 #undef HANDLE_DANGLING_SYMBOL_AND_END_OF_STRING
 
-int attr_t::zero_points_t::from_str(const std::string &s) {
+int attr_t::zero_points_t::from_str(
+        const std::string &s, const arg_names_t &names) {
     *this = zero_points_t();
     if (s.empty()) return OK;
 
@@ -499,7 +503,7 @@ int attr_t::zero_points_t::from_str(const std::string &s) {
         auto subs = parser::get_substr(s, start_pos, '+');
         size_t subs_pos = 0;
 
-        auto arg = str2arg(parser::get_substr(subs, subs_pos, ':'));
+        auto arg = str2arg(parser::get_substr(subs, subs_pos, ':'), names);
         // TODO: split errors into different messages.
         if (arg == DNNL_ARG_UNDEF || subs_pos == std::string::npos
                 || subs_pos >= subs.size()) {
@@ -517,7 +521,8 @@ int attr_t::zero_points_t::from_str(const std::string &s) {
     return OK;
 }
 
-int attr_t::precomputed_reductions_t::from_str(const std::string &s) {
+int attr_t::precomputed_reductions_t::from_str(
+        const std::string &s, const arg_names_t &names) {
     *this = precomputed_reductions_t();
     if (s.empty()) return OK;
 
@@ -526,7 +531,7 @@ int attr_t::precomputed_reductions_t::from_str(const std::string &s) {
         auto subs = parser::get_substr(s, start_pos, '+');
         size_t subs_pos = 0;
 
-        auto arg = str2arg(parser::get_substr(subs, subs_pos, ':'));
+        auto arg = str2arg(parser::get_substr(subs, subs_pos, ':'), names);
         if (arg == DNNL_ARG_UNDEF) {
             BENCHDNN_PRINT(0,
                     "Error: argument name \'%s\' was not recognized.\n",
@@ -555,7 +560,8 @@ int attr_t::precomputed_reductions_t::from_str(const std::string &s) {
     return OK;
 }
 
-int attr_t::arg_scales_t::from_str(const std::string &s) {
+int attr_t::arg_scales_t::from_str(
+        const std::string &s, const arg_names_t &names) {
     *this = arg_scales_t();
     if (s.empty()) return OK;
 
@@ -569,7 +575,7 @@ int attr_t::arg_scales_t::from_str(const std::string &s) {
         }
         size_t subs_pos = 0;
 
-        auto arg = str2arg(parser::get_substr(subs, subs_pos, ':'));
+        auto arg = str2arg(parser::get_substr(subs, subs_pos, ':'), names);
         // TODO: split errors into different messages.
         if (arg == DNNL_ARG_UNDEF || subs_pos == std::string::npos
                 || subs_pos >= s.size()) {
@@ -951,14 +957,14 @@ std::ostream &operator<<(
     return s;
 }
 
-std::ostream &operator<<(
-        std::ostream &s, const attr_t::zero_points_t &zero_points) {
+static void dump_zero_points(std::ostream &s,
+        const attr_t::zero_points_t &zero_points, const arg_names_t &names) {
     using ::operator<<;
 
     const char *delim = "";
     for (const auto &point : zero_points.points) {
         const auto &e = point.second;
-        s << delim << arg2str(point.first);
+        s << delim << arg2str(point.first, names);
         if (e.mask_input == attr_t::mask_input_t::mask) {
             s << ":" << e.mask;
         } else {
@@ -975,18 +981,23 @@ std::ostream &operator<<(
         });
         delim = "+";
     }
+}
 
+std::ostream &operator<<(
+        std::ostream &s, const attr_t::zero_points_t &zero_points) {
+    dump_zero_points(s, zero_points, default_arg_names());
     return s;
 }
 
-std::ostream &operator<<(std::ostream &s,
-        const attr_t::precomputed_reductions_t &precomputed_reductions) {
+static void dump_precomputed_reductions(std::ostream &s,
+        const attr_t::precomputed_reductions_t &precomputed_reductions,
+        const arg_names_t &names) {
     using ::operator<<;
 
     const char *delim = "";
     for (const auto &entry : precomputed_reductions.entries) {
         const auto &e = entry.second;
-        s << delim << arg2str(entry.first);
+        s << delim << arg2str(entry.first, names);
         if (e.mask_input == attr_t::mask_input_t::mask) {
             s << ":" << e.mask;
         } else {
@@ -1000,19 +1011,29 @@ std::ostream &operator<<(std::ostream &s,
         });
         delim = "+";
     }
+}
 
+std::ostream &operator<<(std::ostream &s,
+        const attr_t::precomputed_reductions_t &precomputed_reductions) {
+    dump_precomputed_reductions(
+            s, precomputed_reductions, default_arg_names());
     return s;
 }
 
-std::ostream &operator<<(std::ostream &s, const attr_t::arg_scales_t &scales) {
+static void dump_scales(std::ostream &s, const attr_t::arg_scales_t &scales,
+        const arg_names_t &names) {
     const char *delim = "";
     for (const auto &v : scales.scales) {
         if (!v.second.is_def()) {
             s << delim;
-            s << arg2str(v.first) << ":" << v.second;
+            s << arg2str(v.first, names) << ":" << v.second;
             delim = "+";
         }
     }
+}
+
+std::ostream &operator<<(std::ostream &s, const attr_t::arg_scales_t &scales) {
+    dump_scales(s, scales, default_arg_names());
     return s;
 }
 
@@ -1116,13 +1137,19 @@ std::ostream &operator<<(std::ostream &s, dnnl_accumulation_mode_t am) {
     return s;
 }
 
-std::ostream &operator<<(std::ostream &s, const attr_t::rounding_mode_t &rm) {
+static void dump_rounding_mode(std::ostream &s,
+        const attr_t::rounding_mode_t &rm, const arg_names_t &names) {
     std::string sep;
     for (const auto &i : rm.rounding_modes_) {
-        s << sep << arg2str(i.first) << ":" << rounding_mode2str(i.second);
+        s << sep << arg2str(i.first, names) << ":"
+          << rounding_mode2str(i.second);
         if (rm.is_set_seed) s << ":" << rm.seed;
         sep = "+";
     }
+}
+
+std::ostream &operator<<(std::ostream &s, const attr_t::rounding_mode_t &rm) {
+    dump_rounding_mode(s, rm, default_arg_names());
     return s;
 }
 
@@ -1143,14 +1170,24 @@ std::ostream &operator<<(std::ostream &s, const attr_t::dropout_t &drop) {
     return s;
 }
 
-std::ostream &operator<<(std::ostream &s, const attr_t &attr) {
+static void dump_attr(
+        std::ostream &s, const attr_t &attr, const arg_names_t &names) {
     if (!attr.is_def()) {
-        if (!attr.scales.is_def()) s << "--attr-scales=" << attr.scales << " ";
-        if (!attr.zero_points.is_def())
-            s << "--attr-zero-points=" << attr.zero_points << " ";
-        if (!attr.precomputed_reductions.is_def())
-            s << "--attr-precomputed-reductions=" << attr.precomputed_reductions
-              << " ";
+        if (!attr.scales.is_def()) {
+            s << "--attr-scales=";
+            dump_scales(s, attr.scales, names);
+            s << " ";
+        }
+        if (!attr.zero_points.is_def()) {
+            s << "--attr-zero-points=";
+            dump_zero_points(s, attr.zero_points, names);
+            s << " ";
+        }
+        if (!attr.precomputed_reductions.is_def()) {
+            s << "--attr-precomputed-reductions=";
+            dump_precomputed_reductions(s, attr.precomputed_reductions, names);
+            s << " ";
+        }
         if (!attr.post_ops.is_def())
             s << "--attr-post-ops=" << attr.post_ops << " ";
         if (attr.scratchpad_mode != attr_t::get_default_scratchpad_mode())
@@ -1159,14 +1196,27 @@ std::ostream &operator<<(std::ostream &s, const attr_t &attr) {
             s << "--attr-fpmath=" << attr.fpmath_mode << " ";
         if (attr.acc_mode != dnnl_accumulation_mode_strict)
             s << "--attr-acc-mode=" << attr.acc_mode << " ";
-        if (!attr.rounding_mode.is_def())
-            s << "--attr-rounding-mode=" << attr.rounding_mode << " ";
+        if (!attr.rounding_mode.is_def()) {
+            s << "--attr-rounding-mode=";
+            dump_rounding_mode(s, attr.rounding_mode, names);
+            s << " ";
+        }
         if (!attr.deterministic.is_def())
             s << "--attr-deterministic=" << attr.deterministic << " ";
         if (!attr.dropout.is_def())
             s << "--attr-dropout=" << attr.dropout << " ";
     }
+}
+
+std::ostream &operator<<(std::ostream &s, const attr_t &attr) {
+    dump_attr(s, attr, default_arg_names());
     return s;
+}
+
+std::string attr2str(const attr_t &attr, const arg_names_t &names) {
+    stringstream_t ss;
+    dump_attr(ss, attr, names);
+    return ss.str();
 }
 
 std::ostream &operator<<(std::ostream &s, dnnl_sparse_encoding_t se) {

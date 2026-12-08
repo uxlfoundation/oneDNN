@@ -46,8 +46,12 @@ extern const char *undef;
 /* TODO: merge prop and dir_t (in favor of prop) */
 const char *prop2str(dnnl_prop_kind_t prop);
 dnnl_prop_kind_t prop2prop_kind(dir_t dir);
-int str2arg(const std::string &str);
-std::string arg2str(int arg);
+// Maps an argument to its names; the first one is printed.
+using arg_names_t = std::map<int, std::vector<const char *>>;
+const arg_names_t &default_arg_names();
+int str2arg(
+        const std::string &str, const arg_names_t &names = default_arg_names());
+std::string arg2str(int arg, const arg_names_t &names = default_arg_names());
 
 std::ostream &operator<<(std::ostream &s, dir_t dir);
 std::ostream &operator<<(std::ostream &s, dnnl_data_type_t dt);
@@ -124,7 +128,8 @@ struct attr_t {
             dnnl_quantization_mode_t qmode = dnnl_quantization_mode_static_sazp;
         };
 
-        int from_str(const std::string &s);
+        int from_str(const std::string &s,
+                const arg_names_t &names = default_arg_names());
 
         int operator[](int arg) const { return get(arg).value; }
 
@@ -192,7 +197,8 @@ struct attr_t {
             mask_input_t mask_input = mask_input_t::none;
         };
 
-        int from_str(const std::string &s);
+        int from_str(const std::string &s,
+                const arg_names_t &names = default_arg_names());
 
         bool is_def(int arg) const {
             return entries.empty() || get(arg).is_def();
@@ -300,7 +306,8 @@ struct attr_t {
             }
             return false;
         }
-        int from_str(const std::string &s);
+        int from_str(const std::string &s,
+                const arg_names_t &names = default_arg_names());
 
         std::map<int, entry_t> scales;
     };
@@ -805,6 +812,7 @@ std::ostream &operator<<(std::ostream &s, dnnl_accumulation_mode_t am);
 std::ostream &operator<<(std::ostream &s, dnnl_rounding_mode_t rm);
 std::ostream &operator<<(std::ostream &s, const attr_t::dropout_t &drop);
 std::ostream &operator<<(std::ostream &s, const attr_t &attr);
+std::string attr2str(const attr_t &attr, const arg_names_t &names);
 
 // A container for additional data and info, not available from user's input at
 // parse time, but which are required to create the library attributes.

@@ -204,11 +204,12 @@ bool parse_alg(T &vec, const T &def, F process_func, const char *str,
 
 template <typename T>
 bool parse_subattr(std::vector<T> &vec, const char *str,
-        const std::string &option_name, const std::string &help_message = "") {
+        const std::string &option_name, const std::string &help_message = "",
+        const arg_names_t &names = default_arg_names()) {
     std::vector<T> def {T()};
-    auto parse_subattr_func = [](const std::string &s) {
+    auto parse_subattr_func = [&names](const std::string &s) {
         T v;
-        auto st = v.from_str(s);
+        auto st = v.from_str(s, names);
         if (st != OK) {
             BENCHDNN_PRINT(
                     0, "Error: failed to parse input: \'%s\'\n", s.c_str());

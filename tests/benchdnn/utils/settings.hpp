@@ -106,6 +106,8 @@ struct base_settings_t {
     std::vector<thr_ctx_t> ctx_exe {get_default_thr_ctx()};
     impl_filter_t impl_filter;
     const char *pattern = nullptr;
+    // Names accepted and printed for attribute arguments.
+    const arg_names_t *arg_names = &default_arg_names();
     // Non-parsed members
     settings_attributes_t attributes;
 

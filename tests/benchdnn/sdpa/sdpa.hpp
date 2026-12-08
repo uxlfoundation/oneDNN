@@ -84,8 +84,28 @@ enum scale_mem_t {
 scale_mem_t str2scale_mem(const char *str);
 const char *scale_mem2str(scale_mem_t sm);
 
+const arg_names_t &sdpa_arg_names();
+
+enum quant_stage_t { QUANT_STAGE_KQ, QUANT_STAGE_VS };
+enum quant_kind_t { QUANT_SCALES, QUANT_ZERO_POINTS };
+
+// Maps an SDPA scale or zero-point argument to the KQ or VS matmul argument.
+struct quant_arg_t {
+    int arg;
+    quant_stage_t stage;
+    int stage_arg;
+    quant_kind_t kind;
+};
+
+// The only scales and zero points SDPA supports; others are invalid.
+extern const std::vector<quant_arg_t> quant_args;
+const quant_arg_t *find_quant_arg(int arg, quant_kind_t kind);
+
 struct settings_t : public base_settings_t {
-    using base_settings_t::base_settings_t;
+    settings_t(const char *perf_template = perf_template_def)
+        : base_settings_t(perf_template) {
+        arg_names = &sdpa_arg_names();
+    }
 
     prb_vdims_t prb_vdims;
 
@@ -249,6 +269,8 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
         };
         return f16_acc(kq_acc_mode) || f16_acc(vs_acc_mode);
     }
+    // Whether `arg` has a scale or zero point listed in `quant_args`.
+    bool with_quant(int arg, quant_kind_t kind) const;
 
     dnnl_data_type_t q_dt() const { return dt[0]; }
     dnnl_data_type_t k_dt() const { return dt[1]; }
@@ -290,6 +312,7 @@ struct perf_report_t : public base_perf_report_t {
 
     double ops() const override { return p_->ops; }
     const attr_t *attr() const override { return &p_->attr; }
+    const arg_names_t &arg_names() const override { return sdpa_arg_names(); }
     const std::string *name() const override { return &p_->name; }
     const std::vector<dnnl_data_type_t> *sdt() const override {
         return &p_->dt;

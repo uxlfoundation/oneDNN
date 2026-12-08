@@ -132,7 +132,9 @@ void base_perf_report_t::handle_option(std::ostream &s, const char *&option,
     HANDLE("activation", dump_rnn_activation(s));
     HANDLE("direction", dump_rnn_direction(s));
     // Options operating on common types, e.g. attr_t.
-    HANDLE("attr", if (attr() && !attr()->is_def()) s << *attr());
+    HANDLE("attr", if (attr() && !attr()->is_def()) {
+        s << attr2str(*attr(), arg_names());
+    });
     HANDLE("axis", if (axis()) s << *axis());
     HANDLE("dir", if (dir()) s << *dir());
     HANDLE("dt", if (dt()) s << *dt());

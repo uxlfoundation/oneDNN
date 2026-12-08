@@ -24,6 +24,19 @@
 
 namespace sdpa {
 
+// SDPA names its inputs and the probabilities between its two matmuls. The
+// KQ matmul quantizes them as its destination, the VS one dequantizes them as
+// its source.
+const arg_names_t &sdpa_arg_names() {
+    static const arg_names_t names {
+            {DNNL_ARG_QUERIES, {"queries"}},
+            {DNNL_ARG_KEYS, {"keys"}},
+            {DNNL_ARG_VALUES, {"values"}},
+            {DNNL_ARG_DST, {"dst"}},
+    };
+    return names;
+}
+
 mask_type_t str2mask_type(const char *str) {
     if (!strcmp(str, "none")) return MASK_NONE;
     if (!strcmp(str, "buffer")) return MASK_BUFFER;
@@ -77,6 +90,28 @@ const char *scale_mem2str(scale_mem_t sm) {
         case SCALE_MEM_DEVICE: return "device";
         default: assert(!"unknown scale memory kind"); return "unknown";
     }
+}
+
+// KQ dequantizes Q as its source and K as its weights, VS dequantizes V as its
+// weights.
+const std::vector<quant_arg_t> quant_args = {
+        {DNNL_ARG_QUERIES, QUANT_STAGE_KQ, DNNL_ARG_SRC, QUANT_SCALES},
+        {DNNL_ARG_KEYS, QUANT_STAGE_KQ, DNNL_ARG_WEIGHTS, QUANT_SCALES},
+        {DNNL_ARG_KEYS, QUANT_STAGE_KQ, DNNL_ARG_WEIGHTS, QUANT_ZERO_POINTS},
+        {DNNL_ARG_VALUES, QUANT_STAGE_VS, DNNL_ARG_WEIGHTS, QUANT_SCALES},
+        {DNNL_ARG_VALUES, QUANT_STAGE_VS, DNNL_ARG_WEIGHTS, QUANT_ZERO_POINTS},
+};
+
+const quant_arg_t *find_quant_arg(int arg, quant_kind_t kind) {
+    for (const auto &q : quant_args)
+        if (q.arg == arg && q.kind == kind) return &q;
+    return nullptr;
+}
+
+bool prb_t::with_quant(int arg, quant_kind_t kind) const {
+    if (!find_quant_arg(arg, kind)) return false;
+    return kind == QUANT_SCALES ? !attr.scales.is_def(arg)
+                                : !attr.zero_points.is_def(arg);
 }
 
 dnnl_data_type_t prb_t::get_dt(data_kind_t data_kind) const {
@@ -180,7 +215,7 @@ std::string prb_t::set_repro_line() {
     if (canonical || vs_acc_mode != def.vs_acc_mode[0])
         s << "--vs-acc-mode=" << vs_acc_mode << " ";
 
-    s << attr;
+    s << attr2str(attr, sdpa_arg_names());
     if (canonical || ctx_init != def.ctx_init[0])
         s << "--ctx-init=" << ctx_init << " ";
     if (canonical || ctx_exe != def.ctx_exe[0])

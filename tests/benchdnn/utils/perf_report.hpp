@@ -43,6 +43,7 @@ struct base_perf_report_t {
     /* truly common types */
     virtual double ops() const { return 0.; }
     virtual const attr_t *attr() const { return nullptr; }
+    virtual const arg_names_t &arg_names() const { return default_arg_names(); }
     virtual const int *axis() const { return nullptr; }
     virtual const std::string *name() const { return nullptr; }
     virtual const int64_t *group() const { return nullptr; }

@@ -3193,7 +3193,7 @@ void jit_brgemm_kernel_t<Wmm>::outer_product(
     using namespace data_type;
     // ACE has no unscaled fp8 outer product: the TOP4MX*PS forms below are
     // the MX-scaled ones, driven with selector 0 against the all-ones Block
-    // Scale Register that generate() sets up with bsrinit. Every scale the
+    // Scale Register that bdb_loop() sets up with bsrinit. Every scale the
     // product then reads is 1.0, so the selector value is immaterial.
     constexpr uint8_t unit_scale_selector = 0;
     if (brg.dt_a == bf16 && brg.dt_b == bf16) {
@@ -4340,6 +4340,10 @@ void jit_brgemm_kernel_t<Wmm>::bdb_loop() {
             mov(reg_aux1_B, ptr[reg_batch + GET_OFF_BATCH_ELEMENT(ptr.B)]);
         }
 
+        // The skip-accumulation path has no outer product, and its caller
+        // may not have configured tiles, where bsrinit would #UD.
+        if (brg.is_fp8 && brg.is_ace() && !skip_accumulation) bsrinit();
+
         xor_(reg_a_offset, reg_a_offset);
         if (brg.is_tmm)
             bdb_loop_amx(skip_accumulation);
@@ -4460,8 +4464,6 @@ void jit_brgemm_kernel_t<Wmm>::generate() {
     }
 
     read_params();
-
-    if (brg.is_fp8 && brg.is_ace()) bsrinit();
 
     bdb_loop();
 

@@ -26,22 +26,16 @@
 #include "cpu/platform.hpp"
 
 #include "cpu/x64/sdpa/sdpa_full_softmax.hpp"
-#include "cpu/x64/sdpa/sdpa_online_softmax.hpp"
 
 namespace dnnl {
 namespace impl {
 namespace cpu {
 namespace x64 {
 
-// brgemm_sdpa_fwd_t supports two interchangeable compute strategies, both
-// implemented as free functions operating on the pd's conf and primitive kernels:
-// `full_softmax` (namespace sdpa_full_softmax -- each query tile covers all keys
-// before softmax; f32/f16/bf16) and `online_softmax` (namespace sdpa_online_softmax
-// -- streams over KV tiles; f32-only).
-// ONEDNN_SDPA_IMPL={auto,full_softmax,online_softmax}: pd_t::init() uses full
-// softmax for auto or when unset; online_softmax must be explicitly requested.
-enum class sdpa_impl_kind_t { full_softmax, online_softmax };
-
+// brgemm_sdpa_fwd_t computes SDPA with a softmax over the complete key axis:
+// each query tile covers all keys before softmax (f32/f16/bf16). The compute
+// is implemented as free functions (namespace sdpa_full_softmax) operating on
+// the pd's conf and the primitive's kernels.
 struct brgemm_sdpa_fwd_t : public primitive_t {
     struct pd_t : public sdpa_fwd_pd_t {
         using sdpa_fwd_pd_t::sdpa_fwd_pd_t;
@@ -50,21 +44,14 @@ struct brgemm_sdpa_fwd_t : public primitive_t {
 
         status_t init(const engine_t *engine);
 
-        sdpa_impl_kind_t impl_kind() const { return kind_; }
         const sdpa_full_softmax_conf_t &full_softmax_conf() const {
             return full_conf_;
-        }
-        const sdpa_online_softmax_conf_t &online_softmax_conf() const {
-            return online_conf_;
         }
 
     private:
         friend struct brgemm_sdpa_fwd_t;
 
-        sdpa_impl_kind_t kind_ = sdpa_impl_kind_t::full_softmax;
-        // Only the configuration matching kind_ is populated.
         sdpa_full_softmax_conf_t full_conf_;
-        sdpa_online_softmax_conf_t online_conf_;
     };
 
     brgemm_sdpa_fwd_t(const pd_t *apd) : primitive_t(apd) {}
@@ -78,11 +65,7 @@ private:
         return static_cast<const pd_t *>(primitive_t::pd().get());
     }
 
-    // Compute state owned by the primitive, built in init() from the pd's conf;
-    // only the one matching pd()->impl_kind() is populated. Both strategies
-    // are folded in as free functions (namespace sdpa_online_softmax /
-    // sdpa_full_softmax) over the pd configuration and these kernels.
-    sdpa_online_softmax_kernels_t online_kernels_;
+    // Compute state owned by the primitive, built in init() from the pd's conf.
     sdpa_full_softmax_kernels_t full_kernels_;
 };
 

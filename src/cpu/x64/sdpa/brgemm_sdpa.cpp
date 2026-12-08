@@ -138,36 +138,7 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
     VDISPATCH_SDPA(
             sdpa_fwd_pd_t::set_default_formats(), VERBOSE_UNSUPPORTED_TAG);
 
-    // ONEDNN_SDPA_IMPL={auto,full_softmax,online_softmax}: auto and unset
-    // use full softmax; online softmax must be explicitly requested.
-    const std::string forced = getenv_string_user("SDPA_IMPL");
-    VDISPATCH_SDPA(
-            utils::one_of(forced, std::string(), std::string("auto"),
-                    std::string("full_softmax"), std::string("online_softmax")),
-            "unknown ONEDNN_SDPA_IMPL value '%s'", forced.c_str());
-    if (forced == "online_softmax") {
-        // Online reads K and V in place, so their last axes must be contiguous.
-        const bool online_capable = dt == f32 && !with_buffer_mask()
-                && key_mdw.strides()[sdpa_pd_t::ndims - 1] == 1
-                && val_mdw.strides()[sdpa_pd_t::ndims - 1] == 1;
-        VDISPATCH_SDPA(online_capable,
-                "the online-softmax SDPA strategy was forced via "
-                "ONEDNN_SDPA_IMPL but "
-                "does not support this data type, attention mask or layout");
-        kind_ = sdpa_impl_kind_t::online_softmax;
-    } else {
-        kind_ = sdpa_impl_kind_t::full_softmax;
-    }
-
     auto scratchpad = scratchpad_registry().registrar();
-
-    if (kind_ == sdpa_impl_kind_t::online_softmax) {
-        VDISPATCH_SDPA_SC(sdpa_online_softmax::configure(*this, online_conf_),
-                "sdpa_online_softmax configuration failed");
-        scratchpad.book(memory_tracking::names::key_sdpa_brgemm_buffer,
-                online_conf_.scratch_total(), 1, 64);
-        return status::success;
-    }
 
     // Debugging/perf overrides of the full-softmax strategies:
     // ONEDNN_SDPA_SCHEDULE={per_head,kv_head_group,split_kv,auto},
@@ -225,15 +196,8 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
 status_t brgemm_sdpa_fwd_t::init(engine_t *engine) {
     const auto isa_for_ir = mayiuse(avx512_core) ? avx512_core : avx2;
 
-    if (pd()->impl_kind() == sdpa_impl_kind_t::online_softmax) {
-        return sdpa_online_softmax::create_kernels(isa_for_ir, *pd(),
-                pd()->online_softmax_conf(), engine, online_kernels_);
-    } else {
-        return sdpa_full_softmax::create_kernels(isa_for_ir, *pd(),
-                pd()->full_softmax_conf(), engine, full_kernels_);
-    }
-    assert(!"Unknown SDPA implementation kind");
-    return status::unimplemented;
+    return sdpa_full_softmax::create_kernels(isa_for_ir, *pd(),
+            pd()->full_softmax_conf(), engine, full_kernels_);
 }
 
 namespace {
@@ -288,19 +252,6 @@ status_t brgemm_sdpa_fwd_t::execute(const exec_ctx_t &ctx) const {
     float fill_val = 0.0f;
     if (with_select_mask) {
         CHECK(get_scalar_value(ctx, *pd(), DNNL_ARG_ATTN_MASK_FILL, fill_val));
-    }
-
-    if (pd()->impl_kind() == sdpa_impl_kind_t::online_softmax) {
-        sdpa_online_softmax_run_args_t args;
-        args.q = q;
-        args.k = k;
-        args.v = v;
-        args.cond = with_select_mask ? mask_data : nullptr;
-        args.out = out;
-        args.scale = scale_val;
-        args.fill = fill_val;
-        return sdpa_online_softmax::execute(*pd(), pd()->online_softmax_conf(),
-                online_kernels_, args, scratch);
     }
 
     sdpa_full_softmax_run_args_t args;

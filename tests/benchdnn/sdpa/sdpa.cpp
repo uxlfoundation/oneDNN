@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <math.h>
@@ -402,6 +403,18 @@ void setup_cmp(compare::compare_t &cmp, const base_prb_t *base_prb,
     // Subsumed by the magnitude check since mag >= |exp|.
     cmp.set_threshold(err_per_mag);
 
+    // Probabilities above the f8_e4m3 maximum saturate against a running
+    // maximum that depends on the key tiling, so only check for finite output.
+    const auto &probs_quant = prb->attr.scales.get(DNNL_ARG_KQ_DST);
+    if (!is_bwd && !probs_quant.is_def()
+            && probs_quant.scale * max_dt(dnnl_f8_e4m3) < 1.f) {
+        cmp.set_driver_check_function(
+                [](const compare::compare_t::driver_check_func_args_t &a) {
+            return std::isfinite(a.got);
+        });
+        return;
+    }
+
     // Cancellation can drive |exp| -> 0, so bound the error by the same
     // contraction over absolute values (see compute_ref).
     int mag_arg = SDPA_REF_ARG_OUT_ABSMAG;
@@ -608,6 +621,24 @@ int doit(const std::vector<benchdnn_dnnl_wrapper_t<dnnl_primitive_t>> &v_prim,
             WARN);
 
     mem_map.emplace(DNNL_ARG_SCALE, create_scale_mem(prb));
+
+    // init_memory_args skips intermediate arguments; SDPA takes them as host
+    // scalars.
+    const auto exec_args
+            = prb->supported_exec_args(/* override_dir_with_fwd = */ true);
+    for (const auto &q : quant_args) {
+        if (!prb->with_quant(q.arg, q.kind)
+                || std::find(exec_args.begin(), exec_args.end(), q.arg)
+                        != exec_args.end())
+            continue;
+        const bool is_sc = q.kind == QUANT_SCALES;
+        const auto dt = is_sc ? prb->attr.scales.get(q.arg).dt
+                              : prb->attr.zero_points.get(q.arg).dt;
+        mem_map.emplace((is_sc ? DNNL_ARG_ATTR_SCALES
+                               : DNNL_ARG_ATTR_ZERO_POINTS)
+                        | q.arg,
+                dnn_mem_t(dnn_mem_t::init_host_scalar_md(dt)));
+    }
 
     TIME_FILL(SAFE(
             init_ref_memory_args(ref_mem_map, mem_map, v_prim[0], prb, res),

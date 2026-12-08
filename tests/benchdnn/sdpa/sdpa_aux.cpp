@@ -32,6 +32,8 @@ const arg_names_t &sdpa_arg_names() {
             {DNNL_ARG_QUERIES, {"queries"}},
             {DNNL_ARG_KEYS, {"keys"}},
             {DNNL_ARG_VALUES, {"values"}},
+            {DNNL_ARG_PROBABILITIES, {"vs_src"}},
+            {DNNL_ARG_KQ_DST, {"kq_dst"}},
             {DNNL_ARG_DST, {"dst"}},
     };
     return names;
@@ -92,12 +94,15 @@ const char *scale_mem2str(scale_mem_t sm) {
     }
 }
 
-// KQ dequantizes Q as its source and K as its weights, VS dequantizes V as its
-// weights.
+// KQ dequantizes Q as its source and K as its weights and quantizes the
+// probabilities as its destination. VS dequantizes them as its source and V as
+// its weights.
 const std::vector<quant_arg_t> quant_args = {
         {DNNL_ARG_QUERIES, QUANT_STAGE_KQ, DNNL_ARG_SRC, QUANT_SCALES},
         {DNNL_ARG_KEYS, QUANT_STAGE_KQ, DNNL_ARG_WEIGHTS, QUANT_SCALES},
         {DNNL_ARG_KEYS, QUANT_STAGE_KQ, DNNL_ARG_WEIGHTS, QUANT_ZERO_POINTS},
+        {DNNL_ARG_KQ_DST, QUANT_STAGE_KQ, DNNL_ARG_DST, QUANT_SCALES},
+        {DNNL_ARG_PROBABILITIES, QUANT_STAGE_VS, DNNL_ARG_SRC, QUANT_SCALES},
         {DNNL_ARG_VALUES, QUANT_STAGE_VS, DNNL_ARG_WEIGHTS, QUANT_SCALES},
         {DNNL_ARG_VALUES, QUANT_STAGE_VS, DNNL_ARG_WEIGHTS, QUANT_ZERO_POINTS},
 };

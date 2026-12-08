@@ -104,8 +104,17 @@ int main(int argc, char *argv[]) {
 }
 
 inline dnnl::engine::kind to_engine_kind(const std::string &str) {
-    if (str.empty() || str == "cpu") return dnnl::engine::kind::cpu;
+    if (str.empty()) {
+#if DNNL_CPU_RUNTIME != DNNL_RUNTIME_NONE
+        return dnnl::engine::kind::cpu;
+#elif DNNL_GPU_RUNTIME != DNNL_RUNTIME_NONE
+        return dnnl::engine::kind::gpu;
+#else
+#error "A device runtime is required for this test"
+#endif
+    }
 
+    if (str == "cpu") return dnnl::engine::kind::cpu;
     if (str == "gpu") return dnnl::engine::kind::gpu;
 
     reject_cmd_option("--engine=" + str);

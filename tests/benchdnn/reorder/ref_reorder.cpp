@@ -144,7 +144,9 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
     benchdnn_parallel_nd(nelems_comp, [&](int64_t f) {
         dims_t idle_pos = off2dims_idx(comp_dims, f);
         const int64_t src_idle_off = md_off_v(src, idle_pos.data());
-        int comp_val = 0;
+        // `maybe_saturate` returns an integral value; accumulating it as an
+        // integer keeps the sum exact past the f32 mantissa range.
+        int64_t comp_val = 0;
         for (int64_t r = 0; r < nelems_reduce; ++r) {
             dims_t reduce_pos = off2dims_idx(reduce_dims, r);
             const int64_t src_reduce_off = md_off_v(src, reduce_pos.data());
@@ -163,7 +165,7 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
             const float alpha = src_scale / dst_scale;
             const float value
                     = src.get_f32_elem(src_off) * alpha * s8_scale_factor;
-            comp_val -= maybe_saturate(dst_dt, value);
+            comp_val -= static_cast<int64_t>(maybe_saturate(dst_dt, value));
         }
         if (need_zp_comp) zp_comp.set_elem(f, comp_val);
         comp_val *= 128;

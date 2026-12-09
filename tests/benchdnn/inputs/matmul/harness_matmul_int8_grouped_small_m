@@ -1,0 +1,111 @@
+# Small M int8 matmul with int4 weights and K grouped quantization
+
+# Typical shapes of LLM layers
+--reset
+--dt=s8:u4:bf16
+--attr-scales=src:per_tensor:f32:1x128+wei:per_tensor:f32:128x1
+--attr-zero-points=wei:per_tensor:u4:128x1
+1x2048:2048x8192 1x8192:8192x2048 1x2048:2048x2048
+
+# Data types, weights tags, zero points and group sizes
+--reset
+--dt=s8:u4:bf16,s8:s4:f32,u8:u4:f16,u8:s4:bf16
+--wtag=any,ab,ba
+--attr-scales=src:per_tensor:f32:1x128+wei:per_tensor:f32:128x1,wei:per_tensor:bf16:64x1
+--attr-zero-points=,wei:per_tensor:u4:128x1,wei:per_oc:s8,wei:per_tensor:s8:64x1
+1x1024:1024x512 2x384:384x100 4x2048:2048x48 5x256:256x2046 8x1024:1024x16
+
+# Group sizes
+--reset
+--dt=s8:u4:f32
+--attr-scales=src:per_tensor:f32:1x32+wei:per_tensor:f32:32x1,src:per_tensor:f32:1x256+wei:per_tensor:f32:256x1
+--attr-zero-points=wei:per_tensor:u4:32x1,wei:per_tensor:s32:256x1
+1x1024:1024x80 3x2048:2048x64
+
+# More zero points data types
+--reset
+--dt=s8:u4:bf16,u8:s4:f32
+--attr-scales=src:per_tensor:f32:1x128+wei:per_tensor:f32:128x1
+--attr-zero-points=wei:per_tensor:u8:128x1,wei:per_tensor:s4:128x1,wei:per_oc:u8
+1x1024:1024x512 4x512:512x96
+
+# Many accumulators: the K group sums do not fit into registers
+--reset
+--dt=s8:u4:f32
+--attr-scales=src:per_tensor:f32:1x64+wei:per_tensor:f32:64x1
+--attr-zero-points=wei:per_tensor:u4:64x1
+16x1024:1024x256 32x512:512x512 100x512:512x128
+
+# Weights in the k8 layout
+--reset
+--dt=s8:u4:bf16,s8:s4:f32
+--wtag=BA16b8a
+--attr-scales=src:per_tensor:f32:1x128+wei:per_tensor:f32:128x1
+--attr-zero-points=,wei:per_tensor:u4:128x1
+1x1024:1024x512 3x2048:2048x100 4x256:256x2046 5x512:512x64 16x512:512x64
+
+--wtag=aCB16c8b
+2x1x1024:2x1024x96 2x4x512:1x512x80
+
+# Weights in a layout that is neither plain nor blocked
+--wtag=bac
+2x4x512:2x512x80
+
+# Weights big enough to choose the k8 layout with tag any on up to 128
+# threads
+--reset
+--dt=s8:u4:bf16
+--attr-scales=src:per_tensor:f32:1x128+wei:per_tensor:f32:128x1
+--attr-zero-points=wei:per_tensor:u4:128x1
+1x8192:8192x8192
+
+# A group that is not a multiple of the default K block
+--reset
+--dt=s8:u4:f32,u8:s8:f32
+--attr-scales=,wei:per_ocic:f16:1536x1,src:per_ocic:f32:1x1536
+--attr-zero-points=,wei:per_ocic:u4:1536x1
+1x3072:3072x64 4x3072:3072x64
+
+# A group with no divisor near the K block that is a multiple of 8
+--reset
+--dt=s8:u4:f32
+--wtag=BA16b8a,BA16a64b4a
+--attr-scales=,wei:per_ocic:f32:2096x1
+--attr-zero-points=,wei:per_ocic:u4:2096x1
+1x4192:4192x256
+
+# The k8 layout with a K block that is not a multiple of 16, and a small N
+--reset
+--dt=s8:u4:f32,s8:s4:f32,u8:u4:f32
+--wtag=BA16b8a
+--attr-scales=,wei:per_oc:f32
+1x24:24x64 2x40:40x48 1x136:136x64 3x1032:1032x80 1x128:128x8 2x128:128x1
+
+# M around the AMX threshold, and the batch that shares the weights
+--reset
+--dt=s8:u4:f32,u8:s4:f32
+--attr-scales=wei:per_ocic:f32:128x1
+12x1024:1024x512 13x1024:1024x512 32x4x1024:1x1024x512 4x2x1024:1x1024x512
+
+# No attributes: the int32 sums must be converted to f32
+--reset
+--dt=s8:s4:f32,s8:u4:f32
+--wtag=BA16b8a
+1x256:256x64 4x4096:4096x4096
+
+--dt=s8:u4:f32,u8:s4:f32,u8:u4:f32
+--wtag=ab,ba
+1x256:256x64 4x512:512x64
+
+# Bias, post-ops and runtime M
+--reset
+--dt=s8:u4:bf16
+--bia-dt=f32 --bia_mask=2
+--attr-scales=src:per_tensor:f32:1x128+wei:per_tensor:f32:128x1
+--attr-zero-points=wei:per_tensor:u4:128x1
+--attr-post-ops=,sum,relu,add:f32:per_oc
+1x2048:2048x256 4x1024:1024x100
+
+--bia-dt=undef --attr-post-ops=
+--runtime_dims_masks=1:0
+1x2048:2048x256 4x1024:1024x100 7x1024:1024x100

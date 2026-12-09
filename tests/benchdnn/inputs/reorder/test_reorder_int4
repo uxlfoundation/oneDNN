@@ -35,3 +35,8 @@
 --reset --sdt=u4 --ddt=u4 --stag=ab --dtag=ab 15x16
 --reset --sdt=u4 --ddt=u4 --stag=ba --dtag=ba 16x15
 
+# int4 weights into the k8 layout of the brgemm matmul
+--reset --sdt=u4 --ddt=u4 --stag=ab,ba --dtag=BA16b8a 64x32 100x30 130x18
+--reset --sdt=s4 --ddt=s4 --stag=ab,ba --dtag=BA16b8a 64x32 100x30 130x18
+--reset --sdt=u4 --ddt=u4 --stag=abc,acb --dtag=aCB16c8b 2x64x32 3x100x30
+--reset --sdt=s4 --ddt=s4 --stag=abc,acb --dtag=aCB16c8b 2x64x32 3x100x30

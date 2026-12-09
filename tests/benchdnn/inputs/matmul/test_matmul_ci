@@ -10,3 +10,5 @@
 # When a generator support must be expanded, leave a TODO note.
 
 --batch=harness_matmul_decompression_u3
+# TODO: extend the generator to create small M int8 matmul with int4 weights and K groups
+--batch=harness_matmul_int8_grouped_small_m

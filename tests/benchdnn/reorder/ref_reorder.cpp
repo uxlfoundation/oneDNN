@@ -140,17 +140,35 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
         }
     }
 
+    // The ref src is a plain md, so an offset is a dot product of a position
+    // with its strides; it avoids per-element index vectors of `off2dims_idx`.
+    // If a blocked ref src ever appears, a fallback to the generic `md_off_v`
+    // path would be required instead of failing here.
+    SAFE_V(src.inner_nblks() == 0 ? OK : FAIL);
+    const auto &src_strides = src.strides();
+    const auto pos_to_off = [&](const dims_t &dims, int64_t off) {
+        int64_t res = 0;
+        for (int i = ndims - 1; i >= 0; --i) {
+            res += (off % dims[i]) * src_strides[i];
+            off /= dims[i];
+        }
+        return res;
+    };
+
+    // Few compensation values (e.g. a single output channel) would serialize
+    // the whole reduction, so it's split into chunks reduced in parallel.
+    static constexpr int64_t chunk_size = 4096;
     const auto nelems_reduce = nelems / nelems_comp;
-    benchdnn_parallel_nd(nelems_comp, [&](int64_t f) {
-        dims_t idle_pos = off2dims_idx(comp_dims, f);
-        const int64_t src_idle_off = md_off_v(src, idle_pos.data());
+    const auto nchunks = div_up(nelems_reduce, chunk_size);
+    std::vector<int64_t> partial_comp(nelems_comp * nchunks);
+    benchdnn_parallel_nd(nelems_comp, nchunks, [&](int64_t f, int64_t c) {
+        const int64_t src_idle_off = pos_to_off(comp_dims, f);
+        const int64_t r_end = MIN2(nelems_reduce, (c + 1) * chunk_size);
         // `maybe_saturate` returns an integral value; accumulating it as an
         // integer keeps the sum exact past the f32 mantissa range.
         int64_t comp_val = 0;
-        for (int64_t r = 0; r < nelems_reduce; ++r) {
-            dims_t reduce_pos = off2dims_idx(reduce_dims, r);
-            const int64_t src_reduce_off = md_off_v(src, reduce_pos.data());
-            const int64_t src_off = src_idle_off + src_reduce_off;
+        for (int64_t r = c * chunk_size; r < r_end; ++r) {
+            const int64_t src_off = src_idle_off + pos_to_off(reduce_dims, r);
 
             float src_scale = 1.f, dst_scale = 1.f;
             if (has_src_scale) {
@@ -167,9 +185,32 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
                     = src.get_f32_elem(src_off) * alpha * s8_scale_factor;
             comp_val -= static_cast<int64_t>(maybe_saturate(dst_dt, value));
         }
-        if (need_zp_comp) zp_comp.set_elem(f, comp_val);
+        partial_comp[f * nchunks + c] = comp_val;
+    });
+
+    // A value outside of s32 can't be stored in the s32 buffer (a float to
+    // int conversion out of range is UB). Such a problem is invalid since the
+    // library's s32 accumulator overflows too, so it's reported instead of
+    // aborting the run, and `0` keeps the reference value deterministic.
+    const auto set_comp_elem = [](const dnn_mem_t &comp, int64_t f,
+                                       int64_t value, const char *comp_name) {
+        if (value < INT_MIN || value > INT_MAX) {
+            BENCHDNN_PRINT(0,
+                    "[ERROR] %s compensation value " IFMT " at index " IFMT
+                    " doesn't fit s32.\n",
+                    comp_name, value, f);
+            value = 0;
+        }
+        comp.set_elem(f, value);
+    };
+
+    benchdnn_parallel_nd(nelems_comp, [&](int64_t f) {
+        int64_t comp_val = 0;
+        for (int64_t c = 0; c < nchunks; ++c)
+            comp_val += partial_comp[f * nchunks + c];
+        if (need_zp_comp) set_comp_elem(zp_comp, f, comp_val, "zp");
         comp_val *= 128;
-        if (need_s8_comp) s8_comp.set_elem(f, comp_val);
+        if (need_s8_comp) set_comp_elem(s8_comp, f, comp_val, "s8");
     });
 }
 

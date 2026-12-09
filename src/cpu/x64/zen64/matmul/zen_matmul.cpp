@@ -165,6 +165,9 @@ bool zen_fuses_post_op(
         if (elt.scale != 1.f) return false;
         // A nonzero relu slope maps to Zen's leaky relu.
         if (elt.alg == eltwise_relu) return std::isfinite(elt.alpha);
+        // Zen reads a NaN swish alpha as the default (1), while oneDNN's swish
+        // propagates NaN; decline so another implementation handles it.
+        if (elt.alg == eltwise_swish && !std::isfinite(elt.alpha)) return false;
         // ZenDNN rejects a NaN clip bound.
         if (utils::one_of(elt.alg, eltwise_clip, eltwise_clip_v2))
             return !std::isnan(elt.alpha) && !std::isnan(elt.beta);
@@ -286,11 +289,11 @@ status_t zen_matmul_t::pd_t::init_zen(const engine_t *engine) {
     VDISPATCH_MATMUL(utils::one_of(true, all_f32, all_bf16, bf16_mixed, all_f16,
                              f16_mixed),
             VERBOSE_UNSUPPORTED_DT_CFG);
-    // Accumulation mode must match what ZenDNN/AOCL-DLP can execute for each
-    // config. oneDNN keeps desc()->accum_data_type at the library default (f32
-    // for f16 tensors); the user's choice is attr()->acc_mode_ (e.g. benchdnn
+    // Accumulation mode must match what ZenDNN can execute for each config.
+    // oneDNN keeps desc()->accum_data_type at the library default (f32 for f16
+    // tensors); the user's choice is attr()->acc_mode_ (e.g. benchdnn
     // --attr-acc-mode=f16). Both uniform f16 (f16f16f16of16) and mixed
-    // f16->f32 (f16f16f16of32) use native FP16 matmul accumulation on DLP;
+    // f16->f32 (f16f16f16of32) use native FP16 matmul accumulation in ZenDNN;
     // accept f16 configs when acc-mode is f16 or any (fastest/low-precision
     // accumulation allowed). Default strict/f32 accumulation is left to brgemm.
     const auto acc_mode = attr()->acc_mode_;

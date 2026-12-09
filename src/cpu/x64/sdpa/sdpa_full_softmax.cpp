@@ -1597,43 +1597,37 @@ void pack_kv_ahead(const exec_state_t &st) {
     const dim_t work = k_work + v_work;
 
     // Keep whole-head tasks unless they cannot fill the team.
-    parallel(adjust_num_threads(st.conf.nthr, work), [&](int ithr, int nthr) {
-        dim_t start = 0, end = 0;
-        balance211(work, nthr, ithr, start, end);
-        for (dim_t task = start; task < end; ++task) {
-            const bool is_k = task < k_work;
-            const dim_t operand_task = is_k ? task : task - k_work;
-            const dim_t n_panels = is_k ? k_n_panels : v_n_panels;
-            const dim_t k_chunks = is_k ? k_k_chunks : v_k_chunks;
-            const dim_t head_idx = operand_task / (k_chunks * n_panels);
+    parallel_nd_ext(st.conf.nthr, work, [&](int, int, dim_t task) {
+        const bool is_k = task < k_work;
+        const dim_t operand_task = is_k ? task : task - k_work;
+        const dim_t n_panels = is_k ? k_n_panels : v_n_panels;
+        const dim_t k_chunks = is_k ? k_k_chunks : v_k_chunks;
+        const dim_t head_idx = operand_task / (k_chunks * n_panels);
 
-            const auto &td = is_k ? st.k_td : st.v_td;
-            const auto &packer = is_k ? *st.kernels.k_packers[0]
-                                      : *st.kernels.v_packers[0];
+        const auto &td = is_k ? st.k_td : st.v_td;
+        const auto &packer
+                = is_k ? *st.kernels.k_packers[0] : *st.kernels.v_packers[0];
 
-            const dim_t batch_idx = head_idx / num_head_kv;
-            const dim_t kv_head_idx = head_idx % num_head_kv;
-            const char *src
-                    = get_arg_ptr(td.buffer, td.md, batch_idx, kv_head_idx);
-            char *dst = get_copy_ptr(td, batch_idx, kv_head_idx);
+        const dim_t batch_idx = head_idx / num_head_kv;
+        const dim_t kv_head_idx = head_idx % num_head_kv;
+        const char *src = get_arg_ptr(td.buffer, td.md, batch_idx, kv_head_idx);
+        char *dst = get_copy_ptr(td, batch_idx, kv_head_idx);
 
-            if (!fine_grained) {
-                packer.execute(src, dst);
-                continue;
-            }
-
-            const dim_t n_panel_idx = operand_task / k_chunks % n_panels;
-            const dim_t k_chunk_idx = operand_task % k_chunks;
-
-            const dim_t n0 = n_panel_idx * packer_panel_n;
-            const dim_t chunk_rows = is_k ? k_chunk_rows : v_chunk_rows;
-            const dim_t k0 = k_chunk_idx * chunk_rows;
-
-            const dim_t k_dim_size
-                    = is_k ? st.desc.head_size() : st.desc.keys();
-            const dim_t k1 = nstl::min(k0 + chunk_rows, k_dim_size);
-            packer.execute_panel_range(src, dst, n0, k0, k1);
+        if (!fine_grained) {
+            packer.execute(src, dst);
+            return;
         }
+
+        const dim_t n_panel_idx = operand_task / k_chunks % n_panels;
+        const dim_t k_chunk_idx = operand_task % k_chunks;
+
+        const dim_t n0 = n_panel_idx * packer_panel_n;
+        const dim_t chunk_rows = is_k ? k_chunk_rows : v_chunk_rows;
+        const dim_t k0 = k_chunk_idx * chunk_rows;
+
+        const dim_t k_dim_size = is_k ? st.desc.head_size() : st.desc.keys();
+        const dim_t k1 = nstl::min(k0 + chunk_rows, k_dim_size);
+        packer.execute_panel_range(src, dst, n0, k0, k1);
     });
 }
 

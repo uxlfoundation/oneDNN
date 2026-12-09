@@ -64,6 +64,10 @@ int fill_mem(int exec_arg, const prb_t *prb, data_kind_t kind,
             2.f,
             16.f,
             64.f,
+            // Negative counterparts keep the src sum close to zero, otherwise
+            // large compensation reductions overflow s32.
+            -16.f,
+            -64.f,
     };
     const auto table_size = sizeof(gen) / sizeof(gen[0]);
     // MIOpen doesn't work properly when tensors are filled with 0xFF.

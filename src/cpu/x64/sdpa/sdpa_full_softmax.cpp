@@ -596,33 +596,18 @@ void init_score_and_prob_layout(const sdpa_pd_t &pd,
 struct blocking_hw_t {
     int nthr;
     unsigned l2_bytes;
-    unsigned l3_bytes;
     bool is_amx;
 };
-
-bool should_interleave_for_kv_reuse(bool multiple_query_blocks_guaranteed,
-        double concurrent_kv_bytes, const blocking_hw_t &hw,
-        double score_tile_bytes) {
-    // Interleaving promotes K/V reuse between query blocks of the same head.
-    if (!multiple_query_blocks_guaranteed) return false;
-
-    const double l3_left_bytes = static_cast<double>(hw.nthr)
-            * (static_cast<double>(hw.l3_bytes) - score_tile_bytes);
-    return concurrent_kv_bytes > l3_left_bytes;
-}
 
 struct query_blocking_t {
     dim_t granule;
     // Fewest rows per work item considered when more are possible.
     dim_t min_item_rows;
     dim_t item_rows;
-    double concurrent_kv_bytes;
-    bool multiple_query_blocks_guaranteed;
-    bool interleave_items;
 };
 
 query_blocking_t choose_query_blocking(const sdpa_desc_t &desc,
-        const blocking_hw_t &hw, data_type_t mm_dt, size_t score_row_bytes) {
+        const blocking_hw_t &hw, size_t score_row_bytes) {
     // Larger query tiles amortize K/V reads but increase the live score/P
     // footprint. The L2 ratios were tuned on GNR, and the row caps are
     // heuristics, not hardware limits. The target can exceed L2 and does
@@ -641,38 +626,20 @@ query_blocking_t choose_query_blocking(const sdpa_desc_t &desc,
     const float q_rows
             = score_tile_target_bytes / static_cast<float>(score_row_bytes);
     const dim_t kv_heads_total = desc.batch() * desc.num_kv_heads();
-    const double concurrent_kv_bytes
-            = static_cast<double>(nstl::min<dim_t>(hw.nthr, kv_heads_total))
-            * desc.keys() * head_sizes * types::data_type_size(mm_dt);
-    // Estimate at most one distinct KV head per thread. For this preliminary
-    // L3 check, account for a per-thread score/P tile capped at q_block_max
-    // rows.
-    const double estimated_score_tile_bytes
-            = nstl::min<double>(score_tile_target_bytes,
-                    static_cast<double>(q_block_max) * score_row_bytes);
-    // Both L3 checks skip the budget comparison if the queries fit within
-    // the row cap, even if the chosen block is smaller.
-    const bool multiple_query_blocks_guaranteed = desc.queries() > q_block_max;
-    const bool interleave_items
-            = should_interleave_for_kv_reuse(multiple_query_blocks_guaranteed,
-                    concurrent_kv_bytes, hw, estimated_score_tile_bytes);
     // For one K/V traversal and R query rows, ideal K/V traffic per score is
     // head_sizes * element_size / R bytes. At the unshared minimum-row target
     // (R = head_sizes / 8), this is 16 bytes per score for bf16/f16, close to
     // the estimated 16-24 bytes of score/P traffic per score. The same rule
     // gives 32 bytes of K/V traffic per score for f32.
     // Predict sharing if there are more than two configured threads per KV
-    // head, or if the first L3 check requests interleaving. With sharing,
-    // use /16 to halve the minimum-row target, assuming lower effective K/V
-    // cost. These are heuristics; rounding and caps can lower final item_rows.
-    const bool kv_shared_in_l3
-            = 2 * kv_heads_total < hw.nthr || interleave_items;
+    // head. With sharing, use /16 to halve the minimum-row target, assuming
+    // lower effective K/V cost. Rounding and caps can lower final item_rows.
+    const bool kv_shared_in_l3 = 2 * kv_heads_total < hw.nthr;
     const float q_rows_min = head_sizes / (kv_shared_in_l3 ? 16.f : 8.f);
     dim_t item_rows = q_granule
             * std::lround(nstl::max(q_rows, q_rows_min) / q_granule);
     item_rows = utils::saturate(q_granule, q_block_max, item_rows);
-    return {q_granule, item_rows_min, item_rows, concurrent_kv_bytes,
-            multiple_query_blocks_guaranteed, interleave_items};
+    return {q_granule, item_rows_min, item_rows};
 }
 
 // Return the largest query block allowed by the row target of a work item.
@@ -779,11 +746,8 @@ struct work_counts_t {
     double mac_rows_keys = 0;
 };
 
-// The model uses contiguous balance211 ranges, not the round-robin assignment
-// used by interleaved fused execution. Take each work count's maximum
-// separately; the maxima can come from different threads.
-// TODO: Benchmark whether modeling round-robin work improves schedule
-// selection for interleaved fused execution, especially with query tails.
+// Take each work count's maximum separately; the maxima can come from
+// different threads.
 work_counts_t estimate_peak_thread_work(const task_grid_t &grid, dim_t seq_q,
         dim_t mac_row_granule, int max_threads) {
     work_counts_t peak;
@@ -971,13 +935,12 @@ struct schedule_choice_t {
     dim_t q_block;
     dim_t mm1_chunks;
     dim_t mm2_chunks;
-    bool interleave_items;
 };
 
 schedule_choice_t choose_schedule(const sdpa_desc_t &desc,
         const blocking_hw_t &hw, data_type_t mm_dt,
         const query_blocking_t &query_blocking,
-        const kv_blocking_t &kv_blocking, size_t score_row_bytes,
+        const kv_blocking_t &kv_blocking,
         const sdpa_full_softmax_knobs_t &knobs) {
     const dim_t seq_q = desc.queries();
     const dim_t seq_kv = desc.keys();
@@ -1044,8 +1007,7 @@ schedule_choice_t choose_schedule(const sdpa_desc_t &desc,
             = schedule == schedule_t::per_head ? 1 : group_head;
     const dim_t q_block = choose_q_block(
             cost_inputs, coefs, query_blocking, heads_per_item);
-    schedule_choice_t choice {schedule, heads_per_item, q_block, 0, 0,
-            query_blocking.interleave_items};
+    schedule_choice_t choice {schedule, heads_per_item, q_block, 0, 0};
     if (schedule == schedule_t::split_kv) {
         choice.mm1_chunks = split_kv_partition::chunk_count(
                 split_chunks, kv_blocking.mm1_n_block, seq_kv);
@@ -1053,17 +1015,6 @@ schedule_choice_t choose_schedule(const sdpa_desc_t &desc,
         // leaves one chunk.
         choice.mm2_chunks = split_kv_partition::chunk_count(
                 split_chunks, kv_blocking.mm2_k_block, seq_kv);
-    } else if (!choice.interleave_items) {
-        // The minimum row count or grouped-head rounding can exceed the
-        // preliminary estimate. Only enable interleave; keep q_block.
-        // Keep the original row-cap guard: seq_q at or below the cap skips
-        // the L3 comparison even if the resolved q_block gives several blocks.
-        const double chosen_score_tile_bytes = static_cast<double>(
-                heads_per_item * q_block * score_row_bytes);
-        choice.interleave_items = should_interleave_for_kv_reuse(
-                query_blocking.multiple_query_blocks_guaranteed,
-                query_blocking.concurrent_kv_bytes, hw,
-                chosen_score_tile_bytes);
     }
     return choice;
 }
@@ -1291,8 +1242,7 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
 
     const unsigned l2_bytes = platform::get_per_core_cache_size(2);
     conf.nthr = dnnl_get_max_threads();
-    const blocking_hw_t hw {conf.nthr, l2_bytes,
-            platform::get_per_core_cache_size(3), brgemm_props.is_amx};
+    const blocking_hw_t hw {conf.nthr, l2_bytes, brgemm_props.is_amx};
 
     init_score_and_prob_layout(pd, knobs, conf);
     const size_t prob_row_bytes = has_separate_prob_buffer(mm_dt)
@@ -1302,17 +1252,16 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
             = static_cast<size_t>(conf.ld_scores) * sizeof(float)
             + prob_row_bytes;
     const auto query_blocking
-            = choose_query_blocking(desc, hw, mm_dt, score_row_bytes);
+            = choose_query_blocking(desc, hw, score_row_bytes);
     const auto kv_blocking = choose_kv_blocking(
             desc, hw, mm_dt, mm1_transpose_k, conf.mm1_needs_vnni_b);
-    const auto choice = choose_schedule(desc, hw, mm_dt, query_blocking,
-            kv_blocking, score_row_bytes, knobs);
+    const auto choice = choose_schedule(
+            desc, hw, mm_dt, query_blocking, kv_blocking, knobs);
 
     conf.schedule = choice.schedule;
     conf.query_heads_per_item = choice.heads_per_item;
     conf.q_block = choice.q_block;
     conf.q_tail = seq_q % conf.q_block;
-    conf.interleave_items = choice.interleave_items;
     conf.split_kv.mm1_chunks = choice.mm1_chunks;
     conf.split_kv.mm2_chunks = choice.mm2_chunks;
 
@@ -1353,7 +1302,7 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
                 "d_qk=%lld d_v=%lld dt_bytes=%lld q_block=%lld "
                 "mm1_block=%lld mm2_block=%lld nthr=%d schedule=%d "
                 "mm1_chunks=%lld mm2_chunks=%lld l2_per_core=%u "
-                "l3_per_core=%u interleave=%d fold_select=%d "
+                "fold_select=%d "
                 "batch=%lld heads_per_item=%lld stack_heads=%d "
                 "m_block=%lld q_tail=%lld mm1_tail=%lld mm2_tail=%lld "
                 "requested_chunks=%lld kv_packing=%d pack_k=%d pack_v=%d "
@@ -1370,7 +1319,6 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
                 static_cast<int>(conf.schedule),
                 static_cast<long long>(conf.split_kv.mm1_chunks),
                 static_cast<long long>(conf.split_kv.mm2_chunks), hw.l2_bytes,
-                hw.l3_bytes, static_cast<int>(conf.interleave_items),
                 static_cast<int>(conf.mm1_select_postop),
                 static_cast<long long>(desc.batch()),
                 static_cast<long long>(conf.query_heads_per_item),
@@ -1988,12 +1936,6 @@ void execute_fused(const exec_state_t &st) {
     const dim_t work = desc.batch() * n_items * n_qblk;
     parallel(adjust_num_threads(conf.nthr, work), [&](int ithr, int nthr) {
         thread_state_t thread_state(st, ithr);
-        if (conf.interleave_items) {
-            for (dim_t i = ithr; i < work; i += nthr)
-                body(thread_state, i / (n_items * n_qblk),
-                        (i / n_qblk) % n_items, i % n_qblk);
-            return;
-        }
         for_nd(ithr, nthr, desc.batch(), n_items, n_qblk,
                 [&](dim_t batch_idx, dim_t item_head_idx, dim_t q_block_idx) {
             body(thread_state, batch_idx, item_head_idx, q_block_idx);

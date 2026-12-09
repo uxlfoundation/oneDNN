@@ -68,6 +68,29 @@ private:
     std::unique_ptr<matmul::jit_brgemm_matmul_copy_a_t> a_kernel_;
 };
 
+// Reorders plain int4 weights into the k8 layout (BA16b8a / aCB16c8b) used
+// by the brgemm matmul for small M.
+struct brgemm_matmul_int4_k8_reorder_t : public primitive_t {
+    struct pd_t : public cpu_reorder_pd_t {
+        using cpu_reorder_pd_t::cpu_reorder_pd_t;
+
+        DECLARE_COMMON_PD_T("brgemm_matmul_int4_k8_reorder_t",
+                brgemm_matmul_int4_k8_reorder_t);
+
+        status_t init(const engine_t *engine, const engine_t *src_engine,
+                const engine_t *dst_engine);
+
+        // true if N is contiguous in src, false if K is contiguous
+        bool src_n_major_ = false;
+    };
+
+    brgemm_matmul_int4_k8_reorder_t(const pd_t *apd) : primitive_t(apd) {}
+
+private:
+    status_t execute(const exec_ctx_t &ctx) const override;
+    const pd_t *pd() const { return (const pd_t *)primitive_t::pd().get(); }
+};
+
 } // namespace x64
 } // namespace cpu
 } // namespace impl

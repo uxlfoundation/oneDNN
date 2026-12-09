@@ -974,6 +974,10 @@ int brgemm_cmp(const brgemm_desc_t &lhs, const brgemm_desc_t &rhs) {
     CMP_BRGEMM_FIELD(with_b_zp_per_call);
     CMP_BRGEMM_FIELD(dt_b_zp);
     CMP_BRGEMM_FIELD(a_sums_m_stride);
+    CMP_BRGEMM_FIELD(with_k_group_per_batch);
+    CMP_BRGEMM_FIELD(k_group_b_zp_stride);
+    CMP_BRGEMM_FIELD(k_group_wei_scales_stride);
+    CMP_BRGEMM_FIELD(k_group_src_scales_stride);
     CMP_BRGEMM_FIELD(dt_b_int4);
     CMP_BRGEMM_FIELD(dt_src_scales);
     CMP_BRGEMM_FIELD(with_wei_scales);

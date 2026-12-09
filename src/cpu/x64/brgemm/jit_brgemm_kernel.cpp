@@ -294,6 +294,57 @@ private:
     const reg64_savable_t reg64_fp8_aux {regscratchpad_, r13};
 
     bool is_ldb_loop_ = false;
+
+    // Per batch element K groups: the wei zero points and the scales are
+    // applied after every batch element. The f32 sum of the groups is kept in
+    // k_group_sum() registers when they are free, else in buffer C.
+    bool with_k_group_per_batch() const {
+        const bool on = brg.with_k_group_per_batch && brg.brgattr.max_bs > 1;
+        assert(IMPLICATION(on,
+                brg.is_int8 && !brg.is_tmm && !brg.is_gemv
+                        && brg.type != brgemm_static_offs && !brg.is_runtime_ldc
+                        && brg.typesize_C == 4 && brg.alpha == 1.f
+                        && utils::one_of(brg.beta, 0.f, 1.f)));
+        return on;
+    }
+    Vmm k_group_sum(int i) const { return Vmm(4 + i); }
+    bool k_group_sums_in_regs(int n_sums) const {
+        const int first_used = max_effective_vregs
+                - brg.ld_block2 * brg.bd_block
+                - (brg.n_bcast_1_load ? brg.bd_block : brg.ld_block2);
+        return 4 + n_sums <= first_used;
+    }
+    // Moves the K group pointers to the next group (to_next = true) or back
+    // by reg_BS groups (to_next = false). Uses rbx.
+    void shift_k_group_ptrs(bool to_next) {
+        auto shift = [&](const reg64_savable_t &r, dim_t stride) {
+            if (stride == 0) return;
+            // A pointer kept in an r16-r31 register has no scratchpad slot,
+            // so it is shifted in the register itself.
+            const auto shift_by = [&](const Xbyak::Operand &op) {
+                if (to_next) {
+                    add(op, static_cast<int>(stride));
+                } else {
+                    mov(rbx, reg_BS);
+                    imul(rbx, rbx, static_cast<int>(stride));
+                    sub(op, rbx);
+                }
+            };
+            if (r.savable())
+                shift_by(qword[r.getStoragePtr().getRegExp()]);
+            else
+                shift_by(r);
+        };
+        if (brg.with_b_zp_per_call) {
+            if (brg.dt_b_zp != data_type::undef)
+                shift(reg_aux_b_zp, brg.k_group_b_zp_stride);
+            shift(reg_a_sums, sizeof(int32_t));
+        }
+        if (brg.is_per_k_wei_scales)
+            shift(reg_aux_wei_scales, brg.k_group_wei_scales_stride);
+        if (brg.is_per_k_src_scales)
+            shift(reg_src_scales, brg.k_group_src_scales_stride);
+    }
     bool with_binary_non_scalar_bcast_ = false;
     const int max_effective_vregs;
 
@@ -2836,10 +2887,12 @@ void jit_brgemm_kernel_t<Wmm>::store_accumulators(int bd_block2,
             L_aligned(label_store_without_comp);
         }
 
-        if (brg.with_b_zp_per_call && !skip_accumulation)
+        // With K groups per batch element they are applied in the bs loop.
+        if (brg.with_b_zp_per_call && !skip_accumulation
+                && !with_k_group_per_batch())
             apply_b_zp_per_call(bd_block, ld_block2, is_ld_tail);
 
-        if (brg.has_per_call_acc())
+        if (brg.has_per_call_acc() && !with_k_group_per_batch())
             apply_scales(bd_block, ld_block2, is_ld_tail);
 
         if (need_to_apply_alpha_beta)
@@ -4100,6 +4153,38 @@ void jit_brgemm_kernel_t<Wmm>::bs_loop(int bd_block2, bool is_bdb_tail,
             mov(reg_stride_ldb, brg.rd_step * brg.typesize_B * brg.LDB);
         }
 
+        const bool k_grp = with_k_group_per_batch();
+        const int grp_bd = is_bdb_tail ? brg.bdb_tail : brg.bd_block;
+        const bool sums_in_regs
+                = k_grp && k_group_sums_in_regs(grp_bd * ld_block2);
+        const auto is_tail_ld
+                = [&](int ld) { return is_ld_tail && ld + 1 == ld_block2; };
+        auto c_addr = [&](int bd, int ld) {
+            return ptr[reg_aux_C + C_offset(bd, ld)];
+        };
+        auto load_c = [&](const Vmm &v, int bd, int ld) {
+            if (is_tail_ld(ld))
+                vmovups(v | ld_tail_mask | T_z, c_addr(bd, ld));
+            else
+                vmovups(v, c_addr(bd, ld));
+        };
+        auto store_c = [&](const Vmm &v, int bd, int ld) {
+            if (is_tail_ld(ld))
+                vmovups(c_addr(bd, ld) | ld_tail_mask, v);
+            else
+                vmovups(c_addr(bd, ld), v);
+        };
+        if (sums_in_regs) {
+            for (int i = 0; i < grp_bd * ld_block2; i++)
+                vpxord(k_group_sum(i), k_group_sum(i), k_group_sum(i));
+        } else if (k_grp && brg.beta == 0.f) {
+            const Vmm zero = vmm_tmp(0);
+            vpxord(zero, zero, zero);
+            for_(int ld = 0; ld < ld_block2; ld++)
+            for (int bd = 0; bd < grp_bd; bd++)
+                store_c(zero, bd, ld);
+        }
+
         if (brg.brgattr.max_bs > 1) mov(reg_BS_loop, reg_BS);
         L_aligned(BS_loop_label, 64);
         {
@@ -4144,10 +4229,44 @@ void jit_brgemm_kernel_t<Wmm>::bs_loop(int bd_block2, bool is_bdb_tail,
             } else {
                 bs_loop_body(0);
             }
+            if (k_grp) {
+                // The next bs iteration reloads rbx and r10.
+                if (brg.with_b_zp_per_call)
+                    apply_b_zp_per_call(grp_bd, ld_block2, is_ld_tail);
+                apply_scales(grp_bd, ld_block2, is_ld_tail);
+                for_(int ld = 0; ld < ld_block2; ld++)
+                for (int bd = 0; bd < grp_bd; bd++) {
+                    const auto vmm = accm(ld_block2, bd, ld);
+                    if (sums_in_regs) {
+                        const auto s = k_group_sum(bd * ld_block2 + ld);
+                        vaddps(s, s, vmm);
+                    } else {
+                        const Vmm t = vmm_tmp(0);
+                        load_c(t, bd, ld);
+                        vaddps(t, t, vmm);
+                        store_c(t, bd, ld);
+                    }
+                    vpxord(vmm, vmm, vmm);
+                }
+                shift_k_group_ptrs(true);
+            }
             if (brg.brgattr.max_bs > 1) {
                 dec(reg_BS_loop);
                 cmp(reg_BS_loop, 0);
                 jg(BS_loop_label, T_NEAR);
+            }
+        }
+        if (k_grp) {
+            shift_k_group_ptrs(false);
+            // The store adds buffer C when beta == 1, so the sum kept in
+            // buffer C is moved to the accumulators only when beta == 0.
+            for_(int ld = 0; ld < ld_block2; ld++)
+            for (int bd = 0; bd < grp_bd; bd++) {
+                const auto vmm = accm(ld_block2, bd, ld);
+                if (sums_in_regs)
+                    vmovups(vmm, k_group_sum(bd * ld_block2 + ld));
+                else if (brg.beta == 0.f)
+                    load_c(vmm, bd, ld);
             }
         }
     }

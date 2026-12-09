@@ -433,6 +433,13 @@ struct brgemm_desc_t {
     bool with_b_zp_per_call = false;
     data_type_t dt_b_zp = data_type::undef;
     dim_t a_sums_m_stride = 0; // in bytes
+    // Int8: every batch element is one K group with its own wei zero points,
+    // A sums and scales. The kernel applies them per batch element and moves
+    // the pointers by these strides (in bytes) to the next group.
+    bool with_k_group_per_batch = false;
+    dim_t k_group_b_zp_stride = 0;
+    dim_t k_group_wei_scales_stride = 0;
+    dim_t k_group_src_scales_stride = 0;
     // Int8: B is VNNI-blocked s4 or u4 (two K neighbours per byte, the low
     // nibble first) and is widened to int8 by the vector kernel. s4 requires
     // int8_b_as_unsigned with int8_b_shift = 8.

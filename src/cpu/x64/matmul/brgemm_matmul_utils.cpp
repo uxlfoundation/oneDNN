@@ -1874,6 +1874,32 @@ void reset_blocking_state(brgemm_matmul_conf_t &bgmmc,
     bgmmc.M_chunk_size = bgmmc.N_chunk_size = bgmmc.K_chunk_size = 1;
 }
 
+// The non-AMX int8 brgemm kernel can apply the per-K wei zero points and
+// scales after every batch element when each element is exactly one K group
+// (see brgemm_desc_t::with_k_group_per_batch).
+bool k_group_per_batch_supported(
+        const brgemm_matmul_conf_t &bgmmc, dim_t k_blk) {
+    const bool wei_sc
+            = bgmmc.is_wei_scale_per_k && !bgmmc.apply_scales_in_buffer_b;
+    const bool wei_zp = bgmmc.with_wei_zp_per_call && bgmmc.has_zero_point_b
+            && bgmmc.is_wei_zp_per_k;
+    const bool src_sc = bgmmc.is_src_scale_per_k;
+    const bool zp_4bit = one_of(bgmmc.wei_zp_dt, data_type::u4, data_type::s4);
+    return bgmmc.with_int8_grouped_quantization && bgmmc.is_int4_weights
+            && !bgmmc.is_amx && is_superset(bgmmc.isa, avx512_core)
+            && !bgmmc.is_gemv && !bgmmc.is_runtime_K && !bgmmc.is_runtime_N
+            && !bgmmc.with_per_mn_compensation && !bgmmc.is_src_zp_per_k
+            && (wei_sc || src_sc)
+            && IMPLICATION(
+                    bgmmc.has_zero_point_b && bgmmc.is_wei_zp_per_k, wei_zp)
+            && bgmmc.K % k_blk == 0
+            && IMPLICATION(wei_sc, bgmmc.wei_scales_k_gsize == k_blk)
+            && IMPLICATION(wei_zp, bgmmc.wei_zp_k_gsize == k_blk)
+            && IMPLICATION(src_sc, bgmmc.src_scales_k_gsize == k_blk)
+            && IMPLICATION(wei_zp && zp_4bit && bgmmc.is_wei_zp_per_n,
+                    bgmmc.N % 2 == 0);
+}
+
 // Blocked int4 weights are addressed in whole VNNI row groups, so every
 // brgemm K block has to start at one.
 dim_t blocked_int4_k_granularity(const brgemm_matmul_conf_t &bgmmc) {
@@ -1882,10 +1908,12 @@ dim_t blocked_int4_k_granularity(const brgemm_matmul_conf_t &bgmmc) {
 }
 
 // Clamp the K blocking so that a single brgemm call never spans more than one
-// per-K quantization group (see `compute_k_group()`).
+// per-K quantization group (see `compute_k_group()`), unless the kernel
+// applies the groups per batch element.
 // Returns true when the resulting blocking forces a C buffer.
 bool apply_per_k_constraints(
         brgemm_matmul_conf_t &bgmmc, dim_t k_group, dim_t actual_ldd) {
+    bgmmc.with_k_group_per_batch = false;
     if (k_group <= 0) return false;
 
     const dim_t prev_chunk_K = bgmmc.K_blk * bgmmc.brgemm_batch_size;
@@ -1910,10 +1938,27 @@ bool apply_per_k_constraints(
         bgmmc.brgemm_batch_size = static_cast<int>(nstl::max<dim_t>(1, bs));
     }
 
+    if (bgmmc.brgemm_batch_size == 1
+            && k_group_per_batch_supported(bgmmc, bgmmc.K_blk)) {
+        // Several K groups per call reduce the calls and the C traffic.
+        // Chosen by measurements: the gain mostly saturates at 8-16 groups
+        // per call.
+        constexpr dim_t max_k_groups_per_call = 16;
+        const dim_t bs
+                = nstl::min(max_k_groups_per_call, bgmmc.K / bgmmc.K_blk);
+        bgmmc.brgemm_batch_size = static_cast<int>(bs);
+        bgmmc.with_k_group_per_batch = bs > 1;
+    }
+
     const dim_t new_chunk_K = bgmmc.K_blk * bgmmc.brgemm_batch_size;
+    // The kernel keeps the f32 sum of the K groups in C when the registers
+    // are not enough, so C must be an f32 buffer, not dst.
+    const bool k_group_per_batch_requires_buffer_c
+            = bgmmc.with_k_group_per_batch
+            && (bgmmc.acc_dt != bgmmc.dst_dt || bgmmc.with_sum);
     const bool per_k_requires_buffer_c
             = (new_chunk_K < prev_chunk_K && new_chunk_K < bgmmc.K)
-            || actual_ldd != bgmmc.N;
+            || actual_ldd != bgmmc.N || k_group_per_batch_requires_buffer_c;
     if (per_k_requires_buffer_c) bgmmc.use_buffer_c = true;
     return per_k_requires_buffer_c;
 }
@@ -2945,6 +2990,12 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     // The per-(M, N) compensation initializes the f32 buffer C of every tile.
     if (bgmmc.with_per_mn_compensation) bgmmc.use_buffer_c = true;
 
+    VCONDCHECK_BG(
+            IMPLICATION(bgmmc.with_k_group_per_batch,
+                    bgmmc.brgemm_batch_size > 1
+                            && k_group_per_batch_supported(bgmmc, bgmmc.K_blk)),
+            VERBOSE_BLOCKING_FAIL, "K groups per batch element mismatch");
+
     // Parallel reduction (nthr_k > 1) keeps one C buffer per K-thread without
     // a batch dimension, so it supports non-batched problems only.
     VCONDCHECK_BG(IMPLICATION(bgmmc.nthr_k > 1, bgmmc.batch == 1),
@@ -3529,7 +3580,7 @@ void init_scratchpad(memory_tracking::registrar_t &scratchpad,
 
     if (bgmmc.with_wei_zp_per_call)
         scratchpad.book(key_brgemm_primitive_wei_zp_a_sums,
-                bgmmc.batch * bgmmc.M * 2 * bgmmc.num_K_blocks,
+                bgmmc.batch * bgmmc.M * bgmmc.wei_zp_a_sums_n_slots(),
                 types::data_type_size(s32));
 
     if (isa_has_tile_accumulators(bgmmc.isa))

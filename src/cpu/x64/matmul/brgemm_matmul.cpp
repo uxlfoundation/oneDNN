@@ -429,8 +429,26 @@ status_t brgemm_matmul_base_t::pd_t::init(
             brg.with_b_zp_per_call = true;
             brg.dt_b_zp = bgmmc_.has_zero_point_b ? bgmmc_.wei_zp_dt
                                                   : data_type::undef;
-            brg.a_sums_m_stride = 2 * bgmmc_.num_K_blocks * sizeof(int32_t);
+            brg.a_sums_m_stride
+                    = bgmmc_.wei_zp_a_sums_n_slots() * sizeof(int32_t);
             brg.skip_zp_b_compensation = true;
+        }
+        if (bgmmc_.with_k_group_per_batch) {
+            brg.with_k_group_per_batch = true;
+            if (bgmmc_.has_zero_point_b && bgmmc_.is_wei_zp_per_k) {
+                const dim_t zp_n = bgmmc_.is_wei_zp_per_n ? bgmmc_.N : 1;
+                const bool zp_4bit = utils::one_of(
+                        bgmmc_.wei_zp_dt, data_type::u4, data_type::s4);
+                brg.k_group_b_zp_stride = zp_4bit
+                        ? zp_n / 2
+                        : zp_n * types::data_type_size(bgmmc_.wei_zp_dt);
+            }
+            if (bgmmc_.is_wei_scale_per_k && !bgmmc_.apply_scales_in_buffer_b)
+                brg.k_group_wei_scales_stride = bgmmc_.N
+                        * types::data_type_size(bgmmc_.wei_scales_dt);
+            if (bgmmc_.is_src_scale_per_k)
+                brg.k_group_src_scales_stride
+                        = types::data_type_size(bgmmc_.src_scales_dt);
         }
 
         if (bgmmc_.is_gemv) {
@@ -1576,8 +1594,9 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
 
     // Sums of A row `m` over the K range of brgemm call `slot`: slot 2 * k_blk
     // is the main call of K block k_blk and slot 2 * k_blk + 1 its K tail.
+    // With K groups per batch element, slot g is K group g.
     int32_t *get_wei_zp_a_sums_ptr(dim_t b_idx, dim_t m, dim_t slot) const {
-        const dim_t n_slots = 2 * bgmmc_.num_K_blocks;
+        const dim_t n_slots = bgmmc_.wei_zp_a_sums_n_slots();
         return wei_zp_a_sums_ptr_ + (b_idx * bgmmc_.M + m) * n_slots + slot;
     }
 
@@ -2331,8 +2350,10 @@ void brgemm_matmul_base_t::compute_kernel(
         const void *a_sums = nullptr;
         if (bgmmc.with_wei_zp_per_call) {
             b_zp_values = brgmm_ctx.get_wei_zp_ptr(b_idx, k, n);
-            a_sums = brgmm_ctx.get_wei_zp_a_sums_ptr(
-                    b_idx, m, 2 * k_blk_idx + (is_K_tail_call ? 1 : 0));
+            a_sums = brgmm_ctx.get_wei_zp_a_sums_ptr(b_idx, m,
+                    bgmmc.with_k_group_per_batch
+                            ? k / bgmmc.K_blk
+                            : 2 * k_blk_idx + (is_K_tail_call ? 1 : 0));
         }
 
         if (!need_postops) {
@@ -2514,6 +2535,11 @@ void brgemm_matmul_base_t::prepare_wei_zp_a_sums(
             return s;
         };
         int32_t *S = brgmm_ctx.get_wei_zp_a_sums_ptr(b, m, 0);
+        if (bgmmc.with_k_group_per_batch) {
+            for (dim_t g = 0; g < K / bgmmc.K_blk; g++)
+                S[g] = sum(g * bgmmc.K_blk, (g + 1) * bgmmc.K_blk);
+            return;
+        }
         for (dim_t k_blk = 0; k_blk < bgmmc.num_K_blocks; k_blk++) {
             const dim_t k0 = k_blk * K_chunk;
             const dim_t k_main_end = nstl::min(K,

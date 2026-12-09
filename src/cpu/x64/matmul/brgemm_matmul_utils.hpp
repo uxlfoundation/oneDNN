@@ -270,6 +270,14 @@ struct brgemm_matmul_conf_t {
     // compensated in the brgemm kernel on every call, see
     // brgemm_desc_t::with_b_zp_per_call.
     bool with_wei_zp_per_call = false;
+    // Every brgemm batch element is one K group of the per-K wei zero points
+    // and scales, see brgemm_desc_t::with_k_group_per_batch.
+    bool with_k_group_per_batch = false;
+    // Number of A sums per row of A: one per K group with
+    // with_k_group_per_batch, else one per brgemm call (main and K tail).
+    dim_t wei_zp_a_sums_n_slots() const {
+        return with_k_group_per_batch ? K / K_blk : 2 * num_K_blocks;
+    }
     // Mirrors brgemm_desc_t::dt_b_int4.
     bool is_int4_b_in_kernel = false;
     // K' = per_mn_comp_wei_rows + per_mn_comp_src_rows: the wei zp term has

@@ -35,3 +35,10 @@
 --reset --sdt=u4 --ddt=u4 --stag=ab --dtag=ab 15x16
 --reset --sdt=u4 --ddt=u4 --stag=ba --dtag=ba 16x15
 
+# int4 weights into the VNNI-blocked layouts of the brgemm matmul
+--reset --sdt=u4 --ddt=u4 --stag=ab,ba
+--dtag=BA16a64b4a,BA16a48b4a,BA16a32b4a,BA16a16b4a 128x64 100x30 130x200
+--reset --sdt=s4 --ddt=s4 --stag=ab,ba --dtag=BA16a64b4a 128x64 100x30
+--reset --sdt=u4 --ddt=u4 --stag=abc,acb
+--dtag=aCB16b64c4b,aCB16b16c4b 2x128x64 3x100x30
+--reset --sdt=s4 --ddt=s4 --stag=abc,acb --dtag=aCB16b32c4b 3x100x30

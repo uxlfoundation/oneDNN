@@ -10,3 +10,7 @@
 # When a generator support must be expanded, leave a TODO note.
 
 --batch=harness_matmul_decompression_u3
+# TODO: the generator makes int8 x int4 cases with K groups, but all of them
+# use f16 or bf16 wei scales, so they run ref on AVX-512 without f16/bf16,
+# and most use src zero points: add f32 wei scales and no src zero points.
+--batch=harness_matmul_int8_grouped_small_m

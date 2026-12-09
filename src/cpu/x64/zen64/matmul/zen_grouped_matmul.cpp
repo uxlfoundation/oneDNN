@@ -17,6 +17,7 @@
 
 #include "cpu/x64/zen64/matmul/zen_grouped_matmul.hpp"
 
+#include <cmath>
 #include <limits>
 #include <vector>
 
@@ -83,34 +84,29 @@ status_t zen_grouped_matmul_t::pd_t::init(const engine_t *engine) {
     const dim_t N = dst_d.dims()[1];
     const dim_t G = weights_md(0)->dims[0];
 
-    // ZenDNN's group_matmul_direct takes M/N/K and the leading dims
-    // (lda == K, ldb == N|K, ldc == N) as int. larger shapes are
-    // declined to the reference implementation.
+    // M, N, K, the group count and the leading dimensions are passed as
+    // int, so a larger shape is not supported.
     const dim_t int_max = std::numeric_limits<int>::max();
     VDISPATCH_MATMUL(
             total_M <= int_max && N <= int_max && K <= int_max && G <= int_max,
             VERBOSE_UNSUPPORTED_FEATURE,
             "dimension > INT_MAX is not supported");
 
-    // ZenDNN addresses every expert with BLAS-style leading dimensions
-    // (lda = K, ldb = N|K, ldc = N) over unit-stride inner dimensions. Read the
-    // actual descriptor strides and require they are exactly equivalent to that
-    // lda/ldb/ldc triple; padded rows or non-unit inner strides cannot be
-    // expressed as a leading dimension, so such layouts are declined and left
-    // to the reference grouped implementation (no padded-stride support here).
+    // Each expert is addressed with leading dimensions lda = K, ldb = N or K
+    // and ldc = N, over a unit-stride inner dimension. A padded row or a
+    // non-unit inner stride cannot be expressed that way.
     const auto &src_str = src_d.strides();
     const auto &dst_str = dst_d.strides();
-    // src [total_M, K]: K contiguous and row stride == lda == K.
+    // src [total_M, K]: K contiguous, row stride == K.
     VDISPATCH_MATMUL(
             src_str[1] == 1 && src_str[0] == K, VERBOSE_UNSUPPORTED_TAG);
-    // dst [total_M, N]: N contiguous and row stride == ldc == N.
+    // dst [total_M, N]: N contiguous, row stride == N.
     VDISPATCH_MATMUL(
             dst_str[1] == 1 && dst_str[0] == N, VERBOSE_UNSUPPORTED_TAG);
 
-    // Supported floating-point configurations (aligned with zen_matmul_t):
-    //  1. uniform f32  (f32 src/wei/dst)
-    //  2. uniform bf16 (bf16 src/wei/dst)
-    //  3. bf16 mixed   (bf16 src/wei, f32 dst)
+    // Supported floating-point configurations:
+    //   f32, bf16 and f16, each uniform, plus bf16 or f16 with an f32
+    //   destination.
     const auto src_dt = src_md(0)->data_type;
     const auto wei_dt = weights_md(0)->data_type;
     const auto dst_dt = dst_md(0)->data_type;
@@ -118,27 +114,45 @@ status_t zen_grouped_matmul_t::pd_t::init(const engine_t *engine) {
     const bool all_bf16 = utils::everyone_is(bf16, src_dt, wei_dt, dst_dt);
     const bool bf16_mixed
             = utils::everyone_is(bf16, src_dt, wei_dt) && dst_dt == f32;
-    VDISPATCH_MATMUL(utils::one_of(true, all_f32, all_bf16, bf16_mixed),
+    const bool all_f16 = utils::everyone_is(f16, src_dt, wei_dt, dst_dt);
+    const bool f16_mixed
+            = utils::everyone_is(f16, src_dt, wei_dt) && dst_dt == f32;
+    const bool is_f16_gemm = all_f16 || f16_mixed;
+    VDISPATCH_MATMUL(utils::one_of(true, all_f32, all_bf16, bf16_mixed, all_f16,
+                             f16_mixed),
             VERBOSE_UNSUPPORTED_DT_CFG);
 
-    // Weight layout resolution. When the framework leaves the weights layout
-    // open (format_any), advertise the opaque Zen packed format: the weights
-    // are pre-packed once per expert by zen_reorder_t (AOCL-blocked layout) and
-    // consumed at execute() with mem_format_b='r' and is_weights_const=true, so
-    // ZenDNN reuses the packed weights across calls. Concrete abc/acb weights
-    // keep the plain path and are packed by the backend per call (is_weights_const=false).
+    // f16 accumulates in f16, so only accumulation_mode::any is supported.
+    // strict and relaxed require f32 arithmetic.
+    VDISPATCH_MATMUL(IMPLICATION(is_f16_gemm,
+                             attr()->acc_mode_ == accumulation_mode::any),
+            VERBOSE_UNSUPPORTED_ATTR);
+
+    // f16 requires AVX512-FP16. f32 and bf16 do not.
+    VDISPATCH_MATMUL(IMPLICATION(is_f16_gemm, mayiuse(avx512_core_fp16)),
+            VERBOSE_UNSUPPORTED_ISA);
+
+    // An open weight layout resolves to the packed format, prepared once per
+    // expert and reused. Concrete abc or acb weights stay plain and are packed
+    // on each call.
     if (memory_desc_wrapper(weights_md(0)).format_any()) {
         VDISPATCH_MATMUL_SC(
                 init_zen_packed_md(weights_md_, src_dt, K, N, /*batch=*/G),
                 VERBOSE_UNSUPPORTED_TAG);
+    } else if (is_zen_packed(*weights_md(0))) {
+        // A concrete packed weight must have the layout format_any resolves
+        // to: packed for this source type, [K, N] orientation, no sym-quant
+        // K group.
+        const auto &zpd = memory_desc_wrapper(weights_md(0)).zen_packed_desc();
+        VDISPATCH_MATMUL(zpd.gemm_src_dt == src_dt && !zpd.weights_transposed
+                        && zpd.sym_group_size == 0,
+                VERBOSE_INCONSISTENT_MDS, "weights", "packed-prepack-metadata");
     } else {
-        // Concrete weights: the plain path in execute() derives transB/ldb and
-        // the per-expert slice span from an exact abc/acb layout (unit inner
-        // stride, K*N contiguous per expert), so reject any other tag here.
-        VDISPATCH_MATMUL(is_zen_packed(*weights_md(0))
-                        || memory_desc_wrapper(weights_md(0))
-                                   .matches_one_of_tag(
-                                           format_tag::abc, format_tag::acb),
+        // A plain weight must be abc or acb: unit inner stride, one contiguous
+        // K*N slice per expert.
+        VDISPATCH_MATMUL(
+                memory_desc_wrapper(weights_md(0))
+                        .matches_one_of_tag(format_tag::abc, format_tag::acb),
                 VERBOSE_UNSUPPORTED_TAG);
     }
 
@@ -146,22 +160,36 @@ status_t zen_grouped_matmul_t::pd_t::init(const engine_t *engine) {
         const auto bia_dt = weights_md(1)->data_type;
         const bool bia_dt_ok = IMPLICATION(all_f32, bia_dt == f32)
                 && IMPLICATION(all_bf16 || bf16_mixed,
-                        utils::one_of(bia_dt, bf16, f32));
+                        utils::one_of(bia_dt, bf16, f32))
+                && IMPLICATION(is_f16_gemm, utils::one_of(bia_dt, f16, f32));
         VDISPATCH_MATMUL(bia_dt_ok, VERBOSE_UNSUPPORTED_BIAS_CFG);
+        // Bias is a dense [G, N], including a submemory of that shape. An open
+        // layout resolves to it. Expert g is read at offset0 + g * N.
+        if (memory_desc_wrapper(bias_md_).format_any()) {
+            VDISPATCH_MATMUL_SC(
+                    memory_desc_init_by_tag(bias_md_, format_tag::ab),
+                    VERBOSE_UNSUPPORTED_BIAS_CFG);
+        }
+        const memory_desc_wrapper bia_d(bias_md_);
+        VDISPATCH_MATMUL(
+                bia_d.is_blocking_desc(), VERBOSE_UNSUPPORTED_BIAS_CFG);
+        const auto &bia_str = bia_d.strides();
+        VDISPATCH_MATMUL(bia_str[1] == 1 && bia_str[0] == N,
+                VERBOSE_UNSUPPORTED_BIAS_CFG);
     }
 
-    // Only post-ops may be non-default; this also rejects scales / zero-points
-    // (left to the reference grouped implementation).
+    // Only post-ops may be non-default. Scales, zero-points and fpmath are
+    // not supported.
     VDISPATCH_MATMUL(attr()->has_default_values(smask_t::post_ops, dst_dt),
             VERBOSE_UNSUPPORTED_ATTR);
 
-    // Post-op subset ZenDNN can express:
-    //   * eltwise with unit scale: relu (alpha==0), gelu_tanh, gelu_erf, tanh,
+    // grouped_matmul_attr_check allows only eltwise and binary_mul post-ops,
+    // with a 2D src1. Supported here:
+    //   eltwise, unit scale: relu (alpha == 0), gelu_tanh, gelu_erf, tanh,
     //     logistic, swish.
-    //   * binary_mul with a full per-row [total_M, N] src1 (dense plain-ab or
-    //     grouped) -> ZenDNN dense MATRIX_MUL, sliced per expert. Per-group
-    //     [G, 1] and per-row-scalar [total_M, 1] shapes are declined to the
-    //     reference grouped implementation.
+    //   binary_mul of a full per-row [total_M, N] operand, dense ab or
+    //     grouped, sliced per expert. A per-group [G, 1] or per-row
+    //     [total_M, 1] operand is not supported.
     auto check_postops = [&]() -> bool {
         const auto &po = attr()->post_ops_;
         for (int i = 0; i < po.len(); i++) {
@@ -173,32 +201,47 @@ status_t zen_grouped_matmul_t::pd_t::init(const engine_t *engine) {
                             eltwise_gelu_tanh, eltwise_gelu_erf, eltwise_tanh,
                             eltwise_logistic, eltwise_swish))
                     return false;
-                // Zen maps eltwise_relu to plain ReLU (slope 0).
+                // relu is plain ReLU, slope 0.
                 if (e.eltwise.alg == eltwise_relu && e.eltwise.alpha != 0.f)
                     return false;
-            } else if (e.is_binary()) {
-                if (e.binary.alg != binary_mul) return false;
+                // ZenDNN reads a NaN swish alpha as the default (1), while
+                // oneDNN's swish propagates NaN. Decline so the reference
+                // implementation handles it.
+                if (e.eltwise.alg == eltwise_swish
+                        && !std::isfinite(e.eltwise.alpha))
+                    return false;
+            } else {
                 const auto &s1 = e.binary.src1_desc;
-                if (!utils::one_of(s1.data_type, f32, bf16)) return false;
+                if (!utils::one_of(s1.data_type, f32, bf16, f16)) return false;
+                // An f16 binary operand requires AVX512-FP16, including when
+                // the matmul itself is f32 or bf16.
+                if (s1.data_type == f16 && !mayiuse(avx512_core_fp16))
+                    return false;
                 const memory_desc_wrapper s1_d(s1);
                 if (s1_d.format_any()) return false;
-                if (s1.ndims != 2) return false;
-                // Only the full per-row [total_M, N] operand maps to Zen's
-                // dense MATRIX_MUL; other shapes go to the reference.
+                // Only a full per-row [total_M, N] operand is supported.
                 if (s1.dims[0] != total_M || s1.dims[1] != N) return false;
+                // With total_M == G and N == 1, a dense operand is read as one
+                // value per expert, but execution slices it per row. A grouped
+                // operand is always per row.
+                if (!s1_d.is_grouped_desc() && total_M == G && N == 1)
+                    return false;
                 if (s1_d.is_grouped_desc()) {
                     const auto &s1_str = s1_d.strides();
                     if (s1_str[1] != 1 || s1_str[0] != N) return false;
                 } else if (!s1_d.matches_one_of_tag(format_tag::ab)) {
                     return false;
                 }
-            } else {
-                return false;
             }
         }
         return true;
     };
     VDISPATCH_MATMUL(check_postops(), VERBOSE_UNSUPPORTED_POSTOP);
+    // At most 8 post-op entries per call, counting the bias.
+    constexpr int max_zen_post_ops = 8;
+    VDISPATCH_MATMUL(
+            attr()->post_ops_.len() + (with_bias() ? 1 : 0) <= max_zen_post_ops,
+            VERBOSE_UNSUPPORTED_POSTOP);
 
     return status::success;
 #endif // DNNL_X64_USE_ZEN && DNNL_EXPERIMENTAL_GROUPED_MEMORY
@@ -224,12 +267,13 @@ status_t zen_grouped_matmul_t::init(engine_t *engine) {
             switch (e.binary.src1_desc.data_type) {
                 case f32: lpo.dtype = zd::f32; break;
                 case bf16: lpo.dtype = zd::bf16; break;
+                case f16: lpo.dtype = zd::f16; break;
                 default: return status::runtime_error;
             }
             const memory_desc_wrapper s1_d(e.binary.src1_desc);
             binary_src1_.push_back({static_cast<int>(postop_template_.size()),
                     i, types::data_type_size(e.binary.src1_desc.data_type),
-                    s1_d.is_grouped_desc()});
+                    s1_d.is_grouped_desc(), s1_d.offset0()});
         } else {
             switch (e.eltwise.alg) {
                 case alg_kind::eltwise_relu: lpo.po_type = pot::relu; break;
@@ -280,21 +324,29 @@ status_t zen_grouped_matmul_t::execute(const exec_ctx_t &ctx) const {
 
     const char *src_data = CTX_IN_MEM(const char *, DNNL_ARG_SRC, 0);
     const int32_t *src_offsets = CTX_IN_MEM(const int32_t *, DNNL_ARG_SRC, 1);
-    const char *wei_data = CTX_IN_MEM(const char *, DNNL_ARG_WEIGHTS);
+    // The memory argument is the allocation base. A weight or bias submemory
+    // keeps its first element at offset0.
+    const char *wei_data = CTX_IN_MEM(const char *, DNNL_ARG_WEIGHTS)
+            + static_cast<size_t>(wei_d.offset0())
+                    * types::data_type_size(wei_dt);
     char *dst_data = CTX_OUT_MEM(char *, DNNL_ARG_DST, 0);
     const int32_t *dst_offsets = CTX_OUT_MEM(const int32_t *, DNNL_ARG_DST, 1);
-    const char *bias_data
-            = with_bias ? CTX_IN_MEM(const char *, DNNL_ARG_BIAS) : nullptr;
+    const char *bias_data = nullptr;
+    if (with_bias) {
+        const memory_desc_wrapper bia_d(pd()->weights_md(1));
+        bias_data = CTX_IN_MEM(const char *, DNNL_ARG_BIAS)
+                + static_cast<size_t>(bia_d.offset0())
+                        * types::data_type_size(bia_dt);
+    }
 
     const size_t src_dsz = types::data_type_size(src_dt);
     const size_t wei_dsz = types::data_type_size(wei_dt);
     const size_t dst_dsz = types::data_type_size(dst_dt);
     const size_t bia_dsz = with_bias ? types::data_type_size(bia_dt) : 0;
 
-    // Weight layout. Pre-packed (Zen packed) weights are consumed as AOCL
-    // blocked: untransposed, ldb = N, one fixed-size packed slot per expert.
-    // Plain abc -> B is [K, N] row-major (ldb = N); acb -> [N, K] transposed
-    // view (ldb = K), one K*N element slice per expert.
+    // Packed weights are untransposed, ldb = N, one slot per expert.
+    // Plain abc is [K, N] (ldb = N); acb is the transposed [N, K] view
+    // (ldb = K). Either way, one K*N slice per expert.
     const bool wei_packed = is_zen_packed(*pd()->weights_md(0));
     bool transB;
     int ldb;
@@ -311,8 +363,7 @@ status_t zen_grouped_matmul_t::execute(const exec_ctx_t &ctx) const {
         wei_slice_bytes = static_cast<size_t>(K) * N * wei_dsz;
     }
 
-    // Build per-group (per-expert) descriptors for ZenDNN,
-    // skipping empty groups (M == 0).
+    // One descriptor per expert. An empty group (M == 0) is skipped.
     std::vector<char> layouts;
     std::vector<bool> transAs, transBs, wconst;
     std::vector<int> Ms, Ns, Ks, ldas, ldbs, ldcs;
@@ -326,17 +377,23 @@ status_t zen_grouped_matmul_t::execute(const exec_ctx_t &ctx) const {
     const zd zwei = to_zen_dt(wei_dt);
     const zd zdst = to_zen_dt(dst_dt);
     const zd zbia = with_bias ? to_zen_dt(bia_dt) : zd::none;
+    // f16 src and weights accumulate in f16.
+    const zd zcompute
+            = utils::everyone_is(f16, src_dt, wei_dt) ? zd::f16 : zd::f32;
 
-    // Per binary_mul post-op: base pointer of the full [total_M, N] src1
-    // operand (dense or grouped-concatenated, row-major). Each expert slices
-    // its [M_g, N] block at the dst row offset.
+    // Each binary_mul takes the full [total_M, N] operand, dense or grouped.
+    // An expert uses the rows at its destination offset.
     std::vector<const char *> bin_src1_base(binary_src1_.size());
     std::vector<const int32_t *> bin_src1_offsets(binary_src1_.size(), nullptr);
     for (size_t k = 0; k < binary_src1_.size(); k++) {
         const int po_arg
                 = DNNL_ARG_ATTR_MULTIPLE_POST_OP(binary_src1_[k].po_idx)
                 | DNNL_ARG_SRC_1;
-        bin_src1_base[k] = CTX_IN_MEM(const char *, po_arg);
+        // A submemory keeps its selected rows at offset0. Add that before
+        // slicing per expert.
+        bin_src1_base[k] = CTX_IN_MEM(const char *, po_arg)
+                + static_cast<size_t>(binary_src1_[k].offset0)
+                        * binary_src1_[k].elem_sz;
         if (binary_src1_[k].is_grouped)
             bin_src1_offsets[k] = CTX_IN_MEM(const int32_t *, po_arg, 1);
     }
@@ -374,10 +431,8 @@ status_t zen_grouped_matmul_t::execute(const exec_ctx_t &ctx) const {
         ldas.push_back(static_cast<int>(K));
         ldbs.push_back(ldb);
         ldcs.push_back(static_cast<int>(N));
-        // Pre-packed weights are produced once by zen_reorder_t and are stable,
-        // so mark them const to enable ZenDNN's weight cache (packed once,
-        // reused across calls). Plain weights are not guaranteed immutable
-        // across executes, so they must not be cached by pointer.
+        // Packed weights are stable across calls and may be cached. Plain
+        // weights may change, so they are not cached.
         wconst.push_back(wei_packed);
 
         srcs.push_back(src_data + static_cast<size_t>(start) * K * src_dsz);
@@ -393,11 +448,10 @@ status_t zen_grouped_matmul_t::execute(const exec_ctx_t &ctx) const {
         p.dtypes.wei = zwei;
         p.dtypes.dst = zdst;
         p.dtypes.bias = zbia;
-        p.dtypes.compute = zd::f32;
-        if (wei_packed) { p.mem_format_b = 'r'; }
+        p.dtypes.compute = zcompute;
+        if (wei_packed) p.mem_format_b = 'r';
         p.postop_ = postop_template_;
-        // Patch this expert's dense [M_g, N] src1 slice into each binary_mul
-        // entry (ZenDNN applies it as a per-element MATRIX_MUL).
+        // This expert's [M, N] slice of each binary_mul operand.
         for (size_t k = 0; k < binary_src1_.size(); k++) {
             auto &lpo = p.postop_[binary_src1_[k].chain_idx];
             lpo.dims = {M, N};
@@ -409,7 +463,7 @@ status_t zen_grouped_matmul_t::execute(const exec_ctx_t &ctx) const {
         params.push_back(p);
     }
 
-    // Nothing to compute (all experts empty).
+    // Every expert is empty.
     if (params.empty()) return status::success;
 
     const auto st = zen_gmm::group_matmul_direct(layouts, transAs, transBs, Ms,

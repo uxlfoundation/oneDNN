@@ -18,6 +18,7 @@
 #include "cpu/x64/zen64/matmul/zen_matmul.hpp"
 
 #include <assert.h>
+#include <cmath>
 #include <limits>
 
 #include "common/dnnl_thread.hpp"
@@ -160,6 +161,10 @@ bool zen_fuses_post_op(
         // Zen maps eltwise_relu to a plain ReLU (slope 0); it cannot honor a
         // leaky-relu negative slope.
         if (e.eltwise.alg == eltwise_relu) return e.eltwise.alpha == 0.f;
+        // Zen reads a NaN swish alpha as the default (1), while oneDNN's swish
+        // propagates NaN; decline so another implementation handles it.
+        if (e.eltwise.alg == eltwise_swish && !std::isfinite(e.eltwise.alpha))
+            return false;
         return utils::one_of(e.eltwise.alg, eltwise_gelu_tanh, eltwise_gelu_erf,
                 eltwise_tanh, eltwise_logistic, eltwise_swish);
     }
@@ -258,11 +263,11 @@ status_t zen_matmul_t::pd_t::init(const engine_t *engine) {
     VDISPATCH_MATMUL(utils::one_of(true, all_f32, all_bf16, bf16_mixed, all_f16,
                              f16_mixed),
             VERBOSE_UNSUPPORTED_DT_CFG);
-    // Accumulation mode must match what ZenDNN/AOCL-DLP can execute for each
-    // config. oneDNN keeps desc()->accum_data_type at the library default (f32
-    // for f16 tensors); the user's choice is attr()->acc_mode_ (e.g. benchdnn
+    // Accumulation mode must match what ZenDNN can execute for each config.
+    // oneDNN keeps desc()->accum_data_type at the library default (f32 for f16
+    // tensors); the user's choice is attr()->acc_mode_ (e.g. benchdnn
     // --attr-acc-mode=f16). Both uniform f16 (f16f16f16of16) and mixed
-    // f16->f32 (f16f16f16of32) use native FP16 matmul accumulation on DLP;
+    // f16->f32 (f16f16f16of32) use native FP16 matmul accumulation in ZenDNN;
     // accept f16 configs when acc-mode is f16 or any (fastest/low-precision
     // accumulation allowed). Default strict/f32 accumulation is left to brgemm.
     const auto acc_mode = attr()->acc_mode_;

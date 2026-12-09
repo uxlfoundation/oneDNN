@@ -110,6 +110,9 @@ int compare_compensation(const prb_t *prb, dnn_mem_map_t &mem_map,
     const auto &mem_zp_comp_ref = ref_mem_map[DNNL_ARG_SRC_2];
 
     const auto padded_nelems = mem_got.nelems(true);
+    // `first_comp_offset` below uses the element count as a byte offset, which
+    // is valid only for a 1-byte dst.
+    SAFE(mem_got.sizeof_dt() == 1 ? OK : FAIL, WARN);
     // Note: internally offset is aligned on 4, otherwise it's UB.
     size_t first_comp_offset = rnd_up(padded_nelems, 4);
     int *comp_handle

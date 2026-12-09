@@ -194,6 +194,7 @@ private:
     Xbyak::Label f16_perm_odd_table_;
     Xbyak::Label b_zp_table_;
     Xbyak::Label int4_b_table_;
+    Xbyak::Label int4_k8_a_perm_;
     using reg64_t = const Xbyak::Reg64;
 
     registry_scratchpad_t regscratchpad_ {*this, brg.isa_impl};
@@ -762,6 +763,8 @@ dim_t jit_brgemm_kernel_t<Wmm>::B_offset(
     if (brg.is_f4_fused_decompress_non_amx()) {
         return (rd * brg.LDB + ld * brg.ld_block) / 2;
     }
+    // Both rd steps of a K block of 8 share one load, see load_B.
+    if (brg.is_b_int4_k8()) return (rd / 8 * 8 * brg.LDB + ld * brg.LDB2) / 2;
     // Int4 B has the int8 layout with two elements per byte.
     const dim_t int4_div = brg.is_b_int4_non_amx() ? 2 : 1;
     if (is_amx) {
@@ -819,6 +822,7 @@ dim_t jit_brgemm_kernel_t<Wmm>::ldb_B_offset(
     if (brg.is_f4_fused_decompress_non_amx())
         return (is_tail) ? brg.ldb_tail * brg.ld_step / 2
                          : ld_block2 * brg.ld_block * brg.ld_step / 2;
+    if (brg.is_b_int4_k8()) return (is_tail ? 1 : ld_block2) * brg.LDB2 / 2;
     // For TMM/AMX with blocked format, use rd_step instead of ld_step
     const auto step = brg.is_tmm ? brg.rd_step : brg.ld_step;
     const dim_t int4_div = brg.is_b_int4_non_amx() ? 2 : 1;
@@ -3742,6 +3746,9 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel(int bd_block2, bool is_bdb_tail,
         reg_bdb_loop.restore();
     }
 
+    if (brg.is_b_int4_k8())
+        vpbroadcastd(vmm_int4_tmp(), ptr[rip + int4_b_table_]);
+
     auto broadcast_A
             = [this, rd_tail_size, is_rd_tail, rd_loop, rows_for_rd_tail, bd_e](
                       Vmm vmm_bcast, int bd, int rd) {
@@ -3762,7 +3769,15 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel(int bd_block2, bool is_bdb_tail,
                 && brg.fp8_with_f16_vnni_block;
         const auto is_tail
                 = have_to_load_bytes && bd_by_load_bytes && !is_pre_process_fp8;
-        if (is_tail) {
+        if (brg.is_b_int4_k8()) {
+            // Match B of load_B: K 0, 2, 4, 6 of a K block of 8 in the even
+            // rd step, K 1, 3, 5, 7 in the odd one. K has no tail here.
+            const int rd_in_k8 = rd % 8;
+            vpbroadcastq(
+                    vmm_bcast, ptr[reg_aux_A + A_offset(bd, rd - rd_in_k8)]);
+            vpshufb(vmm_bcast, vmm_bcast,
+                    ptr[rip + int4_k8_a_perm_ + (rd_in_k8 ? 64 : 0)]);
+        } else if (is_tail) {
             Xmm xmm_tmp = Xmm(vmm_bcast.getIdx());
             load_bytes(
                     xmm_tmp, reg_aux_A, offset, rd_tail_size * brg.typesize_A);
@@ -3816,6 +3831,22 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel(int bd_block2, bool is_bdb_tail,
             vpsrld(vmm_out | f4_k_hi_mask, vmm_out, 4);
             // ZMM vpermps uses only the low four index bits.
             vpermps(vmm_out, vmm_out, vmm_f4_lut());
+            return;
+        }
+        if (brg.is_b_int4_k8()) {
+            // A K block of 8 of a column is one dword: the even rd step reads
+            // the low nibbles, the odd one the high nibbles. vmm_int4_tmp()
+            // holds the nibble mask.
+            const Vmm vmm_out = load(vmm_load_idx);
+            const auto addr = ptr[reg_aux_B + B_offset(ld, rd)];
+            if (rd % 8 == 0) {
+                vpandd(vmm_out, vmm_int4_tmp(), addr);
+            } else {
+                vpsrlw(vmm_out, addr, 4);
+                vpandd(vmm_out, vmm_out, vmm_int4_tmp());
+            }
+            if (brg.dt_b_int4 == data_type::s4)
+                vpxord(vmm_out, vmm_out, ptr_b[rip + int4_b_table_ + 4]);
             return;
         }
         if (brg.is_b_int4_non_amx()) {
@@ -4760,6 +4791,15 @@ void jit_brgemm_kernel_t<Wmm>::generate() {
         L(int4_b_table_);
         dd(0x0f0f0f0f);
         dd(0x08080808);
+    }
+
+    if (brg.is_b_int4_k8()) {
+        // vpshufb indices of the even and the odd K of 8 broadcast A bytes.
+        align(64);
+        L(int4_k8_a_perm_);
+        for (int odd = 0; odd < 2; ++odd)
+            for (int i = 0; i < 64; ++i)
+                db(2 * (i % 4) + odd);
     }
 }
 

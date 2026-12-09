@@ -418,6 +418,10 @@ struct brgemm_desc_t {
     // nibble first) and is widened to int8 by the vector kernel. s4 requires
     // int8_b_as_unsigned with int8_b_shift = 8.
     data_type_t dt_b_int4 = data_type::undef;
+    // k8 layout: int4 B is blocked by 8 K per column (BA16b8a): the low nibbles
+    // hold the even K and the high nibbles the odd K. N panels of LDB columns
+    // are brgattr.LDB2 elements apart. Requires LDB == 16 and K % 8 == 0.
+    bool b_int4_k8 = false;
     // `with_weights_scale_adjust` is controlled by the implementation and not
     // by kernel API.
     bool with_weights_scale_adjust = false;
@@ -639,6 +643,8 @@ struct brgemm_desc_t {
     bool is_b_int4_non_amx() const {
         return dt_b_int4 != data_type::undef && is_zmm;
     }
+
+    bool is_b_int4_k8() const { return b_int4_k8 && is_b_int4_non_amx(); }
 
     bool is_input_convert() const { return is_bf32 || is_fp8_via_convert(); }
 

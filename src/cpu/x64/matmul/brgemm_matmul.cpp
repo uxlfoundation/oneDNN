@@ -110,7 +110,9 @@ int get_brg_kernel_index(const brgemm_matmul_conf_t &bgmmc, bool is_bs_tail,
         if (is_transA_strategy && !is_runtime_value(bgmmc.LDC) && bgmmc.LDC > 1)
             return -1;
     } else {
-        if (bgmmc.LDA < vK || (bgmmc.LDB < vN && !bgmmc.is_amx)
+        // In the k8 layout LDB is the panel width, panels are LDB2 apart.
+        if (bgmmc.LDA < vK
+                || (bgmmc.LDB < vN && !bgmmc.is_amx && !bgmmc.is_b_int4_k8)
                 || ((bgmmc.LDC < vN && !bgmmc.is_amx)
                         && !is_runtime_value(bgmmc.LDC)))
             return -1;
@@ -501,8 +503,10 @@ status_t brgemm_matmul_base_t::pd_t::init(
         }
         brg.is_f4_fused_decompress = bgmmc_.is_f4_fused_decompress;
         // The blocking may still choose copy B, which widens int4 to int8.
-        if (bgmmc_.is_int4_b_in_kernel && !bgmmc_.use_buffer_b)
+        if (bgmmc_.is_int4_b_in_kernel && !bgmmc_.use_buffer_b) {
             brg.dt_b_int4 = bgmmc_.orig_wei_dt;
+            brg.b_int4_k8 = bgmmc_.is_b_int4_k8;
+        }
         CHECK(brgemm_desc_set_postops(
                 &brg, attr(), &dst_md_, LDD, bgmmc_.bia_dt));
 
@@ -565,6 +569,8 @@ status_t brgemm_matmul_base_t::pd_t::init(
                                                         : brgemm_hint_nt_false;
             }
         }
+        // B in the k8 layout has 16 columns per panel, panels are LDB2 apart.
+        if (brg.b_int4_k8) brgattr.LDB2 = bgmmc_.LDB2;
 
         CHECK(brgemm_desc_set_attr(&brg, brgattr));
         CHECK(brgemm_desc_finalize(&brg));
@@ -973,9 +979,10 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
 
         B_ptr_shift_b_ = bgmmc.B_ptr_shift_b;
         data_B_k_blk_ = init_data_B_k_blk();
-        data_B_vnni_factor_ = bgmmc_.blocked_B
-                ? data_B_k_blk_ / get_wei_k_blk(f32)
-                : vnni_factor;
+        // The k8 layout has no K block of 16 above the innermost one.
+        data_B_vnni_factor_ = bgmmc_.is_b_int4_k8 ? data_B_k_blk_
+                : bgmmc_.blocked_B ? data_B_k_blk_ / get_wei_k_blk(f32)
+                                   : vnni_factor;
         copy_B_wei_stride_ = is_runtime_value(bgmmc_.copy_B_wei_stride)
                 ? helper.get_b_stride(bgmmc.ndims - 2) * bgmmc.b_dt_sz
                 : bgmmc_.copy_B_wei_stride;

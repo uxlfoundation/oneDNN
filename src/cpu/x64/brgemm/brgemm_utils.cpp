@@ -987,8 +987,9 @@ status_t brgemm_blocking_vmm(brgemm_desc_t *brg) {
             = brg->brgattr.hint_loop_order == brgemm_lo_bl_1load;
     for (int try_ld_block2 = 4; try_ld_block2 > 0; --try_ld_block2) {
         adj_ld_block2 = calculate_ldb_params(brg, try_ld_block2);
-        brg->n_bcast_1_load
-                = (few_regs && adj_ld_block2 == 4) || hint_n_bcast_1_load;
+        // B in the k8 layout is supported by the load-all-B loop only.
+        brg->n_bcast_1_load = !brg->is_b_int4_k8()
+                && ((few_regs && adj_ld_block2 == 4) || hint_n_bcast_1_load);
         max_bcast_block = calculate_max_bcast_block(brg, adj_ld_block2);
         const int bdb_tail = brg->bcast_dim % max_bcast_block;
         min_bcast_block = bdb_tail > 0 ? bdb_tail : max_bcast_block;
@@ -1090,6 +1091,12 @@ status_t brgemm_blocking(brgemm_desc_t *brg) {
 
     if (!IMPLICATION(brg->brgattr.LDB2 == 0, brg->load_dim <= brg->LDB))
         return status::invalid_arguments;
+
+    if (brg->b_int4_k8
+            && !(brg->is_b_int4_k8() && brg->LDB == brg->ld_block
+                    && brg->brgattr.LDB2 != 0 && brg->reduce_dim % 8 == 0
+                    && brg->rd_block % 8 == 0))
+        return status::unimplemented;
 
     brg->LDA2 = (brg->brgattr.LDA2 != 0) ? brg->brgattr.LDA2 : brg->LDA;
     brg->LDB2 = (brg->brgattr.LDB2 != 0) ? brg->brgattr.LDB2 : brg->LDB;

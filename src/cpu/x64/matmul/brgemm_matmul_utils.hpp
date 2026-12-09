@@ -280,6 +280,8 @@ struct brgemm_matmul_conf_t {
     }
     // Mirrors brgemm_desc_t::dt_b_int4.
     bool is_int4_b_in_kernel = false;
+    // Mirrors brgemm_desc_t::b_int4_k8, the weights tag is BA16b8a/aCB16c8b.
+    bool is_b_int4_k8 = false;
     // K' = per_mn_comp_wei_rows + per_mn_comp_src_rows: the wei zp term has
     // one row per group of per_mn_comp_wei_gsize K values, the src term
     // (src zp or s8 shift) one row per per_mn_comp_src_gsize K values.
@@ -415,6 +417,7 @@ struct brgemm_matmul_conf_utils_t {
             bool C_any_layout, bool bias_any_layout);
 
     inline bool check_b_layout_blocked_by_n(format_tag_t matrix_b_tag) const {
+        if (bgmmc.is_b_int4_k8) return matrix_b_tag == b_int4_k8_tag();
         return blocked_B_layouts_allowed && !bgmmc.is_runtime_N
                 && utils::one_of(matrix_b_tag, blocked_64n_B_layout_tag,
                         blocked_48n_B_layout_tag, blocked_32n_B_layout_tag,
@@ -433,6 +436,13 @@ struct brgemm_matmul_conf_utils_t {
     }
 
     bool is_int4_blocked_B_supported() const;
+    bool is_int4_blocked_B_supported(dim_t vnni_granularity) const;
+
+    // Int4 weights blocked by 8 K per column, see brgemm_desc_t::b_int4_k8.
+    format_tag_t b_int4_k8_tag() const {
+        return bgmmc.ndims == 3 ? format_tag::aCB16c8b : format_tag::BA16b8a;
+    }
+    bool b_int4_k8_supported() const;
 
     // Blocked int4 weights are stored in int8 VNNI row groups in every path.
     static dim_t int4_blocked_B_vnni_granularity() {
@@ -442,16 +452,54 @@ struct brgemm_matmul_conf_utils_t {
     // Blocked int4 weights are read by the vector int8 brgemm kernel without
     // copy B, see brgemm_desc_t::dt_b_int4.
     inline bool is_int4_b_in_kernel() const {
+        return int4_b_in_kernel_supported() && get_blocked_B();
+    }
+
+    // is_int4_b_in_kernel() without the layout check.
+    inline bool int4_b_in_kernel_supported() const {
         // Without any compensation the kernel needs only the int4 read.
         const bool no_comp = bgmmc.with_int8_grouped_quantization
                 && !bgmmc.with_per_mn_compensation && !bgmmc.has_zero_point_a
                 && !bgmmc.has_zero_point_b && !bgmmc.s8s8_compensation_required
                 && is_int8_per_call_small_m(bgmmc);
-        return (bgmmc.with_wei_zp_per_call || no_comp) && bgmmc.is_int4_weights
-                && get_blocked_B() && !bgmmc.apply_scales_in_buffer_b
-                && !bgmmc.is_gemv
-                && IMPLICATION(bgmmc.orig_wei_dt == data_type::s4,
-                        bgmmc.int8_b_as_unsigned);
+        return (bgmmc.with_wei_zp_per_call || no_comp) && !bgmmc.is_gemv
+                && int4_b_in_vector_kernel_attrs_ok(isa_has_s8s8(bgmmc.isa));
+    }
+
+    // The vector int8 kernel can apply these wei zero points on every call.
+    inline bool is_wei_zp_per_call_dt_ok() const {
+        using namespace data_type;
+        return bgmmc.is_wei_zp_per_n
+                && IMPLICATION(utils::one_of(bgmmc.wei_zp_dt, s4, u4),
+                        !bgmmc.is_runtime_N && bgmmc.N % 2 == 0)
+                && utils::one_of(bgmmc.wei_zp_dt, s32, s8, u8, s4, u4);
+    }
+
+    // The data types and attributes let the vector int8 kernel read the int4
+    // weights without copy B; M and the weights layout are checked apart.
+    // s4 needs an s8 src and a vector ISA without s8s8 (see
+    // int8_b_as_unsigned).
+    inline bool int4_b_in_vector_kernel_attrs_ok(bool vector_has_s8s8) const {
+        using namespace data_type;
+        return bgmmc.is_int4_weights && !bgmmc.has_zero_point_a
+                && IMPLICATION(
+                        bgmmc.has_zero_point_b, is_wei_zp_per_call_dt_ok())
+                && !bgmmc.apply_scales_in_buffer_b
+                && IMPLICATION(bgmmc.orig_wei_dt == s4,
+                        bgmmc.orig_src_dt == s8 && !vector_has_s8s8);
+    }
+
+    // `any` or a blocked layout that the kernel reads; the other layouts
+    // need copy B.
+    inline bool is_B_layout_read_by_kernel(
+            const memory_desc_wrapper &B_d) const {
+        return B_any_layout
+                || (blocked_B_layouts_allowed
+                        && B_d.matches_one_of_tag(blocked_64n_B_layout_tag,
+                                   blocked_48n_B_layout_tag,
+                                   blocked_32n_B_layout_tag,
+                                   blocked_16n_B_layout_tag, b_int4_k8_tag())
+                                != format_tag::undef);
     }
 
     inline bool use_buffer_b(bool use_heuristic = true) const {
@@ -535,9 +583,10 @@ struct brgemm_matmul_conf_utils_t {
         return n_blk_fixed || is_int4_any_blocked_B();
     }
 
-    // Int4 weights with `any` get one fixed blocked layout, independent of M
-    // and of the ISA, so that every primitive with the same weights shares
-    // one packed copy.
+    // Int4 weights with `any` get one blocked layout per problem class: the
+    // k8 layout for a small M with many weights (see set_or_check_B_tag()),
+    // else a VNNI-blocked one with this N block. Primitives with a different
+    // M may get a different layout for the same weights.
     static constexpr int int4_any_B_n_blk = 64;
 
     inline bool is_int4_any_blocked_B() const {

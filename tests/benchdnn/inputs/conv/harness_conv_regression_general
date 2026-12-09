@@ -502,3 +502,12 @@ mb67ic16ih7oc176oh7kh1ph0
 --dt=f16,bf16 --attr-post-ops=select:f8_e4m3.per_tensor,select:f8_e4m3.per_oc,select:f8_e4m3.common
 mb16ic32ih4oc16oh4kh1ph0
 mb1ic16384ih1oc16oh1kh3ph1
+
+# strides of unit dims in CPU conv
+--reset --dir=FWD_I --dt=u8:s8:u8 --stag=abx --dtag=abx mb1ic1ih8oc16oh6kh3ph0_n"unit_dim_strides:int8_ic1_abx"
+--reset --skip-impl=brg --dir=FWD_I --dt=u8:s8:u8 --attr-zero-points=src:common:2 --strides=512x1x64x64::512x1x64x1 mb1ic64ih8iw1oc64oh8ow1kh3kw1ph1pw0_n"unit_dim_strides:amx_zp_ow1"
+--reset --dir=FWD_I --dt=u8:s8:u8 --wtag=xba --strides=64x1x16x16::64x1x16x1 mb1ic16ih4iw1oc16oh4ow1kh1kw1ph0pw0_n"unit_dim_strides:gemm_fwd_ow1"
+--reset --dir=BWD_D --dt=f32:s8:u8 --wtag=xba --strides=64x1x16x1::64x1x16x16 mb1ic16ih4iw1oc16oh4ow1kh1kw1ph0pw0_n"unit_dim_strides:gemm_bwd_d_iw1"
+--reset --dir=FWD_D --dt=f32 --stag=abx --dtag=aBx8b,aBx16b mb1ic3ih1oc16oh1kh3ph1_n"unit_dim_strides:unit_spatial_abx_blocked"
+--reset --dir=FWD_D --dt=f32,bf16 --stag=abx --dtag=aBx16b mb1ic1ih8oc16oh6kh3ph0_n"unit_dim_strides:ic1_abx_blocked"
+--reset --dir=FWD_D --dt=f32 --stag=abx --dtag=abx mb1ic1ih8oc16oh6kh3ph0_n"unit_dim_strides:ic1_abx_plain"

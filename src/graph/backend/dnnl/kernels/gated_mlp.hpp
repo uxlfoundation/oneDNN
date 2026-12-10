@@ -49,7 +49,7 @@ public:
 
         if (ret != status::success) {
             kernel = std::make_shared<larger_partition_kernel_t>();
-            ret = kernel->compile_impl(part, engine, inputs, outputs);
+            ret = kernel->compile(part, engine, inputs, outputs);
         }
         if (ret == status::success)
             VDISPATCH_GRAPH_GATED_MLP(

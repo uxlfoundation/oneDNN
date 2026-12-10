@@ -88,19 +88,29 @@ status_t primitive_create(primitive_iface_t **primitive_iface,
 
     if (trace_enabled || profile_enabled) {
         const std::string pd_info = primitive_desc_iface->info();
-        double start_ms = get_msec();
         // The trace ID correlates the start and end trace markers of this
         // creation call.
         const uint64_t trace_id
                 = trace_enabled ? verbose_t::next_trace_id() : 0;
-        // Printed before creation so that a failure or crash during creation
-        // leaves an unmatched start trace marker identifying the primitive.
+        // Printed before creation so that a crash during creation leaves an
+        // unmatched start trace marker identifying the primitive.
         if (trace_enabled)
             VTRACE(start, primitive, create, trace_id, pd_info.c_str());
+        // Taken after the start trace marker so that printing it is not
+        // included in the profiled time.
+        double start_ms = get_msec();
 
-        CHECK(primitive_desc_iface->create_primitive_iface(
-                p_iface, cache_blob));
+        const status_t create_status
+                = primitive_desc_iface->create_primitive_iface(
+                        p_iface, cache_blob);
         double duration_ms = get_msec() - start_ms;
+        // The end trace marker is printed on every return path, so that an
+        // unmatched start trace marker only indicates a crash or a hang.
+        if (create_status != status::success) {
+            if (trace_enabled)
+                VTRACE(end, primitive, create, trace_id, pd_info.c_str());
+            return create_status;
+        }
 
         // Since the primitive_hit has a higher fetching priority,
         // it shouldn't be overrided by a persistent_hit.
@@ -109,8 +119,8 @@ status_t primitive_create(primitive_iface_t **primitive_iface,
         const char *str = cache_state2str(p_iface.second);
 
         if (profile_enabled)
-            VPROF(start_ms, primitive, create, str, p_iface.first->pd()->info(),
-                    duration_ms);
+            VPROF_TRACE(start_ms, primitive, create, str,
+                    p_iface.first->pd()->info(), trace_id, duration_ms);
         if (trace_enabled)
             VTRACE(end, primitive, create, trace_id, pd_info.c_str());
     } else {
@@ -171,10 +181,7 @@ status_t primitive_execute(
     }
 
     const auto component = prim_kind2_comp_kind(pd->impl()->kind());
-    // With the async verbose profiler, trace records are printed by the
-    // profiler once the device events complete, not here.
-    const bool trace_enabled = get_verbose(verbose_t::exec_trace, component)
-            && !stream->is_verbose_profiler_enabled();
+    const bool trace_enabled = get_verbose(verbose_t::exec_trace, component);
     const bool profile_enabled
             = get_verbose(verbose_t::exec_profile, component);
 
@@ -221,7 +228,6 @@ status_t primitive_execute(
                 && stream->is_syncable();
 
         if (block_on_wait) stream->wait();
-        double start_ms = get_msec();
         // The trace ID correlates the start and end trace markers of this
         // execution call.
         const uint64_t trace_id
@@ -230,17 +236,26 @@ status_t primitive_execute(
         // unmatched start trace marker identifying the primitive.
         if (trace_enabled)
             VTRACE(start, primitive, exec, trace_id, pd_info.c_str());
+        // Taken after the start trace marker so that printing it is not
+        // included in the profiled time.
+        double start_ms = get_msec();
 
         status = stream->enqueue_primitive(primitive_iface, ctx);
         if (block_on_wait) stream->wait();
 
         if (stream->is_verbose_profiler_enabled()) {
-            CHECK(stream->run_verbose_profiler(pd_info, start_ms, 0));
+            const status_t prof_status = stream->run_verbose_profiler(
+                    pd_info, start_ms, 0, trace_id);
+            if (prof_status != status::success) {
+                if (trace_enabled)
+                    VTRACE(end, primitive, exec, trace_id, pd_info.c_str());
+                return prof_status;
+            }
         } else {
             if (profile_enabled) {
                 const double duration_ms = get_msec() - start_ms;
-                VPROF(start_ms, primitive, exec, VERBOSE_profile,
-                        pd_info.c_str(), duration_ms);
+                VPROF_TRACE(start_ms, primitive, exec, VERBOSE_profile,
+                        pd_info.c_str(), trace_id, duration_ms);
             }
             if (trace_enabled)
                 VTRACE(end, primitive, exec, trace_id, pd_info.c_str());

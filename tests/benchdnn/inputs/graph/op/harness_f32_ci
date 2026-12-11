@@ -64,6 +64,7 @@
 --reset --case=op/f32/typecast.json
 --reset --case=op/f32/static_reshape.json
 --reset --case=op/f32/static_transpose.json
+--reset --op-attrs=0:order:0x-2x1x-1 --case=op/f32/static_transpose.json
 
 # GenIndex
 --reset --case=op/f32/genindex.json

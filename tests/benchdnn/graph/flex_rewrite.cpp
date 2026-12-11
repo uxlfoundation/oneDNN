@@ -1900,11 +1900,13 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
 
     const bool is_unary_op = is_unary(kind);
     const bool is_binary_op = is_binary(kind);
+    const bool is_select_op = kind == "Select";
 
-    if (!is_unary_op && !is_binary_op) {
+    if (!is_unary_op && !is_binary_op && !is_select_op) {
         BENCHDNN_PRINT(0,
                 "graph: rewrite: removal of op with ID `%zd` (kind `%s`) is "
-                "not supported. Only unary and binary ops can be removed.\n",
+                "not supported. Only unary, binary, and Select ops can be "
+                "removed.\n",
                 aop.id_, kind.c_str());
         SAFE(FAIL, WARN);
     }
@@ -1931,10 +1933,14 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
         }
         passthrough_lt_id = aop.in_lts_[0].id_;
     } else {
-        // Binary op: find which input has a producer in the graph.
-        // An input has a producer if its tensor ID is the output of another op.
+        // Binary or Select op: find which data input has a producer in the
+        // graph. An input has a producer if its tensor ID is the output of
+        // another op. Select condition is skipped as it never carries data,
+        // while it may have a producer, e.g., a causal mask chain.
+        const size_t first_data_idx = is_select_op ? 1 : 0;
         size_t producer_count = 0;
-        for (const auto &in_lt : aop.in_lts_) {
+        for (size_t i = first_data_idx; i < aop.in_lts_.size(); i++) {
+            const auto &in_lt = aop.in_lts_[i];
             bool has_producer = false;
             for (const auto &other_op : dgraph.ops_) {
                 if (other_op.id_ == aop.id_) continue;
@@ -1953,15 +1959,15 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
         }
         if (producer_count == 0) {
             BENCHDNN_PRINT(0,
-                    "graph: rewrite: removal of binary op with ID `%zd` "
-                    "failed. No input has a producer in the graph.\n",
+                    "graph: rewrite: removal of op with ID `%zd` failed. "
+                    "No data input has a producer in the graph.\n",
                     aop.id_);
             SAFE(FAIL, WARN);
         }
         if (producer_count > 1) {
             BENCHDNN_PRINT(0,
-                    "graph: rewrite: removal of binary op with ID `%zd` "
-                    "failed. Both inputs have producers; cannot determine "
+                    "graph: rewrite: removal of op with ID `%zd` failed. "
+                    "Multiple data inputs have producers; cannot determine "
                     "which to pass through.\n",
                     aop.id_);
             SAFE(FAIL, WARN);

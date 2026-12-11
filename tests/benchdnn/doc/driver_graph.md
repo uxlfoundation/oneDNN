@@ -175,6 +175,10 @@ bypassed. For a binary operation, the driver bypasses the input produced by
 another operation; removal fails if that input cannot be determined
 unambiguously.
 
+Operations whose outputs are left unused after a removal drops their consumer
+are removed recursively, e.g. an index chain computing a mask condition. A
+tensor listed in `output_ports` keeps its producer.
+
 ``` sh
 # Run the same graph as Add, Divide, Maximum, and Subtract alternatives.
 ./benchdnn --mode=C --graph \

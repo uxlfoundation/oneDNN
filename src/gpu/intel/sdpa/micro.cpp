@@ -385,6 +385,18 @@ status_t micro_fwd_t::pd_t::init_conf_microkernels(
             config->unroll_n_vs * config->wg_n_vs, config->unroll_n_kq,
             config->unroll_n_vs);
 
+    // Q copy split check, as in micro.cl
+    const int q_wg_tile = config->unroll_n_kq * config->wg_n_kq;
+    const int q_copy_cols
+            = utils::div_up(q_wg_tile, config->wg_m_kq * config->wg_n_kq);
+    const int q_slm_panel
+            = use_systolic_ukernel() ? sg_size() : config->unroll_n_kq;
+    VDISPATCH_SDPA(
+            q_wg_tile % q_copy_cols == 0 && q_slm_panel % q_copy_cols == 0,
+            "[CONFIG] Q copy columns per subgroup(%d) must divide the KQ "
+            "work_group tile N(%d) axis and the Q SLM panel(%d)",
+            q_copy_cols, q_wg_tile, q_slm_panel);
+
     VDISPATCH_SDPA(config->unroll_m_vs * config->wg_m_vs >= d->values(),
             "The vs matmul config work_group tile M(%d*%d=%d) axis must be "
             "greater than or equal to values size(%ld)",

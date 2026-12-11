@@ -201,6 +201,13 @@ bool is_integral_dt(dnnl_data_type_t dt) {
     return false;
 }
 
+// TODO: query the library once it exposes whether a data type has infinity.
+bool has_infinity_dt(dnnl_data_type_t dt) {
+    if (dt == dnnl_f8_e4m3 || dt == dnnl_f4_e2m1 || dt == dnnl_e8m0)
+        return false;
+    return !is_integral_dt(dt);
+}
+
 template <dnnl_data_type_t dt>
 float maybe_saturate_templ(float value) {
     if (!is_integral_dt(dt)) return value;

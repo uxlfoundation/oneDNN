@@ -40,10 +40,11 @@
 //  f32/f16/bf16
 //  binary post-ops with dense tensors
 // For variable K:
-//  f8 or f4 src and wei with row/col-wise, K-grouped or KxN-grouped (wei)
-//  scales, the K-grouped ones are a grid over total_K
+//  f8 or f4 src and wei with per-tensor, per-group, row/col-wise, K-grouped
+//  or KxN-grouped (wei) scales, the K-grouped ones are a grid over total_K
 // For variable M only:
 //  u8/s8 src, u8/s8/s4/u4/f8/f4 wei (incl. WOQ)
+//  per-tensor and per-group scales
 //  row/col-wise, K-grouped or KxN-grouped (wei) scales & zero-points
 //  static_sbzp wei scales & zero-points (WOQ)
 //  common wei zero-point (u3 wei), incl. host-side scalar

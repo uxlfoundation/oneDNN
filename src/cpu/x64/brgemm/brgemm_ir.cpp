@@ -1604,11 +1604,23 @@ status_t init_output_conf(output_conf_t &output, const brgemm_desc_t &brg) {
         // The binary injector loads an fp8 argument through fp8 converters,
         // which `ir::postops_injector_t` does not create.
         const post_ops_t &post_ops = brg.attr()->post_ops_;
+        const bcast_set_t strategies
+                = binary_injector::get_all_strategies_supported_by_injector();
         for (int i = 0; i < post_ops.len(); i++) {
             const auto &e = post_ops.entry_[i];
             VCONDCHECK_BRGEMM_IR(!e.is_binary()
                             || !one_of(e.binary.src1_desc.data_type, f8_e5m2,
                                     f8_e4m3),
+                    VERBOSE_UNSUPPORTED_POSTOP);
+            // TODO: accept on the TMUL compute path the per-channel arguments
+            // that the uker loads once per block (`n_per_oc_preloadable()`),
+            // once the IR loads them once too. Without that the uker is
+            // faster. On the vector compute path the load once per block of
+            // `jit_brgemm_kernel_t` gains nothing measurable.
+            VCONDCHECK_BRGEMM_IR(!brg.is_tmm
+                            || !binary_injector::is_per_oc_rhs_preloadable(
+                                    e, dst_d, strategies, brg.isa_impl)
+                            || brg.LDD % dst_d.dims()[1] != 0,
                     VERBOSE_UNSUPPORTED_POSTOP);
         }
     }

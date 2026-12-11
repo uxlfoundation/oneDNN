@@ -935,6 +935,40 @@ const std::map<dnnl::graph::op::kind, infer_fn_t> &get_infer_fns() {
     return fns;
 }
 
+// Only tensors dropped by op removal are traced because a JSON may omit
+// `output_ports`, and then an unconsumed tensor can't tell a dead producer from
+// a graph output.
+void remove_dead_producers(
+        deserialized_graph_t &dgraph, std::vector<size_t> dropped_lt_ids) {
+    const auto &output_ports = dgraph.get_output_ports();
+    while (!dropped_lt_ids.empty()) {
+        const auto &producer = dgraph.get_op_by_out_lt(dropped_lt_ids.back());
+        dropped_lt_ids.pop_back();
+        if (producer.empty()) continue;
+
+        // A single output still in use keeps the whole producer: a consumer,
+        // including an `End` op marking an intermediate graph output, or an
+        // `output_ports` entry still needs that op to compute it.
+        const bool is_alive = std::any_of(producer.out_lts_.begin(),
+                producer.out_lts_.end(), [&](const deserialized_lt_t &lt) {
+            return !dgraph.get_op_by_in_lt(lt.id_).empty()
+                    || std::find(
+                               output_ports.begin(), output_ports.end(), lt.id_)
+                    != output_ports.end();
+        });
+        if (is_alive) continue;
+
+        // Erasing the producer may leave its own producers without a consumer.
+        for (const auto &in_lt : producer.in_lts_)
+            dropped_lt_ids.push_back(in_lt.id_);
+        const size_t producer_id = producer.id_;
+        dgraph.ops_.erase(std::find_if(dgraph.ops_.begin(), dgraph.ops_.end(),
+                [producer_id](const deserialized_op_t &aop) {
+            return aop.id_ == producer_id;
+        }));
+    }
+}
+
 } // namespace
 
 int flex_rewrite_t::rewrite(deserialized_graph_t &dgraph) {
@@ -1797,6 +1831,7 @@ int flex_rewrite_t::op_kind_rewrite(deserialized_graph_t &dgraph) {
     if (op_kind_map_.size() == 1 && op_kind_map_.begin()->second == "default")
         return OK;
 
+    std::vector<size_t> dropped_lt_ids;
     for (const auto &v : op_kind_map_) {
         // find the op with the matched ID in dgraph.ops_
         auto it = std::find_if(dgraph.ops_.begin(), dgraph.ops_.end(),
@@ -1813,7 +1848,7 @@ int flex_rewrite_t::op_kind_rewrite(deserialized_graph_t &dgraph) {
 
         // Handle op removal when target kind is "undef".
         if (v.second == "undef") {
-            SAFE(remove_op(dgraph, it), WARN);
+            SAFE(remove_op(dgraph, it, dropped_lt_ids), WARN);
             continue;
         }
 
@@ -1852,12 +1887,14 @@ int flex_rewrite_t::op_kind_rewrite(deserialized_graph_t &dgraph) {
         }
     }
 
+    remove_dead_producers(dgraph, std::move(dropped_lt_ids));
     dgraph.remove_unused_input_ports();
     return OK;
 }
 
 int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
-        std::vector<deserialized_op_t>::iterator op_it) {
+        std::vector<deserialized_op_t>::iterator op_it,
+        std::vector<size_t> &dropped_lt_ids) {
     auto &aop = *op_it;
     const auto &kind = aop.kind_;
 
@@ -1944,6 +1981,13 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
         for (auto &in_lt : other_op.in_lts_) {
             if (in_lt.id_ == out_lt_id) { in_lt = *passthrough_it; }
         }
+    }
+
+    // An input not passed through may be the last use of its producer, e.g., a
+    // mask condition computed by an index chain, and such a producer must be
+    // erased to not become an extra graph output.
+    for (const auto &in_lt : aop.in_lts_) {
+        if (in_lt.id_ != passthrough_lt_id) dropped_lt_ids.push_back(in_lt.id_);
     }
 
     // Remove the op from the graph.

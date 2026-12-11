@@ -73,7 +73,8 @@ private:
     int dt_map_rewrite(deserialized_graph_t &dgraph);
     int op_kind_rewrite(deserialized_graph_t &dgraph);
     int remove_op(deserialized_graph_t &dgraph,
-            std::vector<deserialized_op_t>::iterator op_it);
+            std::vector<deserialized_op_t>::iterator op_it,
+            std::vector<size_t> &dropped_lt_ids);
     int tensor_property_rewrite(deserialized_graph_t &dgraph);
     // Rewrite some linked attribute and shapes, such as group-shape and
     // scale/zp shape of dynamic dequantization for per-group quantization, to

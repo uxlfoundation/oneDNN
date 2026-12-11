@@ -23,9 +23,37 @@ GEMMSTONE_NAMESPACE_START
 
 namespace gbr {
 
+// Training baseline of the scorers below. Each scorer sI is a LightGBM lambdarank model (gradient-boosted
+// trees) that ranks the gbr.db candidate kernels of scorer I for one device gate and one problem class.
+// Common to all scorers:
+//   - problem: 2D matmul C = A x B (no batch, no bias, no post-ops); A is MxK, B is KxN, C is MxN; the
+//     layouts are the benchdnn tags A:B:C (ab = row-major, ba = column-major);
+//   - shapes: (N, K) are the 2D GEMM layers (attention, MLP, router, LM head) of open LLM checkpoints
+//     (Qwen, Mistral, DeepSeek, GLM, Llama, Gemma, Phi, Nemotron, Kimi, MiniMax, ...), fused (qkv,
+//     gate_up) and/or separate projections, optionally at a tensor-parallel split t (column-parallel layers
+//     N / t, row-parallel K / t); N and K multiples of 64; M is drawn per (N, K) log-uniformly in the
+//     listed bands; shapes with 2MNK > 12000 GFLOP are left out; the shapes are drawn once, without
+//     repetition, and split into training (measured) and held-out (accuracy check only) shapes;
+//   - candidates: a greedy cover (<= 72 kernels) of a larger measured kernel pool (the gemmstone catalog
+//     strategies plus searched variants);
+//   - timing: benchdnn matmul, --cold-cache=all, --memory-compression=off, --fill=zero; the minimum of a
+//     fixed-time burst per (shape, kernel);
+//   - model: 200 trees of <= 63 leaves, learning rate 0.35, on the problem + kernel features of featureNames;
+//     thresholds quantized to 5 bits.
+// The device below is the one trained on; a scorer runs there only, unless `applied to` lists more.
+
 static_assert(nFeatures == 46 && same(featureNames[0], "lm") && same(featureNames[1], "ln") && same(featureNames[2], "lk") && same(featureNames[3], "c_wgK") && same(featureNames[4], "lchunkA") && same(featureNames[5], "lchunkB") && same(featureNames[6], "copiesA") && same(featureNames[7], "copiesB") && same(featureNames[8], "lpfA") && same(featureNames[9], "lpfB") && same(featureNames[10], "ldistA") && same(featureNames[11], "ldistB") && same(featureNames[12], "um") && same(featureNames[13], "un") && same(featureNames[14], "larea") && same(featureNames[15], "tai") && same(featureNames[16], "wgM") && same(featureNames[17], "wgN") && same(featureNames[18], "threads") && same(featureNames[19], "wgeff") && same(featureNames[20], "lwgs") && same(featureNames[21], "wgfill") && same(featureNames[22], "lkpt") && same(featureNames[23], "lkit") && same(featureNames[24], "ltraf") && same(featureNames[25], "ltcomp") && same(featureNames[26], "ltmem") && same(featureNames[27], "lslack") && same(featureNames[28], "wfrac") && same(featureNames[29], "gM") && same(featureNames[30], "ctzk") && same(featureNames[31], "kt_chunk") && same(featureNames[32], "f_xaf") && same(featureNames[33], "f_st") && same(featureNames[34], "f_dm") && same(featureNames[35], "f_fx") && same(featureNames[36], "f_rr") && same(featureNames[37], "f_sm") && same(featureNames[38], "f_sn") && same(featureNames[39], "f_bk0") && same(featureNames[40], "f_of") && same(featureNames[41], "f_pfaux") && same(featureNames[42], "f_pt") && same(featureNames[43], "f_bo") && same(featureNames[44], "f_hi") && same(featureNames[45], "f_li"), "feature names");
 
 const int mxKBytes = 32, mxGroup = 32;
+
+// Scorer 0: device 0x674f, driver 26.41.40430
+//   problem: dt bf16, layouts A:B:C = ab:ba:ab; serves bf16 f16 f8 f4 tf32 s8
+//   shapes: 3000 training + 100 held-out; layer kinds dense, expert, head, router; projections fused + separate
+//     (N, K): 1309 pairs, TP split t in {1, 2, 4, 8} (one per GEMM), also K / d for d in {1, 2, 4}
+//     M per (N, K): log-uniform, 18 in [1, 131072]
+//     min / 25% / median / 75% / max: M 1 / 22 / 372 / 4913 / 130979
+//       N 64 / 2048 / 5632 / 18560 / 256000; K 64 / 1024 / 2048 / 4096 / 36864
+//   candidates: 72 kernels
 static const uint32_t s0Ids[1] = {
     0x674f
 };
@@ -867,6 +895,15 @@ static const uint64_t s0Blob[3313] = {
     0xdab1007840631cfcull, 0x8202530af36c196bull, 0xfe0a4a695f8392adull, 0x35f4eed1af835f18ull, 0x99c0a3d383866ecfull, 0x7ad71407d247fc83ull,
     0x3e1008bull
 };
+
+// Scorer 1: device 0x674f, driver 26.41.40430
+//   problem: dt mxf8, layouts A:B:C = ab:ba:ab; serves mxf8
+//   shapes: 3000 training + 100 held-out; layer kinds dense, expert, head, router; projections fused + separate
+//     (N, K): 662 pairs, TP split t in {1, 2, 4, 8} (one per GEMM)
+//     M per (N, K): log-uniform, 18 in [1, 131072]
+//     min / 25% / median / 75% / max: M 1 / 31 / 373 / 4751 / 130556
+//       N 64 / 2048 / 4608 / 12800 / 256000; K 64 / 2304 / 4096 / 6144 / 36864
+//   candidates: 72 kernels
 static const uint32_t s1Ids[1] = {
     0x674f
 };
@@ -1701,6 +1738,15 @@ static const uint64_t s1Blob[3313] = {
     0x18bc255b0a7808eull, 0x93231ba5e3ab1138ull, 0x293a15b0974e178ull, 0xa0ec21aee020f78ull, 0xd21e840fe30182f4ull, 0x2513aea37968684ull,
     0xa681a47ull
 };
+
+// Scorer 2: device 0x674f, driver 26.41.40430
+//   problem: dt mxf4, layouts A:B:C = ab:ba:ab; serves mxf4
+//   shapes: 3000 training + 100 held-out; layer kinds dense, expert, head, router; projections fused + separate
+//     (N, K): 662 pairs, TP split t in {1, 2, 4, 8} (one per GEMM)
+//     M per (N, K): log-uniform, 18 in [1, 131072]
+//     min / 25% / median / 75% / max: M 1 / 31 / 373 / 4751 / 130556
+//       N 64 / 2048 / 4608 / 12800 / 256000; K 64 / 2304 / 4096 / 6144 / 36864
+//   candidates: 72 kernels
 static const uint32_t s2Ids[1] = {
     0x674f
 };
@@ -2535,6 +2581,15 @@ static const uint64_t s2Blob[3313] = {
     0xd8ef071e46dd059full, 0x6c2b62f629de3c01ull, 0xaf1d2df5e3bfef2ull, 0xd86c4a66d2ad39eeull, 0xe807c760bb0fd403ull, 0x359621842894245cull,
     0x365bc37ull
 };
+
+// Scorer 3: device 0x674c, driver 26.44.40863
+//   problem: dt bf16, layouts A:B:C = ab:ba:ab; serves bf16 f16 f8 f4 tf32 s8
+//   shapes: 3000 training + 100 held-out; layer kinds dense, head, router; projections fused
+//     (N, K): 782 pairs (800 drawn), also K / d for d in {1, 2, 4}
+//     M per (N, K): log-uniform, 8 in [1, 1024] + 10 in [1024, 131072]
+//     min / 25% / median / 75% / max: M 1 / 68 / 1492 / 7743 / 130878
+//       N 64 / 3072 / 8192 / 32064 / 262208; K 64 / 1024 / 2304 / 4608 / 57344
+//   candidates: 72 kernels
 static const uint32_t s3Ids[1] = {
     0x674c
 };
@@ -3374,6 +3429,15 @@ static const uint64_t s3Blob[3313] = {
     0x972faf5f104b3d18ull, 0x469adf093e8befdbull, 0xde0cc736a4e58060ull, 0x4a94cb3646ea1cc4ull, 0xc7dbb923ea0438e1ull, 0xe26c284b891709a0ull,
     0xb8eb0287ull
 };
+
+// Scorer 4: device 0x674c, driver 26.44.40863
+//   problem: dt mxf8, layouts A:B:C = ab:ba:ab; serves mxf8
+//   shapes: 3000 training + 100 held-out; layer kinds dense, head, router; projections fused
+//     (N, K): 299 pairs (300 drawn)
+//     M per (N, K): log-uniform, 8 in [1, 1024] + 10 in [1024, 131072]
+//     min / 25% / median / 75% / max: M 1 / 66 / 1354 / 7281 / 129995
+//       N 64 / 3072 / 7168 / 24576 / 262208; K 128 / 2560 / 4096 / 7168 / 57344
+//   candidates: 72 kernels
 static const uint32_t s4Ids[1] = {
     0x674c
 };
@@ -4205,6 +4269,15 @@ static const uint64_t s4Blob[3313] = {
     0xc827d33b4203477eull, 0xc8f80db8d13364c0ull, 0xa150028553e27069ull, 0x256e1e2bf001bb33ull, 0x8c7240dd9f3f5180ull, 0xa7dc17e414590906ull,
     0xebe09612ull
 };
+
+// Scorer 5: device 0x674c, driver 26.44.40863
+//   problem: dt mxf4, layouts A:B:C = ab:ba:ab; serves mxf4
+//   shapes: 3000 training + 100 held-out; layer kinds dense, expert, head, router; projections fused + separate
+//     (N, K): 662 pairs, TP split t in {1, 2, 4, 8} (one per GEMM)
+//     M per (N, K): log-uniform, 18 in [1, 131072]
+//     min / 25% / median / 75% / max: M 1 / 31 / 373 / 4751 / 130556
+//       N 64 / 2048 / 4608 / 12800 / 256000; K 64 / 2304 / 4096 / 6144 / 36864
+//   candidates: 72 kernels
 static const uint32_t s5Ids[1] = {
     0x674c
 };
@@ -5037,6 +5110,15 @@ static const uint64_t s5Blob[3313] = {
     0x4851d687551f8ba3ull, 0x4f984a960617c461ull, 0x53ab353e33e37480ull, 0x4a5c405bae47575dull, 0x9b69f456a537e4a0ull, 0xa7232276469b1b6cull,
     0xa212568ull
 };
+
+// Scorer 6: device 0x674c, driver 26.46.41070
+//   problem: dt bf16, layouts A:B:C = ab:ab:ab; serves bf16
+//   shapes: 3000 training + 100 held-out; layer kinds dense, head, router; projections fused
+//     (N, K): 790 pairs (800 drawn), also K / d for d in {1, 2, 4}
+//     M per (N, K): log-uniform, 8 in [1, 1024] + 10 in [1024, 131072]
+//     min / 25% / median / 75% / max: M 1 / 66 / 1433 / 6696 / 129827
+//       N 64 / 3584 / 8704 / 32768 / 262208; K 64 / 1024 / 2048 / 4096 / 57344
+//   candidates: 72 kernels
 static const uint32_t s6Ids[1] = {
     0x674c
 };
@@ -5876,6 +5958,15 @@ static const uint64_t s6Blob[3313] = {
     0x24738541468c69ddull, 0x768d3b1b6bf2d696ull, 0xaf4548b7b0814e02ull, 0x280b458c96f048f4ull, 0x91b1e95cb3cc4b81ull, 0x83b7e7982fc2346eull,
     0x42c8e297ull
 };
+
+// Scorer 7: device 0x674c, driver 26.46.41070
+//   problem: dt mxf8, layouts A:B:C = ab:ab:ab; serves mxf8
+//   shapes: 3000 training + 100 held-out; layer kinds dense, head, router; projections fused
+//     (N, K): 299 pairs (300 drawn)
+//     M per (N, K): log-uniform, 8 in [1, 1024] + 10 in [1024, 131072]
+//     min / 25% / median / 75% / max: M 1 / 66 / 1354 / 7281 / 129995
+//       N 64 / 3072 / 7168 / 24576 / 262208; K 128 / 2560 / 4096 / 7168 / 57344
+//   candidates: 72 kernels
 static const uint32_t s7Ids[1] = {
     0x674c
 };
@@ -6712,6 +6803,15 @@ static const uint64_t s7Blob[3313] = {
     0x8daa436f8d7daaf3ull, 0xbd0aa20540493f08ull, 0x8f40c9cf8cab564cull, 0xea9ce838d2e0605full, 0x15783985a13c184aull, 0x5c09914677524f81ull,
     0xe04b8979ull
 };
+
+// Scorer 8: device 0x674c, driver 26.46.41070
+//   problem: dt f8, layouts A:B:C = ab:ab:ab; serves f8
+//   shapes: 3000 training + 100 held-out; layer kinds dense, head, router; projections fused
+//     (N, K): 299 pairs (300 drawn)
+//     M per (N, K): log-uniform, 8 in [1, 1024] + 10 in [1024, 131072]
+//     min / 25% / median / 75% / max: M 1 / 66 / 1360 / 7285 / 130693
+//       N 64 / 3072 / 7168 / 28672 / 262208; K 128 / 2560 / 4096 / 7168 / 57344
+//   candidates: 72 kernels
 static const uint32_t s8Ids[1] = {
     0x674c
 };
@@ -7549,6 +7649,15 @@ static const uint64_t s8Blob[3313] = {
     0xcf490aaee4c86332ull, 0x23c90333cf12a2e6ull, 0xb7143e4250dc99f0ull, 0xa2c0fe80ae6c1d21ull, 0x7e6cda6e140fbfbull, 0xc5009a024f4a9061ull,
     0xd383259eull
 };
+
+// Scorer 9: device 0x674f, driver 26.49.41687
+//   problem: dt bf16, layouts A:B:C = ab:ab:ab; serves bf16
+//   shapes: 3000 training + 100 held-out; layer kinds dense, head, router; projections fused
+//     (N, K): 790 pairs (800 drawn), also K / d for d in {1, 2, 4}
+//     M per (N, K): log-uniform, 8 in [1, 1024] + 10 in [1024, 131072]
+//     min / 25% / median / 75% / max: M 1 / 66 / 1433 / 6696 / 129827
+//       N 64 / 3584 / 8704 / 32768 / 262208; K 64 / 1024 / 2048 / 4096 / 57344
+//   candidates: 72 kernels
 static const uint32_t s9Ids[1] = {
     0x674f
 };
@@ -8387,6 +8496,15 @@ static const uint64_t s9Blob[3313] = {
     0x21c7a07362214e90ull, 0x3ca32fcc07026ec0ull, 0x81e1f230d9e42556ull, 0x1251909b925ef408ull, 0xf741e30e022926eeull, 0x59158eb14f470748ull,
     0xf0e5f237ull
 };
+
+// Scorer 10: device 0x674f, driver 26.49.41687
+//   problem: dt mxf8, layouts A:B:C = ab:ab:ab; serves mxf8
+//   shapes: 3000 training + 100 held-out; layer kinds dense, head, router; projections fused
+//     (N, K): 299 pairs (300 drawn)
+//     M per (N, K): log-uniform, 8 in [1, 1024] + 10 in [1024, 131072]
+//     min / 25% / median / 75% / max: M 1 / 66 / 1354 / 7281 / 129995
+//       N 64 / 3072 / 7168 / 24576 / 262208; K 128 / 2560 / 4096 / 7168 / 57344
+//   candidates: 72 kernels
 static const uint32_t s10Ids[1] = {
     0x674f
 };
@@ -9225,6 +9343,15 @@ static const uint64_t s10Blob[3313] = {
     0x69752b909aec39a8ull, 0xf25eb1f3421a4a1eull, 0xa408365c40c3364ull, 0xb8550e10296f833dull, 0x2e69e1253c3bb0c1ull, 0x436986c8ac803410ull,
     0x180d11d9ull
 };
+
+// Scorer 11: device 0x674f, driver 26.49.41687
+//   problem: dt f8, layouts A:B:C = ab:ab:ab; serves f8
+//   shapes: 3000 training + 100 held-out; layer kinds dense, head, router; projections fused
+//     (N, K): 299 pairs (300 drawn)
+//     M per (N, K): log-uniform, 8 in [1, 1024] + 10 in [1024, 131072]
+//     min / 25% / median / 75% / max: M 1 / 66 / 1360 / 7285 / 130693
+//       N 64 / 3072 / 7168 / 28672 / 262208; K 128 / 2560 / 4096 / 7168 / 57344
+//   candidates: 72 kernels
 static const uint32_t s11Ids[1] = {
     0x674f
 };

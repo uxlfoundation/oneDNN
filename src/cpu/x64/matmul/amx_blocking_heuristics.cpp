@@ -1257,7 +1257,11 @@ bool matmul_amx_blocking_params_macro_t::set_blocking_parameters(
             // Give up on the L1.
             k_blk_v = nstl::min(wei_k_blk * best_k_v, K);
             best_k_v = 1;
-            is_b_nt_ = true;
+            // The brgemm call reads its B panel once per bd block. An NT tile
+            // load reads it from L2 even when it is in L1, so B is loaded with
+            // the NT hint only when the panel does not fit in L1.
+            const size_t b_l1 = (size_t)k_blk_v * n_decomposition * gemm_dt_sz;
+            is_b_nt_ = b_l1 > platform::get_per_core_cache_size(1);
         }
 
         k_blk_ = k_blk_v;

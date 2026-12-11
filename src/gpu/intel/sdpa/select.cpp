@@ -640,6 +640,11 @@ bool fwd_describe(const fwd_config_t &c, const fwd_problem_t &p,
             && (c.wg_m_kq & (c.wg_m_kq - 1)) != 0)
         return fail(
                 "KQ subgroup count along M not a power of two from XeHPC on");
+    // Q copy split check, as in micro.cl
+    const int q_copy_cols = utils::div_up(out.q_tile, out.sg_per_wg);
+    const int q_slm_panel = p.fma ? c.unroll_n_kq : hw.subgroup_size;
+    if (out.q_tile % q_copy_cols != 0 || q_slm_panel % q_copy_cols != 0)
+        return fail("Q copy split crosses the Q tile end or an SLM panel");
 
     // Microkernels plus host state must fit the large GRF mode even with
     // the smallest k block

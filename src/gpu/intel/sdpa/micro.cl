@@ -102,6 +102,16 @@ typedef qry_tile_data_t fma_tile_data_t;
 #define sg_per_wg (ugemm_kq_sg_per_wg_m * ugemm_kq_sg_per_wg_n)
 #define q_tile_sg_n DIV_UP(ugemm_kq_wg_tile_n, sg_per_wg)
 
+/* Each subgroup's Q copy must fit in the Q tile and one SLM panel */
+#if USE_SYSTOLIC_UKERNEL
+#define Q_SLM_PANEL SUBGROUP_SIZE
+#else
+#define Q_SLM_PANEL ugemm_kq_sg_tile_n
+#endif
+#if (ugemm_kq_wg_tile_n % q_tile_sg_n) != 0 || (Q_SLM_PANEL % q_tile_sg_n) != 0
+#error "Q copy columns per subgroup must divide the Q tile and the SLM panel"
+#endif
+
 /* Instantiate tile types and operations */
 typedef ugemm_kq_c_type s_tile_type;
 typedef ugemm_vs_c_type a_tile_type;
@@ -839,15 +849,15 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
 
     if (k0end > 0) {
-        /* Load Q tile, destined for SLM */
-        q_tile_type Q_tile;
+        /* Copy Q tile to SLM */
         uint q0_copy = q_tile_sg_n * sg_ij;
-
-        tile_load_src1(&Q_tile, Q, d_qk, q_group_size, ldq, 0, wg_j0 + q0_copy);
-
-        /* Store Q tile to SLM */
-        tile_store_t_slm_src1(&Q_tile, Q_slm, ugemm_kq_sg_tile_n,
-                D_MAX_KQ_PADDED, q0_copy, 0);
+        if (q0_copy < ugemm_kq_wg_tile_n) {
+            q_tile_type Q_tile;
+            tile_load_src1(
+                    &Q_tile, Q, d_qk, q_group_size, ldq, 0, wg_j0 + q0_copy);
+            tile_store_t_slm_src1(&Q_tile, Q_slm, ugemm_kq_sg_tile_n,
+                    D_MAX_KQ_PADDED, q0_copy, 0);
+        }
 
         /* Initialize S column maxima in SLM to -inf */
         for (uint c0 = sg_ij * SUBGROUP_SIZE; c0 < ugemm_kq_wg_tile_n;

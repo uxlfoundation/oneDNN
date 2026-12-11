@@ -103,14 +103,15 @@ std::vector<broadcasting_strategy_t> extract_bcast_strategies_impl(
         const std::vector<dnnl_post_ops::entry_t> &post_ops,
         const memory_desc_wrapper &dst_md, F &&get_bcast) {
     std::vector<broadcasting_strategy_t> post_ops_bcasts;
-    post_ops_bcasts.reserve(post_ops.size());
+    post_ops_bcasts.reserve(post_ops.size() * 2);
     for (const auto &post_op : post_ops)
-        if (post_op.is_binary())
-            post_ops_bcasts.emplace_back(
-                    get_bcast(post_op.binary.src1_desc, dst_md));
-        else if (post_op.is_prelu())
+        if (post_op.is_like_binary()) {
             post_ops_bcasts.emplace_back(
                     get_bcast(get_src1_desc(post_op, dst_md), dst_md));
+            if (post_op.is_binary_with_ternary_op())
+                post_ops_bcasts.emplace_back(
+                        get_bcast(get_src2_desc(post_op, dst_md), dst_md));
+        }
     return post_ops_bcasts;
 }
 } // namespace

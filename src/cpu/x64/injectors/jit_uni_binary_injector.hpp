@@ -100,7 +100,7 @@ std::vector<data_type_t> get_preloadable_rhs_arg_dts(const post_ops_t &post_ops,
  * @param rhs1_addr_cache_reg - gpr register used for caching part of calculated
  * offset of rhs(arg1), this register is always preserved.
  * @param rhs2_addr_cache_reg - gpr register used for caching part of calculated
- * offset of rhs(arg2).
+ * offset of rhs(arg2), this register is always preserved.
  * @param preserve_gpr_helpers - determines whether the gpr registers specified
  * above, and the rhs2 registers if provided, should be preserved (pushed to
  * stack and popped back afterwards) between compute_vector_range calls.
@@ -436,12 +436,15 @@ private:
             const injector_utils::vmm_index_set_t &vmm_idxs,
             int max_vmm_idx) const;
     /*
-     * Returns gprs that should be preserved. The cache register is saved
+     * Returns gprs that should be preserved. The cache registers are saved
      * whenever offset conversions may run, regardless of preserve_gpr_helpers.
+     * rhs2 registers picked by the injector are not included.
      */
     std::vector<Xbyak::Reg64> get_gpr_to_preserve(
-            broadcasting_strategy_t rhs_broadcasting_strategy,
-            bool use_offset_conversions, bool only_rhs_addr_reg_used) const;
+            broadcasting_strategy_t rhs1_broadcasting_strategy,
+            broadcasting_strategy_t rhs2_broadcasting_strategy,
+            bool use_offset_conversions, bool only_rhs1_addr_reg_used,
+            bool needs_ternary_input) const;
     /*
      * Taking into account rhs_broadcasting_strategy and information from user
      * about tensor slice (rhs_arg_params) stored in Vmm(vmm_idx) calculates

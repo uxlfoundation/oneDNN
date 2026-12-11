@@ -33,6 +33,7 @@ float epsilon_dt(dnnl_data_type_t dt);
 float lowest_dt(dnnl_data_type_t dt);
 float max_dt(dnnl_data_type_t dt);
 bool is_integral_dt(dnnl_data_type_t dt);
+bool has_infinity_dt(dnnl_data_type_t dt);
 float maybe_saturate(dnnl_data_type_t dt, float value);
 float round_to_nearest_representable(dnnl_data_type_t dt, float value);
 bool is_subbyte_type(dnnl_data_type_t type);

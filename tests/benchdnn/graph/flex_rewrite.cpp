@@ -1903,12 +1903,13 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
     const bool is_unary_op = is_unary(kind) || kind == "TypeCast";
     const bool is_binary_op = is_binary(kind);
     const bool is_select_op = kind == "Select";
+    const bool is_dropout_op = kind == "Dropout";
 
-    if (!is_unary_op && !is_binary_op && !is_select_op) {
+    if (!is_unary_op && !is_binary_op && !is_select_op && !is_dropout_op) {
         BENCHDNN_PRINT(0,
                 "graph: rewrite: removal of op with ID `%zd` (kind `%s`) is "
-                "not supported. Only unary, TypeCast, binary, and Select ops "
-                "can be removed.\n",
+                "not supported. Only unary, TypeCast, binary, Select, and "
+                "Dropout ops can be removed.\n",
                 aop.id_, kind.c_str());
         SAFE(FAIL, WARN);
     }
@@ -1933,6 +1934,9 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
                     aop.id_);
             SAFE(FAIL, WARN);
         }
+        passthrough_lt_id = aop.in_lts_[0].id_;
+    } else if (is_dropout_op) {
+        // Inputs other than `src` only configure the random generator.
         passthrough_lt_id = aop.in_lts_[0].id_;
     } else {
         // Binary or Select op: find which data input has a producer in the

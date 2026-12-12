@@ -100,7 +100,7 @@
 --reset --dt=bf16 --op-attrs=0:auto_pad:SAME_UPPER --case=op/f32/maxpool_bwd.json
 --reset --dt=bf16 --op-attrs=0:auto_pad:SAME_LOWER --case=op/f32/maxpool_bwd.json
 --reset --dt=bf16 --op-attrs=0:auto_pad:VALID*kernel:2x2 --case=op/f32/maxpool_bwd.json
---reset --dt=bf16 --in-shapes=0:1x600x600x64+1:1x300x300x64+2:1x300x300x64 --op-attrs=0:data_format:NXC --case=op/f32/maxpool_bwd.json
+--reset --dt=bf16 --in-shapes=0:1x600x600x64+1:1x300x300x64 --op-attrs=0:data_format:NXC --case=op/f32/maxpool_bwd.json
 --reset --dt=bf16 --in-shapes=0:1x64x600x600 --op-attrs=0:strides:2x2*pads_begin:1x1*pads_end:0x0*kernel:3x3*dilations:1x1 --case=op/f32/maxpool.json
 
 # SoftMax

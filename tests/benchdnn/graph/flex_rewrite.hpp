@@ -57,6 +57,7 @@ private:
     std::map<size_t, std::string> op_kind_map_;
     std::map<size_t, std::string> tensor_property_;
 
+    int check_ids(const deserialized_graph_t &dgraph) const;
     int infer_output_shape(deserialized_graph_t &dgraph, bool change_stride);
     int inports_shape_rewrite(
             deserialized_graph_t &dgraph, bool &change_stride);

@@ -34,6 +34,10 @@ constructing command-line rewrites.
 Options that accept alternative values describe their comma-separated syntax
 below. Alternatives specified by different options form a Cartesian product.
 
+Operation and logical tensor IDs passed to `--in-shapes`, `--op-attrs`, `--dt`,
+`--op-kind`, and `--tensor-property` must exist in the graph from the JSON file;
+they are validated before any rewrite is applied.
+
 ### `--mb=INT[,INT...]`
 
 Overrides the minibatch dimension of graph inputs for which the driver

@@ -18,6 +18,7 @@
 #include <iterator>
 #include <sstream>
 #include <initializer_list>
+#include <unordered_set>
 
 #include "oneapi/dnnl/dnnl_graph.hpp"
 #include "utils/fill.hpp"
@@ -972,6 +973,8 @@ void remove_dead_producers(
 } // namespace
 
 int flex_rewrite_t::rewrite(deserialized_graph_t &dgraph) {
+    SAFE(check_ids(dgraph), WARN);
+
     bool change_stride = false;
     SAFE(inports_shape_rewrite(dgraph, change_stride), WARN);
 
@@ -1007,6 +1010,54 @@ int flex_rewrite_t::rewrite(deserialized_graph_t &dgraph) {
 
     // rewrite tensor property types in the graph.
     SAFE(tensor_property_rewrite(dgraph), WARN);
+
+    return OK;
+}
+
+// IDs are validated against the graph from the JSON file before any rewrite
+// changes it, so a mistyped ID fails for every option the same way, while an ID
+// of an op or a tensor taken out by a removal stays valid.
+int flex_rewrite_t::check_ids(const deserialized_graph_t &dgraph) const {
+    std::unordered_set<size_t> op_ids;
+    std::unordered_set<size_t> lt_ids;
+    for (const auto &aop : dgraph.ops_) {
+        op_ids.insert(aop.id_);
+        for (const auto &lt : aop.in_lts_)
+            lt_ids.insert(lt.id_);
+        for (const auto &lt : aop.out_lts_)
+            lt_ids.insert(lt.id_);
+    }
+
+    const auto check_id = [](const std::unordered_set<size_t> &ids, size_t id,
+                                  const char *option, const char *id_kind) {
+        if (ids.count(id)) return OK;
+        BENCHDNN_PRINT(0,
+                "graph: rewrite: `--%s` refers to %s ID `%zu` which is not "
+                "found in the graph.\n",
+                option, id_kind, id);
+        return FAIL;
+    };
+
+    for (const auto &v : in_shapes_) {
+        if (v.second == "default") continue;
+        SAFE(check_id(lt_ids, v.first, "in-shapes", "tensor"), WARN);
+    }
+    for (const auto &v : op_attrs_) {
+        if (v.second == "default") continue;
+        SAFE(check_id(op_ids, v.first, "op-attrs", "op"), WARN);
+    }
+    for (const auto &v : op_kind_map_) {
+        if (v.second == "default") continue;
+        SAFE(check_id(op_ids, v.first, "op-kind", "op"), WARN);
+    }
+    for (const auto &v : dt_map_) {
+        if (v.second == dnnl_data_type_undef) continue;
+        SAFE(check_id(lt_ids, v.first, "dt", "tensor"), WARN);
+    }
+    for (const auto &v : tensor_property_) {
+        if (v.second == "default") continue;
+        SAFE(check_id(lt_ids, v.first, "tensor-property", "tensor"), WARN);
+    }
 
     return OK;
 }

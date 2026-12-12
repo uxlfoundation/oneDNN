@@ -205,7 +205,8 @@ along with it.
 Overrides logical tensor properties using `ID:PROPERTY` entries. Join multiple
 changes in one test with `+`, and use `,` for alternative tests. `PROPERTY`
 must be one of `undef`, `variable`, `constant`, or `host_scalar`, and every ID
-must exist in the graph.
+must exist in the graph from the JSON file. A property set for a tensor that
+`--op-kind` removals leave out of the graph is ignored.
 
 ``` sh
 ./benchdnn --mode=C --graph \

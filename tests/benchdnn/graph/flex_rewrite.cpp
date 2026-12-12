@@ -2159,30 +2159,15 @@ int flex_rewrite_t::tensor_property_rewrite(deserialized_graph_t &dgraph) {
             SAFE(FAIL, WARN);
         }
 
-        // Find the tensor with the matched ID and rewrite its property.
-        bool found_id = false;
+        // IDs aren't checked here as `check_ids()` did it before op removals,
+        // and a tensor gone with a removed op simply has nothing to rewrite.
         for (auto &aop : dgraph.ops_) {
             for (auto &lt : aop.in_lts_) {
-                if (lt.id_ == v.first) {
-                    lt.property_type_ = prop;
-                    found_id = true;
-                }
+                if (lt.id_ == v.first) lt.property_type_ = prop;
             }
             for (auto &lt : aop.out_lts_) {
-                if (lt.id_ == v.first) {
-                    lt.property_type_ = prop;
-                    found_id = true;
-                }
+                if (lt.id_ == v.first) lt.property_type_ = prop;
             }
-        }
-
-        // `check_ids()` guarantees the tensor existed, so it was removed.
-        if (!found_id) {
-            BENCHDNN_PRINT(0,
-                    "graph: rewrite: tensor ID `%zd` is removed by `--op-kind` "
-                    "rewrites\n",
-                    v.first);
-            SAFE(FAIL, WARN);
         }
     }
 

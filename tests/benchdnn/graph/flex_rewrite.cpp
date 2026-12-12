@@ -1689,11 +1689,8 @@ int flex_rewrite_t::op_attrs_rewrite(deserialized_graph_t &dgraph) {
 
     for (const auto &temp_attrs : op_attrs_) {
         auto iter = std::find(op_ids_.begin(), op_ids_.end(), temp_attrs.first);
-        if (iter == op_ids_.end()) {
-            BENCHDNN_PRINT(0, "graph: rewrite: no op id %zd in the graph.\n",
-                    temp_attrs.first);
-            SAFE(FAIL, WARN);
-        }
+        // `check_ids()` guarantees the op, and nothing is removed yet.
+        assert(iter != op_ids_.end());
         auto &temp_op = dgraph.ops_[std::distance(op_ids_.begin(), iter)];
         const auto attrs = parse_attrs(temp_attrs.second);
         for (const auto &new_attr : attrs) {
@@ -1889,10 +1886,12 @@ int flex_rewrite_t::op_kind_rewrite(deserialized_graph_t &dgraph) {
                 [&v](const deserialized_op_t &aop) {
             return aop.id_ == v.first;
         });
+        // `check_ids()` guarantees the op existed, so only a `remove_output`
+        // rewrite of an earlier entry could have erased it.
         if (it == dgraph.ops_.end()) {
             BENCHDNN_PRINT(0,
-                    "graph: rewrite: operation with ID `%zd` is not found in "
-                    "the graph\n",
+                    "graph: rewrite: operation with ID `%zd` is removed by "
+                    "another `--op-kind` rewrite\n",
                     v.first);
             SAFE(FAIL, WARN);
         }
@@ -2177,10 +2176,11 @@ int flex_rewrite_t::tensor_property_rewrite(deserialized_graph_t &dgraph) {
             }
         }
 
+        // `check_ids()` guarantees the tensor existed, so it was removed.
         if (!found_id) {
             BENCHDNN_PRINT(0,
-                    "graph: rewrite: tensor ID `%zd` is not found in the "
-                    "graph\n",
+                    "graph: rewrite: tensor ID `%zd` is removed by `--op-kind` "
+                    "rewrites\n",
                     v.first);
             SAFE(FAIL, WARN);
         }

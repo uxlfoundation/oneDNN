@@ -1898,15 +1898,17 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
     auto &aop = *op_it;
     const auto &kind = aop.kind_;
 
-    const bool is_unary_op = is_unary(kind);
+    // TypeCast is bypassed like a unary op: dropping it leaves its consumer with
+    // the source data type, which `--dt` is responsible to keep consistent.
+    const bool is_unary_op = is_unary(kind) || kind == "TypeCast";
     const bool is_binary_op = is_binary(kind);
     const bool is_select_op = kind == "Select";
 
     if (!is_unary_op && !is_binary_op && !is_select_op) {
         BENCHDNN_PRINT(0,
                 "graph: rewrite: removal of op with ID `%zd` (kind `%s`) is "
-                "not supported. Only unary, binary, and Select ops can be "
-                "removed.\n",
+                "not supported. Only unary, TypeCast, binary, and Select ops "
+                "can be removed.\n",
                 aop.id_, kind.c_str());
         SAFE(FAIL, WARN);
     }

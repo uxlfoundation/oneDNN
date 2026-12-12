@@ -170,10 +170,10 @@ Overrides operation kinds using `OP_ID:KIND` entries. Join multiple operation
 changes in one test with `+`, and use `,` for alternative tests. Kind
 substitution is supported for compatible binary and eltwise operations.
 
-Setting `KIND` to `undef` removes the operation. A removed unary operation is
-bypassed. For a binary or Select operation, the driver bypasses the data input
-produced by another operation; the Select condition is never bypassed. Removal
-fails if that input cannot be determined unambiguously.
+Setting `KIND` to `undef` removes the operation. A removed unary or TypeCast
+operation is bypassed. For a binary or Select operation, the driver bypasses
+the data input produced by another operation; the Select condition is never
+bypassed. Removal fails if that input cannot be determined unambiguously.
 
 Operations whose outputs are left unused after a removal drops their consumer
 are removed recursively, e.g. an index chain computing a mask condition. A

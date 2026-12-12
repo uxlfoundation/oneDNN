@@ -1900,7 +1900,10 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
 
     // TypeCast is bypassed like a unary op: dropping it leaves its consumer with
     // the source data type, which `--dt` is responsible to keep consistent.
-    const bool is_unary_op = is_unary(kind) || kind == "TypeCast";
+    // Static transpose and reshape are bypassed the same way, leaving the
+    // source shape to the consumer, and shape inference follows.
+    const bool is_unary_op = is_unary(kind) || kind == "TypeCast"
+            || kind == "StaticTranspose" || kind == "StaticReshape";
     const bool is_binary_op = is_binary(kind);
     const bool is_select_op = kind == "Select";
     const bool is_dropout_op = kind == "Dropout";
@@ -1908,8 +1911,9 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
     if (!is_unary_op && !is_binary_op && !is_select_op && !is_dropout_op) {
         BENCHDNN_PRINT(0,
                 "graph: rewrite: removal of op with ID `%zd` (kind `%s`) is "
-                "not supported. Only unary, TypeCast, binary, Select, and "
-                "Dropout ops can be removed.\n",
+                "not supported. Only unary, TypeCast, StaticTranspose, "
+                "StaticReshape, binary, Select, and Dropout ops can be "
+                "removed.\n",
                 aop.id_, kind.c_str());
         SAFE(FAIL, WARN);
     }

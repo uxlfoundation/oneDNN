@@ -387,6 +387,61 @@ struct key_desc_t {
     XE_DEFINE_DUMP()
 };
 
+// User-side activation layout tag (src for fwd/bwd_w, diff_dst for bwd_d) as
+// selected by init_tensor_layouts(): "abx" (NC[D]HW), "axb" (N[D]HWC),
+// "user" (strided) or a blocked tag. Note that format_kind::any is resolved
+// by then, so it maps to the layout chosen by the implementation. Lookup
+// table entries without a layout token ("any") match every layout; entries
+// with a token match that layout only and are preferred over generic ones.
+struct key_layout_t {
+    std::string layout = "any";
+
+    key_layout_t() = default;
+    key_layout_t(const std::string &layout) : layout(layout) {}
+    key_layout_t(const config_t &cfg)
+        : layout(cfg.prb().is_bwd_d
+                          ? cfg.dst_layout().user_unnormalized_tag()
+                          : cfg.src_layout().user_unnormalized_tag()) {}
+
+    bool operator==(const key_layout_t &other) const {
+        return layout == other.layout;
+    }
+
+    // A filter matches any layout when it is "any".
+    // Otherwise the layout must match exactly.
+    bool matches(const key_layout_t &other) const {
+        if (layout == "any") return true;
+        return layout == other.layout;
+    }
+
+    size_t get_hash() const { return std::hash<std::string>()(layout); }
+
+    void stringify(std::ostream &out) const {
+        if (layout != "any") out << layout;
+    }
+
+    // Optional trailing token after the desc.
+    // Absent (or the next token is a "key=value" blocking param) means "any".
+    void parse(std::istream &in) {
+        layout = "any";
+        in >> std::ws;
+        if (in.peek() == std::char_traits<char>::eof()) return;
+        auto saved = in.tellg();
+        std::string token;
+        in >> token;
+        if (token.find('=') != std::string::npos) {
+            in.clear();
+            in.seekg(saved);
+            return;
+        }
+        layout = token;
+    }
+
+    std::string str() const { return layout; }
+
+    XE_DEFINE_DUMP()
+};
+
 } // namespace
 
 class key_impl_t {
@@ -395,13 +450,14 @@ public:
 
     key_impl_t(const key_hw_t &hw, const key_fma_t &fma, const key_prop_t &prop,
             const key_type_info_t &type_info, const key_mb_t &mb,
-            const key_desc_t &desc)
+            const key_desc_t &desc, const key_layout_t &layout = key_layout_t())
         : hw_(hw)
         , fma_(fma)
         , prop_(prop)
         , type_info_(type_info)
         , mb_(mb)
-        , desc_(desc) {}
+        , desc_(desc)
+        , layout_(layout) {}
 
     const std::string &desc_str() const { return desc_.desc; }
 
@@ -429,24 +485,32 @@ public:
             if (!utils::one_of(ngen::ProductFamily::Unknown, f1, f2))
                 dist += large_dist;
         }
+        // Prefer entries tuned for the exact layout over generic ("any")
+        // ones. The penalty is larger than any realistic mb delta, but
+        // smaller than the family penalty above.
+        if (layout_.layout == "any" && other.layout_.layout != "any")
+            dist += (1 << 16);
         return dist;
     }
 
     bool operator==(const key_impl_t &other) const {
         return (hw_ == other.hw_) && (fma_ == other.fma_)
                 && (prop_ == other.prop_) && (type_info_ == other.type_info_)
-                && (mb_ == other.mb_) && (desc_ == other.desc_);
+                && (mb_ == other.mb_) && (desc_ == other.desc_)
+                && (layout_ == other.layout_);
     }
 
     bool matches(const key_impl_t &other) const {
         return hw_.matches(other.hw_) && fma_.matches(other.fma_)
                 && prop_.matches(other.prop_)
                 && type_info_.matches(other.type_info_)
-                && mb_.matches(other.mb_) && desc_.matches(other.desc_);
+                && mb_.matches(other.mb_) && desc_.matches(other.desc_)
+                && layout_.matches(other.layout_);
     }
 
     size_t get_hash() const {
-        return ir_utils::get_hash(hw_, fma_, prop_, type_info_, mb_, desc_);
+        return ir_utils::get_hash(
+                hw_, fma_, prop_, type_info_, mb_, desc_, layout_);
     }
 
     void stringify(std::ostream &out) const {
@@ -461,6 +525,10 @@ public:
         mb_.stringify(out);
         out << " ";
         desc_.stringify(out);
+        if (layout_.layout != "any") {
+            out << " ";
+            layout_.stringify(out);
+        }
     }
 
     void parse(std::istream &in) {
@@ -470,6 +538,7 @@ public:
         type_info_.parse(in);
         mb_.parse(in);
         desc_.parse(in);
+        layout_.parse(in);
     }
 
     std::string str(bool csv = false) const {
@@ -483,6 +552,7 @@ public:
         } else {
             oss << "," << mb_;
             oss << "," << desc_;
+            if (layout_.layout != "any") oss << "," << layout_.layout;
         }
         return oss.str();
     }
@@ -496,6 +566,7 @@ private:
     key_type_info_t type_info_;
     key_mb_t mb_;
     key_desc_t desc_;
+    key_layout_t layout_;
 };
 
 key_t::key_t(const config_t &cfg, bool make_filter) {
@@ -506,7 +577,8 @@ key_t::key_t(const config_t &cfg, bool make_filter) {
     auto type_info = key_type_info_t(cfg);
     auto mb = key_mb_t(cfg, prop.kind);
     auto desc = key_desc_t(prb.desc_str(/*print_mb=*/false));
-    auto impl = key_impl_t(hw, fma, prop, type_info, mb, desc);
+    auto layout = key_layout_t(cfg);
+    auto impl = key_impl_t(hw, fma, prop, type_info, mb, desc, layout);
     if (make_filter) impl = impl.to_filter();
     impl_ = std::make_shared<key_impl_t>(impl);
 }

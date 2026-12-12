@@ -156,8 +156,9 @@ floating-point data types; operation data type constraints still apply.
 
 Rewrites individual logical tensors. `ID` may identify an input or output of
 an operation. Use `+` to rewrite multiple tensors together and `,` to specify
-alternative rewrite sets. Every ID must exist in the graph, and the resulting
-data types must satisfy the operation schemas.
+alternative rewrite sets. Every ID must exist in the graph from the JSON file,
+and the resulting data types must satisfy the operation schemas. A data type
+set for a tensor that `--op-kind` removals leave out of the graph is ignored.
 
 The global and ID-based `--dt` forms are mutually exclusive within one set of
 driver settings.

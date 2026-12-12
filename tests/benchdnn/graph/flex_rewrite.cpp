@@ -2189,31 +2189,13 @@ int flex_rewrite_t::tensor_property_rewrite(deserialized_graph_t &dgraph) {
     return OK;
 }
 
+// IDs aren't checked here as `check_ids()` did it before op removals, and a
+// tensor gone with a removed op simply has nothing to rewrite.
 int flex_rewrite_t::dt_map_rewrite(deserialized_graph_t &dgraph) {
-    // check the IDs and data types in dt_map.
     for (const auto &v : dt_map_) {
         if (v.second == dnnl_data_type_undef) return OK;
-
-        bool found_id = false;
-        for (auto &aop : dgraph.ops_) {
-            for (auto &lt : aop.in_lts_) {
-                if (lt.id_ == v.first) found_id = true;
-            }
-
-            for (auto &lt : aop.out_lts_) {
-                if (lt.id_ == v.first) found_id = true;
-            }
-        }
-
-        if (!found_id) {
-            BENCHDNN_PRINT(0,
-                    "graph: rewrite: ID `%zd` is not found in the graph\n",
-                    v.first);
-            SAFE(FAIL, WARN);
-        }
     }
 
-    // rewrite
     for (const auto &v : dt_map_) {
         const std::string str_dt(dt2str(v.second));
         for (auto &aop : dgraph.ops_) {

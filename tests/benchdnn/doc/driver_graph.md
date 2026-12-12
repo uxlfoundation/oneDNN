@@ -182,6 +182,12 @@ Operations whose outputs are left unused after a removal drops their consumer
 are removed recursively, e.g. an index chain computing a mask condition. A
 tensor listed in `output_ports` keeps its producer.
 
+Setting `KIND` to `remove_output:LT_ID` removes the output logical tensor
+`LT_ID` from the operation, e.g. SoftMax statistics to turn a training graph
+into an inference one. Only the last output, other than the first one, can be
+removed, and it may be consumed by `End` operations only, which are removed
+along with it.
+
 ``` sh
 # Run the same graph as Add, Divide, Maximum, and Subtract alternatives.
 ./benchdnn --mode=C --graph \

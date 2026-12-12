@@ -1852,6 +1852,16 @@ int flex_rewrite_t::op_kind_rewrite(deserialized_graph_t &dgraph) {
             continue;
         }
 
+        static const std::string remove_output_prefix = "remove_output:";
+        if (v.second.compare(
+                    0, remove_output_prefix.size(), remove_output_prefix)
+                == 0) {
+            SAFE(remove_op_output(dgraph, it,
+                         v.second.substr(remove_output_prefix.size())),
+                    WARN);
+            continue;
+        }
+
         auto &aop = *it;
         auto op_driver = aop.opkind2driver();
 
@@ -2008,6 +2018,72 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
 
     // Remove the op from the graph.
     dgraph.ops_.erase(op_it);
+
+    return OK;
+}
+
+int flex_rewrite_t::remove_op_output(deserialized_graph_t &dgraph,
+        std::vector<deserialized_op_t>::iterator op_it,
+        const std::string &lt_id_str) {
+    auto &aop = *op_it;
+
+    if (lt_id_str.empty()
+            || lt_id_str.find_first_not_of("0123456789") != std::string::npos) {
+        BENCHDNN_PRINT(0,
+                "graph: rewrite: output removal of op with ID `%zd` failed. "
+                "`%s` is not a logical tensor ID.\n",
+                aop.id_, lt_id_str.c_str());
+        SAFE(FAIL, WARN);
+    }
+    const size_t lt_id = std::stoull(lt_id_str);
+
+    const auto out_it = std::find_if(aop.out_lts_.begin(), aop.out_lts_.end(),
+            [lt_id](const deserialized_lt_t &lt) { return lt.id_ == lt_id; });
+    if (out_it == aop.out_lts_.end()) {
+        BENCHDNN_PRINT(0,
+                "graph: rewrite: output removal of op with ID `%zd` failed. "
+                "Logical tensor `%zd` is not an output of the op.\n",
+                aop.id_, lt_id);
+        SAFE(FAIL, WARN);
+    }
+    // Op outputs are positional, so only the trailing one can go without
+    // changing the meaning of the rest, and output 0 is the op result itself.
+    if (out_it == aop.out_lts_.begin()
+            || std::next(out_it) != aop.out_lts_.end()) {
+        BENCHDNN_PRINT(0,
+                "graph: rewrite: output removal of op with ID `%zd` failed. "
+                "Only the last output, other than the first one, can be "
+                "removed.\n",
+                aop.id_);
+        SAFE(FAIL, WARN);
+    }
+
+    const auto consumes_lt = [lt_id](const deserialized_op_t &other_op) {
+        return std::any_of(other_op.in_lts_.begin(), other_op.in_lts_.end(),
+                [lt_id](const deserialized_lt_t &lt) {
+            return lt.id_ == lt_id;
+        });
+    };
+    const bool has_data_consumer = std::any_of(dgraph.ops_.begin(),
+            dgraph.ops_.end(), [&](const deserialized_op_t &other_op) {
+        return other_op.kind_ != "End" && consumes_lt(other_op);
+    });
+    if (has_data_consumer) {
+        BENCHDNN_PRINT(0,
+                "graph: rewrite: output removal of op with ID `%zd` failed. "
+                "Logical tensor `%zd` is consumed by another op.\n",
+                aop.id_, lt_id);
+        SAFE(FAIL, WARN);
+    }
+
+    aop.out_lts_.erase(out_it);
+    // `End` only marks the tensor as a graph output, which it stops being.
+    dgraph.ops_.erase(std::remove_if(dgraph.ops_.begin(), dgraph.ops_.end(),
+                              [&](const deserialized_op_t &other_op) {
+        return other_op.kind_ == "End" && consumes_lt(other_op);
+    }),
+            dgraph.ops_.end());
+    dgraph.remove_output_port(lt_id);
 
     return OK;
 }

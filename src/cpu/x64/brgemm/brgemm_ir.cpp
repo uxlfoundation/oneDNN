@@ -732,9 +732,13 @@ void emit_post_ops_stage(ir::ir_t &ir, const conf_t &cfg,
             // offset at JIT time (`calculate_*_partial()`), and gets them
             // wrong for an offset outside the block. So a block that is not
             // at the pointers gets its address in its own register. A sum
-            // post-op reads the previous value from the same address.
-            ir::vreg_t blk_ptr = regs.advancing.store_ptr;
-            if (blk.bd_start != 0 || blk.ld_start != 0) {
+            // post-op reads the previous value from the same address. Other
+            // post-ops read no address and get none.
+            const bool needs_blk_ptr = ir::inject_postops_needs_base_ptr(
+                    cfg.output.post_ops, cfg.output.dst_md);
+            ir::vreg_t blk_ptr = needs_blk_ptr ? regs.advancing.store_ptr
+                                               : ir::vreg_t::none;
+            if (needs_blk_ptr && (blk.bd_start != 0 || blk.ld_start != 0)) {
                 blk_ptr = ir.new_gpr();
                 ir.mov_reg(blk_ptr, regs.advancing.store_ptr);
                 ir.add_imm(blk_ptr,

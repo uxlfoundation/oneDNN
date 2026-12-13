@@ -36,6 +36,11 @@
 --brgemm-attr=,use_uker:1
 --batch=shapes_2d_no_tail_bf16
 
+## bf16:post-ops on shapes with N tails
+--bs=1
+--bia_dt=f32
+17x32:32x15 17x32:32x40
+
 # f8
 --reset
 --beta=0,1

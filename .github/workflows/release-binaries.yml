@@ -180,33 +180,18 @@ jobs:
           image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           platforms: riscv64
 
-      - name: Install build tools and cross compiler
-        run: |
-          sudo apt-get update --snapshot="$APT_SNAPSHOT"
-          sudo apt-get install -y --snapshot="$APT_SNAPSHOT" \
-            "gcc-14-riscv64-linux-gnu=$GCC_PACKAGE_VERSION" \
-            "g++-14-riscv64-linux-gnu=$GCC_PACKAGE_VERSION"
-          pipx install ninja==1.13.2
-
-      - name: Report build environment
-        run: |
-          riscv64-linux-gnu-gcc-14 --version
-          riscv64-linux-gnu-g++-14 --version
-          riscv64-linux-gnu-ld --version
-          cmake --version
-          ninja --version
-          dpkg-query --show --showformat='${binary:Package}=${Version}\n' \
-            gcc-14-riscv64-linux-gnu g++-14-riscv64-linux-gnu \
-            binutils-riscv64-linux-gnu \
-            libc6-riscv64-cross libc6-dev-riscv64-cross \
-            linux-libc-dev-riscv64-cross \
-            libgcc-s1-riscv64-cross libgcc-14-dev-riscv64-cross \
-            libstdc++6-riscv64-cross libstdc++-14-dev-riscv64-cross \
-            libgomp1-riscv64-cross
-
+      # Keep the snapshot's binutils packages isolated from runner image updates.
       - name: Build and test
-        working-directory: oneDNN
-        run: ../ci/.github/automation/release/build.sh "$GITHUB_WORKSPACE/$PKG_NAME"
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
+            -v /etc/ssl/certs/ca-certificates.crt:/tmp/runner-ca.crt:ro \
+            -w "$GITHUB_WORKSPACE/oneDNN" \
+            -e APT_SNAPSHOT -e GCC_PACKAGE_VERSION -e CMAKE_TOOLCHAIN_FILE \
+            -e COMPILER -e CPU_RUNTIME -e GPU_RUNTIME -e CTEST_INCLUDE_REGEX \
+            -e QEMU_CPU -e QEMU_LD_PREFIX \
+            ubuntu:24.04@sha256:9c7f200c07e3d4a03e7249d2c16bf66a51120fb876aa2242cf31451412543289 \
+            ../ci/.github/automation/release/build_rv64.sh "$GITHUB_WORKSPACE/$PKG_NAME"
 
       - name: Package
         run: tar -czf "$PKG_NAME.tar.gz" "$PKG_NAME"

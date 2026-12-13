@@ -444,7 +444,8 @@ struct DNNL_API ir_t {
     // leading elements are valid, `preloaded_rhs` which right-hand-side
     // arguments are already in registers, and `use_workspace` whether the
     // allocator provides the workspace registers or the injector picks them
-    // itself (see `inject_postops_args_t`).
+    // itself (see `inject_postops_args_t`). `base_ptr` can be `none` when
+    // `inject_postops_needs_base_ptr()` is false.
     void inject_postops(const std::vector<vreg_t> &acc, vreg_t base_ptr,
             const std::vector<dim_t> &out_byte_off, int n_elems,
             const std::vector<vreg_t> &preloaded_rhs = {},

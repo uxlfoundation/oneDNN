@@ -124,6 +124,14 @@ std::vector<data_type_t> preloaded_rhs_dts(
 DNNL_API int n_inject_postops_workspace_vecs(
         cpu_isa_t isa, const post_ops_t &post_ops);
 
+// Returns true if an `inject_postops` operation for `post_ops` needs its
+// `base_ptr`: a sum post-op reads the previous destination value through it,
+// and a binary or prelu post-op whose right-hand side is not a scalar
+// (`any_binary_postop_rhs_non_scalar_broadcast()`) computes the position of
+// that right-hand side from it. Otherwise the operation can take `none`.
+bool inject_postops_needs_base_ptr(
+        const post_ops_t &post_ops, const memory_desc_t &dst_md);
+
 // Interfaces marked with DNNL_API are exported for testing purposes only.
 struct postops_injector_t {
     // gen                - generator the injected post-op code is emitted into
@@ -165,7 +173,8 @@ struct postops_injector_t {
     // register indices). For binary and sum post-ops, `base_phys` and
     // `out_byte_off` give each accumulator's output address: binary reaches its
     // right-hand-side argument through it, sum reads the previous destination
-    // value from it. `base_phys` is -1 for a chain that needs neither.
+    // value from it. `base_phys` is -1 only when
+    // `inject_postops_needs_base_ptr()` is false.
     // `n_elems` is the number of valid leading elements in each accumulator:
     // `tail_elems` for a partially filled accumulator, the vector length
     // otherwise. `preloaded_rhs_phys` holds the physical vec register of each
@@ -193,10 +202,12 @@ private:
     bool with_eltwise_ = false;
     // Whether the chain has a sum post-op.
     bool with_sum_ = false;
-    // Whether any post-op needs the per-accumulator destination address: binary
-    // and prelu to reach their right-hand-side argument, sum to read the
-    // previous destination value.
+    // Whether the chain has a binary, prelu, or sum post-op, the post-ops that
+    // `inject()` passes right-hand-side arguments to.
     bool needs_rhs_args_ = false;
+    // Whether a post-op needs the base pointer
+    // (`inject_postops_needs_base_ptr()`).
+    bool needs_base_ptr_ = false;
     // Data type of each right-hand-side argument the injector can take in a
     // register, `undef` for the others (`get_preloadable_rhs_arg_dts()`).
     std::vector<data_type_t> preloadable_rhs_arg_dts_;

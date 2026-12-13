@@ -328,7 +328,8 @@ void emit(backend_t &be, const ir_t &ir, const reg_alloc_result_t &alloc,
                 acc_phys.reserve(args.acc.size());
                 for (vreg_t v : args.acc)
                     acc_phys.push_back(vec_use(v));
-                // An eltwise-only chain has no base pointer.
+                // A chain that reads no output address can have no base
+                // pointer (`inject_postops_needs_base_ptr()`).
                 const int base_phys = args.base_ptr == vreg_t::none
                         ? -1
                         : gpr_use(args.base_ptr).getIdx();

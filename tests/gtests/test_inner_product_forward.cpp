@@ -14,6 +14,8 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <unordered_map>
+
 #include "dnnl_test_common.hpp"
 #include "gtest/gtest.h"
 
@@ -264,13 +266,96 @@ INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardZeroDim,
                 memory::format_tag::any, memory::format_tag::any,
                 EXPAND_SIZES_2D(0, 32, 48, 6, 6)}));
 
+class inner_product_zero_channels_t : public ::testing::TestWithParam<bool> {
+protected:
+    void check_output(const post_ops &ops, std::vector<float> dst,
+            const std::vector<float> &expected,
+            std::vector<float> binary_rhs = {}) {
+        using dt = memory::data_type;
+        using tag = memory::format_tag;
+        const auto eng = get_test_engine();
+        auto strm = make_stream(eng);
+        const auto src_md = memory::desc({2, 0}, dt::f32, tag::nc);
+        const auto weights_md = memory::desc({4, 0}, dt::f32, tag::oi);
+        const auto dst_md = memory::desc({2, 4}, dt::f32, tag::nc);
+        const auto bias_md = GetParam() ? memory::desc({4}, dt::f32, tag::x)
+                                        : memory::desc();
+        primitive_attr attr;
+        attr.set_post_ops(ops);
+        const auto pd = inner_product_forward::primitive_desc(eng,
+                prop_kind::forward_inference, src_md, weights_md, bias_md,
+                dst_md, attr);
+
+        std::vector<float> bias {-4.f, -2.f, 1.f, 4.f};
+        std::unordered_map<int, memory> args {
+                {DNNL_ARG_SRC, memory(pd.src_desc(), eng)},
+                {DNNL_ARG_WEIGHTS, memory(pd.weights_desc(), eng)},
+                {DNNL_ARG_DST, memory(pd.dst_desc(), eng, dst.data())}};
+        if (GetParam()) {
+            args.emplace(
+                    DNNL_ARG_BIAS, memory(pd.bias_desc(), eng, bias.data()));
+        }
+        if (!binary_rhs.empty()) {
+            args.emplace(DNNL_ARG_ATTR_MULTIPLE_POST_OP(0) | DNNL_ARG_SRC_1,
+                    memory({{1, 4}, dt::f32, tag::nc}, eng, binary_rhs.data()));
+        }
+        inner_product_forward(pd).execute(strm, args);
+        strm.wait();
+
+        ASSERT_EQ(dst.size(), expected.size());
+        for (size_t i = 0; i < dst.size(); ++i)
+            EXPECT_FLOAT_EQ(dst[i], expected[i]) << "dst[" << i << "]";
+    }
+};
+
+CPU_TEST_P(inner_product_zero_channels_t, WritesZeroOrBias) {
+    const auto expected = GetParam()
+            ? std::vector<float> {-4, -2, 1, 4, -4, -2, 1, 4}
+            : std::vector<float>(8, 0);
+    check_output(post_ops(), std::vector<float>(8, -123), expected);
+}
+
+CPU_TEST_P(inner_product_zero_channels_t, AppliesSumThenRelu) {
+    post_ops ops;
+    ops.append_sum(0.5f);
+    ops.append_eltwise(algorithm::eltwise_relu, 0.f, 0.f);
+    const auto expected = GetParam()
+            ? std::vector<float> {0, 0, 3, 2, 0, 0, 0, 5}
+            : std::vector<float> {0, 1, 2, 0, 2, 0, 0, 1};
+    check_output(ops, {-2, 2, 4, -4, 4, -4, -4, 2}, expected);
+}
+
+CPU_TEST_P(inner_product_zero_channels_t, AppliesBinaryAdd) {
+    using dt = memory::data_type;
+    using tag = memory::format_tag;
+    post_ops ops;
+    ops.append_binary(algorithm::binary_add, {{1, 4}, dt::f32, tag::nc});
+    const auto expected = GetParam()
+            ? std::vector<float> {-3, -4, 4, 0, -3, -4, 4, 0}
+            : std::vector<float> {1, -2, 3, -4, 1, -2, 3, -4};
+    check_output(ops, std::vector<float>(8, -123), expected, {1, -2, 3, -4});
+}
+
+CPU_INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardZeroChannels,
+        inner_product_zero_channels_t, ::testing::Bool());
+
+CPU_INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardZeroChannelsSpatial,
+        inner_product_test_float,
+        ::testing::Values(inprod_test_params_float {prop_kind::forward,
+                memory::format_tag::any, memory::format_tag::any,
+                memory::format_tag::any, memory::format_tag::any,
+                EXPAND_SIZES_2D(2, 0, 48, 6, 6)}));
+
+GPU_INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardZeroChannelsEF,
+        inner_product_test_float,
+        ::testing::Values(inprod_test_params_float {prop_kind::forward,
+                memory::format_tag::any, memory::format_tag::any,
+                memory::format_tag::any, memory::format_tag::any,
+                EXPAND_SIZES_2D(2, 0, 48, 6, 6), true,
+                dnnl_invalid_arguments}));
+
 INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardEF, inner_product_test_float,
         ::testing::Values(
-                inprod_test_params_float {prop_kind::forward,
-                        memory::format_tag::any, memory::format_tag::any,
-                        memory::format_tag::any, memory::format_tag::any,
-                        EXPAND_SIZES_2D(2, 0, 48, 6, 6), true,
-                        dnnl_invalid_arguments},
                 inprod_test_params_float {prop_kind::forward,
                         memory::format_tag::any, memory::format_tag::any,
                         memory::format_tag::any, memory::format_tag::any,

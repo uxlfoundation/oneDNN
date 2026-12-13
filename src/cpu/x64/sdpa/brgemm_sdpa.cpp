@@ -52,6 +52,10 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
             VERBOSE_SHAPE_RESTRICTION
             ": qry(%d) key(%d) val(%d) and dst(%d) must be 4d",
             qry_mdw.ndims(), key_mdw.ndims(), val_mdw.ndims(), dst_mdw.ndims());
+    VDISPATCH_SDPA(!qry_mdw.has_zero_dim(), VERBOSE_EMPTY_TENSOR, "qry");
+    VDISPATCH_SDPA(!key_mdw.has_zero_dim(), VERBOSE_EMPTY_TENSOR, "key");
+    VDISPATCH_SDPA(!val_mdw.has_zero_dim(), VERBOSE_EMPTY_TENSOR, "val");
+    VDISPATCH_SDPA(!dst_mdw.has_zero_dim(), VERBOSE_EMPTY_TENSOR, "dst");
     VDISPATCH_SDPA(
             utils::everyone_is(true, qry_mdw.is_plain(), key_mdw.is_plain(),
                     val_mdw.is_plain(), dst_mdw.is_plain()),
@@ -102,6 +106,8 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
         VDISPATCH_SDPA(mask_mdw.ndims() == sdpa_pd_t::ndims,
                 VERBOSE_SHAPE_RESTRICTION ": attn_mask(%d) must be 4d",
                 mask_mdw.ndims());
+        VDISPATCH_SDPA(
+                !mask_mdw.has_zero_dim(), VERBOSE_EMPTY_TENSOR, "attn_mask");
         VDISPATCH_SDPA(mask_mdw.is_plain(), VERBOSE_UNSUPPORTED_TAG);
         VDISPATCH_SDPA(utils::one_of(mask_mdw.dims()[mask_q_index],
                                desc()->queries(), 1),

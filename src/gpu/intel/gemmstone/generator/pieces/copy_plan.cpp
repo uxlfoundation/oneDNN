@@ -4239,14 +4239,17 @@ void CopyPlan::materializeTemps(const GRFAllocator &grfAllocator, const FlagAllo
     auto groupInstructions = [&](std::vector<bool> &joined, CopyRange &range) {
         range = {};
         joined.assign(joined.size(), false);
-
-        for (auto &i: insns) {
-            if (i.phase < minPhaseTemp || i.phase > maxPhaseTemp)
-                continue;
-            for (auto j = i.range.start; j < i.range.end; j++)
+        auto joinRange = [&](const CopyRange &r) {
+            for (auto j = r.start; j < r.end; j++)
                 joined[j] = true;
-            range |= i.range;
-        }
+            range |= r;
+        };
+        for (const auto &i: insns)
+            if (i.phase >= minPhaseTemp && i.phase <= maxPhaseTemp)
+                joinRange(i.range);
+        for (const auto &t: temps)
+            if (t.phaseMax >= minPhaseTemp && t.phaseMin <= maxPhaseTemp)
+                joinRange(t.range);
     };
 
     CopyRange range0;

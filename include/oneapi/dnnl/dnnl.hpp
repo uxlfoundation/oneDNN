@@ -3079,6 +3079,7 @@ struct memory : public handle<dnnl_memory_t> {
         /// - Offsets buffer: [1, 4, 9] (cumulative token counts)
         ///
         /// `astrides` are in elements and in `adims` order.
+        ///
         /// @note
         ///     `astrides[0]` must be #DNNL_VARIABLE_DIM_VAL.
         ///     One of the other two strides must be 1, and the other one must

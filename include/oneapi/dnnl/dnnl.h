@@ -1225,6 +1225,7 @@ dnnl_status_t DNNL_API dnnl_memory_desc_create_with_packed_encoding(
 /// - Offsets buffer: [1, 4, 9] (cumulative token counts)
 ///
 /// `strides` are in elements and in `dims` order.
+///
 /// @note
 ///     `strides[0]` must be #DNNL_VARIABLE_DIM_VAL.
 ///     One of the other two strides must be 1, and the other one must be the

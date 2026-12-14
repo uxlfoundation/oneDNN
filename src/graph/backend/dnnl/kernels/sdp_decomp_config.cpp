@@ -128,6 +128,46 @@ impl::status_t sdp_decomp_config_t::construct_params(
 
     // Record the ops inside of SDP pattern for later usage
     CHECK(record_sdp_ops(sg, quantized));
+
+    // The kernel executes no ops after the second matmul and writes its output
+    // straight into the partition output. Layout ops after it are correct only
+    // if the fusion passes encoded them into the matmul output strides.
+    memory::desc mm2_dst_md
+            = make_dnnl_memory_desc(sdp_op[4]->get_output_logical_tensor(0));
+    std::shared_ptr<value_t> cur_val = sdp_op[4]->get_output_value(0);
+    while (!cur_val->get_consumers().empty()) {
+        VCHECK_SDP_DECOMP(cur_val->get_consumers().size() == 1,
+                status::unimplemented,
+                "second matmul output has more than one consumer");
+        const auto &op = cur_val->get_consumers()[0].get_op();
+        if (op.get_kind() == op_kind::_transpose) {
+            auto order = op.get_attr<std::vector<int64_t>>(op_attr::order);
+            // `permute_axes` moves dim `i` to `perm[i]`, so a transpose takes
+            // the inverse of its `order`.
+            std::vector<int> perm(order.size());
+            for (size_t i = 0; i < order.size(); i++) {
+                if (order[i] < 0) order[i] += mm2_dst_md.get_ndims();
+                perm[order[i]] = static_cast<int>(i);
+            }
+            mm2_dst_md = mm2_dst_md.permute_axes(perm);
+        } else if (op.get_kind() == op_kind::_reshape) {
+            mm2_dst_md = mm2_dst_md.reshape(
+                    ltw(op.get_output_logical_tensor(0)).vdims(),
+                    /* allow_empty = */ true);
+            VCHECK_SDP_DECOMP(mm2_dst_md, status::unimplemented,
+                    "second matmul output can't be reshaped in place");
+        } else {
+            VCHECK_SDP_DECOMP(false, status::unimplemented,
+                    "unsupported op %s after second matmul",
+                    op_t::kind2str(op.get_kind()).c_str());
+        }
+        cur_val = op.get_output_value(0);
+    }
+    VCHECK_SDP_DECOMP(
+            mm2_dst_md == make_dnnl_memory_desc(cur_val->get_logical_tensor()),
+            status::unimplemented,
+            "second matmul output layout mismatches partition output");
+
     const dim_t last_dim = ndims - 1, second_last_dim = ndims - 2;
 
     // Update SDPA input params. Sequence length for query and key/value are

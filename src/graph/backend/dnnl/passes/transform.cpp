@@ -4230,14 +4230,22 @@ impl::status_t fuse_dst_transpose_to_predecessor(
         auto &consumer = transpose_op->get_output_value(0)
                                  ->get_consumers()[0]
                                  .get_op();
-        if (is_layout_reorder(&consumer)) {
-            value_ptr reorder_out_val = consumer.get_output_value(0);
-            if (ltw(reorder_out_val->get_logical_tensor()).layout_type()
-                    == layout_type::strided) {
-                expected_stride
-                        = ltw(reorder_out_val->get_logical_tensor()).vstrides();
-                rewriter.fuse_op_to_predecessor(consumer.shared_from_this());
-            }
+        const auto consumer_out_lt
+                = consumer.get_output_value(0)->get_logical_tensor();
+        const bool is_strided_consumer_out
+                = ltw(consumer_out_lt).layout_type() == layout_type::strided;
+        const bool fuse_reorder
+                = is_layout_reorder(&consumer) && is_strided_consumer_out;
+        if (fuse_reorder) {
+            expected_stride = ltw(consumer_out_lt).vstrides();
+        } else if (consumer.get_kind() == op_kind::_reshape
+                && is_strided_consumer_out) {
+            // A reshape doesn't move data, so the transpose output must have
+            // the layout that the reshape output has in transpose dims.
+            const auto reshaped_md = make_dnnl_memory_desc(consumer_out_lt)
+                                             .reshape(ltw(out_lt).vdims(),
+                                                     /* allow_empty = */ true);
+            if (reshaped_md) expected_stride = reshaped_md.get_strides();
         }
         dnnl::memory::desc out_md {ltw(out_lt).vdims(),
                 static_cast<dnnl::memory::data_type>(ltw(out_lt).data_type()),
@@ -4250,6 +4258,8 @@ impl::status_t fuse_dst_transpose_to_predecessor(
                         == dnnl::memory::format_tag::adbc) {
             break;
         }
+        if (fuse_reorder)
+            rewriter.fuse_op_to_predecessor(consumer.shared_from_this());
         const auto &strides = expected_out_md.get_strides();
         in_val->set_strides(strides);
         if (in_val->get_producer().get_kind() == op_kind::_matmul) {

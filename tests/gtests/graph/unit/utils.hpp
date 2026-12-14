@@ -1009,7 +1009,8 @@ inline void construct_dnnl_float_MHA(dnnl::impl::graph::graph_t *agraph,
 inline void construct_select_float_MHA(dnnl::impl::graph::graph_t *agraph,
         impl::data_type_t dtype = impl::data_type::f32, int batch_size = 1,
         int seq_len = 128, int num_head = 12, int head_dim = 768,
-        bool transpose = false, bool distil = true, bool gpt = false) {
+        bool transpose = false, bool distil = true, bool gpt = false,
+        const dims &condition_shape = {}) {
     using namespace dnnl::impl::graph;
     using namespace dnnl::graph::tests;
 
@@ -1051,8 +1052,10 @@ inline void construct_select_float_MHA(dnnl::impl::graph::graph_t *agraph,
     auto fscore_div_out = unit::utils::logical_tensor_init(
             lt_id++, MATMUL_QK_OUTPUT_SHAPE, dtype);
 
-    auto condition_input = unit::utils::logical_tensor_init(
-            lt_id++, EXTENDED_ATTENTION_MASK_SHAPE, impl::data_type::boolean);
+    auto condition_input = unit::utils::logical_tensor_init(lt_id++,
+            condition_shape.empty() ? EXTENDED_ATTENTION_MASK_SHAPE
+                                    : condition_shape,
+            impl::data_type::boolean);
     auto select_other_input
             = unit::utils::logical_tensor_init(lt_id++, CONST_SHAPE, dtype);
     auto select_output = unit::utils::logical_tensor_init(

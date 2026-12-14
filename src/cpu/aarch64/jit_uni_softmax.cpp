@@ -160,8 +160,8 @@ struct jit_softmax_dense_kernel_t : public kernel_t, public jit_generator_t {
 
     enum class op_t : unsigned { max, sum };
     void get_horizontal_op(const TReg &v, op_t op);
-    void handle_inf_as_zero(const TReg &cleaned_sum, const TReg &original_sum,
-            const TReg &tmp_vec);
+    void handle_inf_as_zero(const TReg &reciprocal_sum,
+            const TReg &original_sum, const TReg &tmp_vec);
     void masked_fadd(const TReg &dst, const TReg &src, bool is_tail);
 
     void accumulate_vmax();
@@ -414,19 +414,51 @@ void jit_softmax_dense_kernel_t<isa>::accumulate_vmax() {
 
 template <>
 void jit_softmax_dense_kernel_t<sve>::handle_inf_as_zero(
-        const TReg &cleaned_sum, const TReg &original_sum,
+        const TReg &reciprocal_sum, const TReg &original_sum,
         const TReg &tmp_vec) {
     if (!is_inf_as_zero_) { return; }
 
-    // vmax starts at -FLT_MAX. For an all -inf row it stays there,
-    // so every difference is -inf. The exp injector clamps these
+    // vmax starts at -FLT_MAX. For an all -Inf row it stays there,
+    // so every difference is -Inf. The exp injector clamps these
     // values and returns tiny positive numbers, leaving a tiny sum.
-    // A row with a finite value and no NaN or +inf has a maximum
+    //
+    // A row with a finite value and no NaN or +Inf has a maximum
     // attained by an input, which contributes exp(0) = 1.
     // Clear the reciprocal when the original row sum is below 0.5.
+    //
+    // A row with +Inf or NaN is likely an error and we should
+    // propagate a bad value rather than zero it.
+    //
+    // Examples:
+    // All -Inf:
+    //     src                = [    -Inf,     -Inf,     -Inf,     -Inf]
+    //     max                = [-FLT_MAX, -FLT_MAX, -FLT_MAX, -FLT_MAX]
+    //     exp(src - max)     = [    tiny,     tiny,     tiny,     tiny]
+    //     sum reduce and dup = [   small,    small,    small,    small]
+    //     reciprocal sum     = [     big,      big,      big,      big]
+    //     zero reciprocal sum where original sum < 0.5
+    //                        = [       0,        0,        0,        0]  ; (zeroed)
+    //
+    // Some -Inf: a, and b are finite where b >= a:
+    //     src                = [    -Inf,     -Inf,        a,        b]
+    //     max                = [      b,         b,        b,        b]
+    //     exp(src - max)     = [   tiny,      tiny,        c,        1]  ;  c  = exp(a - b)
+    //     sum reduce and dup = [      d,        d,         d,        d]  ;  d ~= 1 + c
+    //     reciprocal sum     = [      f,        f,         f,        f]  ;  f ~= 1 / d
+    //     zero reciprocal sum where original sum < 0.5
+    //                        = [      f,        f,         f,        f]  ; (unchanged)
+    //
+    // Some +Inf and/or NaN
+    //     src                = [   -Inf,     +Inf,         a,      NaN]
+    //     max                = [   NaN,       NaN,       NaN,      NaN]
+    //     exp(src - max)     = [   NaN,       NaN,       NaN,      NaN]
+    //     sum reduce and dup = [   NaN,       NaN,       NaN,      NaN]
+    //     reciprocal sum     = [   NaN,       NaN,       NaN,      NaN]
+    //     zero reciprocal sum where original sum < 0.5
+    //                        = [   NaN,       NaN,       NaN,      NaN]  ; (propagate NaN)
     fdup(tmp_vec.s, 0.5);
     fcmlt(p_tmp.s, P_ALL_ONE / T_z, original_sum.s, tmp_vec.s);
-    mov(cleaned_sum.s, p_tmp / T_m, 0);
+    mov(reciprocal_sum.s, p_tmp / T_m, 0);
 }
 
 template <>

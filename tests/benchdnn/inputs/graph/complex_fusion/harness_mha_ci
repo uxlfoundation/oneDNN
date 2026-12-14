@@ -103,3 +103,5 @@
 --reset --tensor-property=18:host_scalar+21:host_scalar --op-attrs=3:mask:0 --in-shapes=1:scalar+18:scalar+21:scalar+0:2x2x8x1x64 --case=complex_fusion/mha/gqa-dynamic-fp8-bf16.json
 # Mask with a non-unit stride along keys
 --reset --in-shapes=5:1x1x384x384*abdc --case=complex_fusion/mha/sdpa-plain-simplified-f32.json
+# Query heads starting at an address not aligned to a dword
+--reset --in-shapes=1:1x12x49x32*28620x45x540x1+2:1x12x49x32+3:1x12x49x32+5:1x1x49x49 --case=complex_fusion/mha/sdpa-plain-simplified-f16-f32.json

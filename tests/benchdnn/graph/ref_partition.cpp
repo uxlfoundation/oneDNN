@@ -649,8 +649,11 @@ int ref_partition_t::check_partition_total_size(
                 = has_bench_mode_modifier(mode_modifier_t::no_ref_memory)
                 ? 0
                 : new_mem_req;
-        const bool fits_device_ram = total_gpu_req <= benchdnn_device_limit;
-        SAFE(check_memory_fit(fits_device_ram, total_gpu_req,
+        // Mapped host buffers are live together with device allocations.
+        const size_t device_peak_req = total_gpu_req
+                + graph_mem_req.get_mapped_mem_req() + new_mapped_mem_req;
+        const bool fits_device_ram = device_peak_req <= benchdnn_device_limit;
+        SAFE(check_memory_fit(fits_device_ram, device_peak_req,
                      benchdnn_device_limit, GPU_REQ, res),
                 WARN);
 
@@ -722,8 +725,12 @@ int ref_partition_t::check_partition_total_size(
     // GPU mem size check.
     if (is_gpu()) {
         size_t total_gpu_req = graph_mem_req.get_mem_req(GPU_REQ) + new_gpu_req;
-        const bool fits_device_ram = total_gpu_req <= benchdnn_device_limit;
-        SAFE(check_memory_fit(fits_device_ram, total_gpu_req,
+        // Mapped host buffers are live together with device allocations.
+        const size_t device_peak_req = total_gpu_req
+                + graph_mem_req.get_mapped_mem_req()
+                + check_mem_size_args.total_size_mapped;
+        const bool fits_device_ram = device_peak_req <= benchdnn_device_limit;
+        SAFE(check_memory_fit(fits_device_ram, device_peak_req,
                      benchdnn_device_limit, GPU_REQ, res),
                 WARN);
 

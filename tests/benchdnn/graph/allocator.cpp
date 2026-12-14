@@ -39,14 +39,16 @@ bool check_memory_size(size_t size) {
     auto &graph_mem_req = graph_memory_req_args_t::get_instance();
     if (is_gpu()) {
         size_t benchdnn_device_limit = get_benchdnn_device_limit();
-        size_t total_gpu_req = graph_mem_req.get_mem_req(GPU_REQ) + size;
+        // Mapped host buffers are live together with device allocations.
+        size_t total_gpu_req = graph_mem_req.get_mem_req(GPU_REQ)
+                + graph_mem_req.get_mapped_mem_req() + size;
         const bool fits_device_ram = total_gpu_req <= benchdnn_device_limit;
 
         if (!fits_device_ram) {
             BENCHDNN_PRINT(2,
                     "[CHECK_MEM]: Not enough device RAM for a problem. "
-                    "Allocation of size %g GB doesn't fit allocation limit of "
-                    "%g GB. \n",
+                    "Total requested size %g GB doesn't fit device RAM limit "
+                    "of %g GB. \n",
                     GB(total_gpu_req), GB(benchdnn_device_limit));
             return false;
         }
@@ -58,9 +60,9 @@ bool check_memory_size(size_t size) {
         bool fits_cpu_ram = total_cpu_req <= benchdnn_cpu_limit;
         if (!fits_cpu_ram) {
             BENCHDNN_PRINT(2,
-                    "[CHECK_MEM]: Not enough CPU RAM for a problem. Allocation "
-                    "of "
-                    "size %g GB doesn't fit allocation limit of %g GB. \n",
+                    "[CHECK_MEM]: Not enough CPU RAM for a problem. Total "
+                    "requested size %g GB doesn't fit CPU RAM limit of %g "
+                    "GB. \n",
                     GB(total_cpu_req), GB(benchdnn_cpu_limit));
             return false;
         }

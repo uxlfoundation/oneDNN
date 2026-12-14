@@ -344,6 +344,10 @@ status_t brgemm_matmul_copy_reorder_t::pd_t::init(const engine_t *engine,
     VDISPATCH_REORDER(
             od.is_blocking_desc(), VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
 
+    // Blocked dst may be padded, which the blocked copy kernels handle.
+    VDISPATCH_REORDER(IMPLICATION(is_plain, od.is_dense()),
+            VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
+
     VDISPATCH_REORDER(
             !od.has_runtime_dims_or_strides(), VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 

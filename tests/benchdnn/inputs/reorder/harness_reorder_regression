@@ -10,3 +10,5 @@
 --reset --skip-impl=ref,simple --sdt=s8 --ddt=s8 --stag=ab --dtag=ba --oflag=zp_comp:1 8x8
 # Equal outer strides in a single weight block can confuse source transpose detection
 --reset --sdt=f32 --ddt=bf16 --stag=ba --dtag=BA4b4a 4x4
+# Plain transpose into dst with non-unit innermost stride
+--reset --sdt=f32 --ddt=f32 --strides=256x1:2x512 256x256

@@ -19,6 +19,7 @@
 
 #include "common/utils.hpp"
 #include "gpu/intel/compute/utils.hpp"
+#include "gpu/intel/utils.hpp"
 #include "gpu/intel/gemm/jit/gen_kernel.hpp"
 
 namespace dnnl {
@@ -62,6 +63,8 @@ inline void linear_order_args(compute::kernel_arg_list_t &arg_list, int &argn,
 
     arg_list.set(argn++, groups_m);
     arg_list.set(argn++, groups_n);
+    if (info.scrambleM()) arg_list.set(argn++, uint32_reciprocal(groups_m));
+    if (info.scrambleN()) arg_list.set(argn++, uint32_reciprocal(groups_n));
 
     if (info.isSimpleLinear()) {
         uint32_t gcmn_recip
@@ -155,6 +158,25 @@ inline void linear_order_args(compute::kernel_arg_list_t &arg_list, int &argn,
         arg_list.set(argn++, slice);
         arg_list.set(argn++, thresh);
     }
+
+    // Scrambled walk: WG g along a dimension goes to (g * stride) % count,
+    // spreading concurrently resident WGs over the whole dimension. A
+    // golden-ratio stride (Fibonacci hashing) spreads any window of
+    // consecutive WGs evenly; strides near a power-of-two byte jump (e.g.
+    // 2^k + 1 tiles) would alias again.
+    auto wg_stride = [&](uint32_t count, const char *env) {
+        auto s = uint32_t(std::lround(0.6180339887 * count));
+        s = uint32_t(gpu_utils::dev_getenv(env, int(s)));
+        if (count <= 1) return uint32_t(1);
+        s = std::max<uint32_t>(1, s % count) | 1;
+        while (math::gcd(s, count) > 1)
+            s += 2;
+        return s;
+    };
+    if (info.scrambleM())
+        arg_list.set(argn++, wg_stride(groups_m, "GEMM_WG_STRIDE_M"));
+    if (info.scrambleN())
+        arg_list.set(argn++, wg_stride(groups_n, "GEMM_WG_STRIDE_N"));
 
     if (info.kParallelVariable()) {
         uint32_t k_parallel_start = utils::rnd_dn(group_count, concurrent_tg);

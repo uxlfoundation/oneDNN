@@ -479,6 +479,27 @@ status_t gen_desc_t::finalize(
         }
     }
 
+    // Experimental: concurrently resident WGs cover a narrow M range. If the
+    // row pitch of A (non-transposed) or C is a multiple of a large power of
+    // two (>= 32 KB), their rows alias in the L2 set / DRAM channel and bank
+    // interleave. Scramble the M walk order to spread them over the whole
+    // row. C stores only suffer once C outgrows half of L2 (16 MB).
+    // GEMM_YM (default 1): 0 = off, 1 = only for such lda/ldc, 2 = always.
+    int ym = gpu_utils::dev_getenv("GEMM_YM", 1);
+    if (ym) {
+        auto pow2_pitch = [](dim_t ld, int bits) {
+            dim_t bytes = ld * bits / 8;
+            return ld > 0 && (bytes & ((dim_t(1) << 15) - 1)) == 0;
+        };
+        bool aliased = (problem_.A.layout == MatrixLayout::N
+                               && pow2_pitch(lda_, problem_.Ta_ext.bits()))
+                || (problem_.C.layout == MatrixLayout::N
+                        && pow2_pitch(ldc_, problem_.Tc_ext.bits())
+                        && n_ * ldc_ * problem_.Tc_ext.bits() / 8
+                                >= (dim_t(1) << 24));
+        if (aliased || ym == 2) strategy_.scramble[LoopM] = true;
+    }
+
     prepare(strategy_, problem_, tags);
     try {
         strategy_.preflight(hw_, problem_);
@@ -575,6 +596,8 @@ gen_nocopy_desc_t::select_kernel(const compute::device_info_t &dev_info,
     m_ = into<int>(m);
     n_ = into<int>(n);
     k_ = into<int>(k);
+    lda_ = lda;
+    ldc_ = ldc;
     eu_count_ = dev_info.eu_count();
     disable_systolic_ = !dev_info.mayiuse_systolic();
     relaxed_acc_ = mode & mode_relaxed_acc;
@@ -1192,6 +1215,10 @@ void gen_kernel_t::init_interface() {
     if (strategy.linearOrder()) {
         interface_.newArgument("group_count_m", DataType::ud);
         interface_.newArgument("group_count_n", DataType::ud);
+        if (strategy.scramble[LoopM])
+            interface_.newArgument("group_count_m_recip", DataType::ud);
+        if (strategy.scramble[LoopN])
+            interface_.newArgument("group_count_n_recip", DataType::ud);
     }
     if (strategy.cWalkOrder == WalkOrder::SimpleLinear)
         interface_.newArgument("group_count_recip", DataType::ud);
@@ -1203,6 +1230,10 @@ void gen_kernel_t::init_interface() {
         interface_.newArgument("bslice", DataType::d);
         interface_.newArgument("bthresh", DataType::d);
     }
+    if (strategy.scramble[LoopM])
+        interface_.newArgument("wg_stride_m", DataType::ud);
+    if (strategy.scramble[LoopN])
+        interface_.newArgument("wg_stride_n", DataType::ud);
     if (strategy.kParallelVariable) {
         interface_.newArgument("k0", DataType::ud);
         interface_.newArgument("kv_config", DataType::ud);

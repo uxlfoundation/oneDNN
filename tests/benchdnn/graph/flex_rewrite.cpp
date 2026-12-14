@@ -760,6 +760,8 @@ std::string infer_select(deserialized_op_t &aop, shapes_t &shapes) {
 }
 
 std::string infer_static_reshape(deserialized_op_t &aop, shapes_t &shapes) {
+    // A missing `shape` is left for the library to reject.
+    if (!aop.attrs_.count("shape")) return "";
     const dims_t &src = shapes[in_id(aop, 0)];
     dims_t dst_dims = aop.attrs_["shape"].s64_vector_;
     const bool special_zero = aop.attrs_["special_zero"].bool_value_;
@@ -1924,6 +1926,23 @@ int flex_rewrite_t::op_kind_rewrite(deserialized_graph_t &dgraph) {
                     "provided\n",
                     v.second.c_str());
             SAFE(FAIL, WARN);
+        }
+
+        // StaticReshape and Reorder are alternatives in fusion patterns, e.g.
+        // after the SDPA output transpose, so a pattern can be covered with a
+        // single JSON file.
+        const auto is_reshape_or_reorder = [](const std::string &kind) {
+            return kind == "StaticReshape" || kind == "Reorder";
+        };
+        if (is_reshape_or_reorder(aop.kind_)
+                && is_reshape_or_reorder(v.second)) {
+            if (v.second == "Reorder") {
+                // The library rejects attributes missing from the Reorder spec,
+                // and it defines none.
+                aop.attrs_.clear();
+            }
+            aop.kind_ = v.second;
+            continue;
         }
 
         // rewrite the op kind

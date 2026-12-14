@@ -157,7 +157,7 @@ impl::status_t sdp_decomp_config_t::construct_params(
 #if DNNL_CPU_RUNTIME == DNNL_RUNTIME_OMP
     // TODO: Here we create primitive with single thread, no exact reason,
     // pending on primitive investigation and fix
-    omp_set_num_threads(1);
+    const utils::omp_num_threads_guard_t omp_nthr_guard(1);
 #endif
     // intermediate md used to create primitives
     memory::desc sub_src1_md, sub_wei1_user_md, sub_mm1_src_md, sub_mm1_wei_md,
@@ -509,10 +509,6 @@ impl::status_t sdp_decomp_config_t::construct_params(
 
     // memory planing for buffer sharing
     memory_planning(sdp_registry);
-    // TODO: remove this when primitive new API ready
-#if DNNL_CPU_RUNTIME == DNNL_RUNTIME_OMP
-    omp_set_num_threads(nthr);
-#endif
     return status::success;
 }
 

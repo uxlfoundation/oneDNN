@@ -159,7 +159,7 @@ impl::status_t sdp_decomp_training_config_t::construct_params(
     ////////////// Start Creating primitives ///////////////////////////////
     ////////////////////////////////////////////////////////////////////////
 #if DNNL_CPU_RUNTIME == DNNL_RUNTIME_OMP
-    omp_set_num_threads(1);
+    const utils::omp_num_threads_guard_t omp_nthr_guard(1);
 #endif
 
     // Memory descriptors
@@ -452,10 +452,6 @@ impl::status_t sdp_decomp_training_config_t::construct_params(
 
     // Memory planning
     memory_planning(sdp_registry);
-
-#if DNNL_CPU_RUNTIME == DNNL_RUNTIME_OMP
-    omp_set_num_threads(nthr);
-#endif
     return status::success;
 }
 

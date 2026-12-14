@@ -76,6 +76,21 @@ inline bool has_group_shape(const op_t *op) {
             && !op->get_attr<dims>(op_attr::group_shape).empty();
 }
 
+#if DNNL_CPU_RUNTIME == DNNL_RUNTIME_OMP
+// The number of OpenMP threads is a per-thread setting that outlives the
+// caller, so it is restored on every exit, including an exception thrown by
+// the C++ API.
+struct omp_num_threads_guard_t {
+    omp_num_threads_guard_t(int nthr);
+    ~omp_num_threads_guard_t();
+
+    DNNL_DISALLOW_COPY_AND_ASSIGN(omp_num_threads_guard_t)
+
+private:
+    int saved_nthr_;
+};
+#endif
+
 } // namespace utils
 } // namespace dnnl_impl
 } // namespace graph

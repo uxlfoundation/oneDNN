@@ -2413,6 +2413,11 @@ private:
         if (!gpu_utils::dev_getenv("conv_iw_split", 1)) return;
         auto src_abc = prb_.ab_swap_transpose ? abc_kind_t::b : abc_kind_t::a;
         if (abc != src_abc) return;
+        // The fast path adds a condition, a branch and extra message headers
+        // to every main loop iteration. For scattered (per-pixel) loads this
+        // costs more than it saves, even when the no-mask load becomes a
+        // single block message, as only part of the tiles are interior.
+        if (load.is_scattered()) return;
         const dim_idx_t iw_tidx = fwd_src_iw_tidx;
         if (load_view.ntdims() != fwd_src_ntdims
                 || !load_view.has_tmask(iw_tidx))
@@ -2444,6 +2449,13 @@ private:
         if (nm_load.reg_layout() != load.reg_layout()) return;
         // Both loads write to the same register buffer, sized for load.
         if (nm_load.reg_buf_size() > load.reg_buf_size()) return;
+        // Each block message has its own header: if the no-mask variant does
+        // not need fewer headers it issues no fewer messages, and the runtime
+        // condition and branch are pure overhead.
+        if (nm_load.estimate_regs(/*with_buffer=*/false, /*with_headers=*/true)
+                >= load.estimate_regs(
+                        /*with_buffer=*/false, /*with_headers=*/true))
+            return;
         load_nomask = std::move(nm_load);
         nomask_cond = cond;
     }

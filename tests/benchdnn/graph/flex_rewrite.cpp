@@ -2309,7 +2309,6 @@ int flex_rewrite_t::update_output_info(deserialized_op_t &aop,
         case dnnl::graph::op::kind::LogSoftmax:
         case dnnl::graph::op::kind::LogSoftmaxBackward:
         case dnnl::graph::op::kind::Maximum:
-        case dnnl::graph::op::kind::MatMul:
         case dnnl::graph::op::kind::MaxPool:
         case dnnl::graph::op::kind::MaxPoolBackward:
         case dnnl::graph::op::kind::Minimum:
@@ -2421,6 +2420,11 @@ int flex_rewrite_t::update_output_info(deserialized_op_t &aop,
         // of those ops are modifing the input stride, and the output stride can
         // not be specified via flex rewrite currently, therefore a default stride
         // represented by "abcd..." is set to the output
+        //
+        // MatMul dst layout has no relation to the src one, e.g., a transposed
+        // src doesn't make the dst transposed. A graph output layout is set by
+        // `outports_shape_rewrite()`.
+        case dnnl::graph::op::kind::MatMul:
         case dnnl::graph::op::kind::Reorder:
         case dnnl::graph::op::kind::StaticReshape:
         case dnnl::graph::op::kind::StaticTranspose: {

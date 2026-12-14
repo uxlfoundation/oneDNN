@@ -23,7 +23,11 @@ benchdnn documentation. The graph-specific knobs are described below.
 directory. If it is not found there, benchdnn also searches its configured
 input directories. Consequently, files installed under the graph input
 directory can be specified relative to `tests/benchdnn/inputs/graph`, for
-example `--case=op/f32/conv_2d.json`.
+example `--case=op/f32/conv_2d.json`. As a last resort, all subfolders of the
+graph input directory are searched for a file whose path ends with `JSON_FILE`,
+so `--case=mha/float_sdpa.json` finds `complex_fusion/mha/float_sdpa.json`. A
+name that matches several files, such as `typecast.json`, is reported as an
+error.
 
 Graph JSON files can be visualized with [Netron](https://netron.app/). The
 visualized graph shows operation and logical tensor IDs, which are useful when

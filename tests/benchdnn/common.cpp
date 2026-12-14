@@ -22,6 +22,7 @@
 #include <cctype>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +36,7 @@
 #include "utils/parallel.hpp"
 #include "utils/parser.hpp"
 #include "utils/stringstream.hpp"
+#include "utils/system.hpp"
 
 /* result structure */
 const char *state2str(res_state_t state) {
@@ -274,49 +276,31 @@ bool skip_start(res_t *res, int idx) {
 
 #if defined(_WIN32)
 #include <windows.h>
-#define PATH_MAX MAX_PATH
-static char *dirname(char *path) {
-    char drive[_MAX_DRIVE];
-    char dir[_MAX_DIR];
-    SAFE_V(_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir), NULL, 0,
-                   NULL, 0) == 0
-                    ? OK
-                    : FAIL);
-    path[0] = '\0';
-    SAFE_V(strncat_s(path, PATH_MAX, drive, _MAX_DRIVE) == 0 ? OK : FAIL);
-    SAFE_V(strncat_s(path, PATH_MAX, dir, _MAX_DIR) == 0 ? OK : FAIL);
-    if (path[0] == '\0') {
-        path[0] = '.';
-        path[1] = '\0';
-    }
-    return path;
-}
-
-int readlink(const char *path, char *buf, size_t buf_max) {
-    (void)path;
-    // NULL means take the path of myself
-    return GetModuleFileName(NULL, buf, (DWORD)buf_max);
-}
-#else
-#include <libgen.h>
-#include <unistd.h>
 #endif /* _WIN32 */
 
-std::string locate_file(const std::string &fname) {
-    SAFE_V(fname.length() < PATH_MAX ? OK : FAIL);
+namespace {
 
+// Batch files may repeat the same short name thousands of times, so each
+// input tree is walked once per process rather than once per lookup.
+const std::vector<std::string> &cached_files_under(const std::string &root) {
+    static std::map<std::string, std::vector<std::string>> cache;
+    auto it = cache.find(root);
+    if (it == cache.end()) {
+        it = cache.emplace(root, std::vector<std::string>()).first;
+        list_files_recursively(root, it->second);
+    }
+    return it->second;
+}
+
+} // namespace
+
+std::string locate_file(const std::string &fname) {
     const int max_paths = 30;
 
     static int n_paths = 0;
     static std::string search_paths[max_paths];
 
-    std::string fdir;
-    {
-        std::string fname_copy = fname;
-        fname_copy.resize(PATH_MAX);
-        char *c_fdir = dirname(&fname_copy[0]);
-        fdir = std::string(c_fdir);
-    }
+    std::string fdir = dir_name(fname);
 
     bool dir_found = false;
     for (int n = 0; n_paths < max_paths && n < n_paths; ++n)
@@ -350,10 +334,8 @@ std::string locate_file(const std::string &fname) {
     // Search in default inputs directory
     // Takes dirname(executable)/inputs/file_name on Linux
     // Takes dirname(executable)/../inputs/file_name on Windows
-    fdir.resize(PATH_MAX);
-    int length = readlink("/proc/self/exe", &fdir[0], PATH_MAX);
-    if (length) {
-        std::string s_fdir = dirname(&fdir[0]);
+    const std::string s_fdir = get_exe_dir();
+    if (!s_fdir.empty()) {
         for (int i_try = 0; i_try < 2; ++i_try) {
             fdir = s_fdir;
             fdir.append(i_try == 1 ? "/../inputs/" : "/inputs/");
@@ -372,6 +354,39 @@ std::string locate_file(const std::string &fname) {
                 BENCHDNN_PRINT(50, "File not found at: %s\n", fullname.c_str());
             }
             ifs.close();
+        }
+
+        // Subfolders are searched last so that a path given relative to the
+        // driver folder always resolves to the same file. An ambiguous name
+        // is an error because silently picking one of several same-named
+        // files (e.g., `op/harness_f32_ci` and `pattern/harness_f32_ci`) would
+        // run a different test than intended.
+        std::string tail = "/" + fname;
+        std::replace(tail.begin(), tail.end(), '\\', '/');
+        for (int i_try = 0; i_try < 2; ++i_try) {
+            std::string root = s_fdir;
+            root += i_try == 1 ? "/../inputs/" : "/inputs/";
+            root += driver_name;
+            std::vector<std::string> matches;
+            for (const auto &path : cached_files_under(root)) {
+                if (path.size() >= tail.size()
+                        && path.compare(
+                                   path.size() - tail.size(), tail.size(), tail)
+                                == 0)
+                    matches.push_back(path);
+            }
+            if (matches.empty()) continue;
+            if (matches.size() > 1) {
+                BENCHDNN_PRINT(0,
+                        "Error: file '%s' matches several files, specify one "
+                        "of:\n",
+                        fname.c_str());
+                for (const auto &m : matches)
+                    BENCHDNN_PRINT(0, "  %s\n", m.c_str());
+                SAFE_V(FAIL);
+            }
+            BENCHDNN_PRINT(50, "file used: %s\n", matches[0].c_str());
+            return matches[0];
         }
     }
 

@@ -4689,6 +4689,13 @@ status_t fuse_sdpa(std::shared_ptr<subgraph_t> &sg) {
                     } else if (alg == dnnl::algorithm::binary_add) {
                         if (has_mask) valid_pattern = false;
                         has_mask = true;
+                    } else {
+                        // The fused op carries only scale and additive mask
+                        // inputs, so any other binary (e.g., an explicit
+                        // select mask) would be silently dropped.
+                        // TODO: support an explicit select mask, possibly
+                        // combined with an implicit causal one.
+                        valid_pattern = false;
                     }
                     break;
                 }
@@ -4721,7 +4728,9 @@ status_t fuse_sdpa(std::shared_ptr<subgraph_t> &sg) {
                 default: valid_pattern = false;
             }
 
-            if (!valid_pattern) return status::unimplemented;
+            VCHECK_TRANSFORM(valid_pattern, status::unimplemented,
+                    "unsupported or repeated op %s in sdpa pattern",
+                    walker->get_name().c_str());
 
             auto out_val = walker->get_output_value(0);
             if (out_val->get_consumers().size() != 1) break;

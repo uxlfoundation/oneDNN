@@ -189,7 +189,7 @@ public:
         if (get_grf_buf_index() + end_off >= reg_buf_->regs()) {
             if (verify_access) {
                 dsl_error() << "Invalid access";
-                throw std::runtime_error("Internal error");
+                unexpected("Internal error");
             }
             return false;
         }

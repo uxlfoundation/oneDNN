@@ -21,8 +21,12 @@ supported. The driver searches for a file by extracting a directory where `FILE`
 is located and tries to open `dirname(FILE)/FILE`. If the file is not found, it
 tries to find the file in a default path
 `/path_to_benchdnn_binary/inputs/DRIVER/FILE`. If the file is still not
-found, an error is reported. Note that `--batch` option doesn't change the
-previous state.
+found, the driver searches all subfolders of the default path for a file whose
+path ends with `FILE`, e.g., `--batch=harness_mha_ci` finds
+`inputs/graph/complex_fusion/harness_mha_ci`. If several files match, an error
+listing them is reported, and a longer path must be specified. If the file is
+still not found, an error is reported. Note that `--batch` option doesn't change
+the previous state.
 
 ### --buffer-prefix
 `--buffer-prefix=PREFIX` instructs the driver not to generate the synthetic data

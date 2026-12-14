@@ -26,9 +26,11 @@
 
 #include <assert.h>
 
-#ifdef __linux__
+#if !defined(_WIN32)
 #include <dirent.h> // for opendir, readdir, closedir
-#include <sys/stat.h> // for stat
+#include <libgen.h> // for dirname
+#include <unistd.h> // for readlink
+#include <sys/stat.h> // for stat, lstat
 #endif
 
 #include "oneapi/dnnl/dnnl.hpp"
@@ -606,5 +608,85 @@ void report_perf_hints() {
                 "[PERF_HINTS] Use `--summary=no-perf-hints` to disable these "
                 "messages.\n");
     }
+#endif
+}
+
+void list_files_recursively(
+        const std::string &dir, std::vector<std::string> &files) {
+#if defined(_WIN32)
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA((dir + "/*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        const std::string name = fd.cFileName;
+        if (name == "." || name == "..") continue;
+        const std::string path = parser::utils::str_join(dir, name, '/');
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            // Reparse points (links) aren't followed to rule out cycles.
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                list_files_recursively(path, files);
+        } else {
+            files.push_back(path);
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *d = ::opendir(dir.c_str());
+    if (!d) return;
+    for (dirent *e = ::readdir(d); e != nullptr; e = ::readdir(d)) {
+        const std::string name = e->d_name;
+        if (name == "." || name == "..") continue;
+        const std::string path = parser::utils::str_join(dir, name, '/');
+        struct stat st;
+        if (::stat(path.c_str(), &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            // Symlinked directories aren't followed to rule out cycles.
+            struct stat lst;
+            if (::lstat(path.c_str(), &lst) == 0 && !S_ISLNK(lst.st_mode))
+                list_files_recursively(path, files);
+        } else if (S_ISREG(st.st_mode)) {
+            files.push_back(path);
+        }
+    }
+    ::closedir(d);
+#endif
+}
+
+std::string dir_name(const std::string &path) {
+#if defined(_WIN32)
+    char drive[_MAX_DRIVE];
+    char dir[_MAX_DIR];
+    SAFE_V(_splitpath_s(path.c_str(), drive, sizeof(drive), dir, sizeof(dir),
+                   nullptr, 0, nullptr,
+                   0) == 0
+                    ? OK
+                    : FAIL);
+    std::string res = drive;
+    res += dir;
+    return res.empty() ? std::string(".") : res;
+#else
+    // `dirname` may modify its argument, so it operates on a copy.
+    std::vector<char> buf(path.begin(), path.end());
+    buf.push_back('\0');
+    return ::dirname(buf.data());
+#endif
+}
+
+std::string get_exe_dir() {
+#if defined(_WIN32)
+    char buf[MAX_PATH];
+    const DWORD len = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    // `MAX_PATH` means the path was truncated.
+    if (len == 0 || len == MAX_PATH) return std::string();
+    return dir_name(std::string(buf, len));
+#elif defined(__linux__)
+    char buf[PATH_MAX];
+    // `readlink` doesn't null-terminate, and a full buffer means truncation.
+    const ssize_t len = ::readlink("/proc/self/exe", buf, sizeof(buf));
+    if (len <= 0 || len == static_cast<ssize_t>(sizeof(buf)))
+        return std::string();
+    return dir_name(std::string(buf, len));
+#else
+    return std::string();
 #endif
 }

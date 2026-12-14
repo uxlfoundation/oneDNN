@@ -19,6 +19,7 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 struct cpu_cache_args_t {
     size_t L2_size = 0;
@@ -41,5 +42,17 @@ std::string get_gpu_pci_bdf();
 // min/max frequency). Controlled by the `--summary=[no-]perf-hints` knob.
 // Prints the hints at most once per run.
 void report_perf_hints();
+
+// Appends every regular file under `dir`, recursively, to `files`. Symlinked
+// directories aren't followed.
+void list_files_recursively(
+        const std::string &dir, std::vector<std::string> &files);
+
+// Returns the directory part of `path`, or "." if `path` has none.
+std::string dir_name(const std::string &path);
+
+// Returns the directory of the running executable, or an empty string if the
+// platform doesn't expose it.
+std::string get_exe_dir();
 
 #endif

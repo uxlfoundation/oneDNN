@@ -92,6 +92,9 @@ struct compare_t {
     void set_driver_check_function(const driver_check_func_t &dcf) {
         driver_check_func_ = dcf;
     }
+    const driver_check_func_t &get_driver_check_function() const {
+        return driver_check_func_;
+    }
 
     int compare(const dnn_mem_t &exp_mem, const dnn_mem_t &got_mem,
             const attr_t &attr, res_t *res) const;

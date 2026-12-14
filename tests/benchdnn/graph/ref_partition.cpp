@@ -388,6 +388,47 @@ int ref_partition_t::check_partition_correctness(
     const float p2p_threshold
             = probs_dt != dnnl_data_type_undef ? epsilon_dt(probs_dt) : 0.f;
 
+    // Float probabilities are irregular values, so fused and reference paths
+    // with different `exp` approximations, normalizations, rounding of
+    // probabilities or accumulation orders don't match bit-exactly. Since
+    // probabilities are non-negative and sum to one, the error of `P x V` is
+    // bounded by `max|dP / P| * max|V|`. The relative error of probabilities
+    // is covered by one epsilon of their data type for rounding and
+    // `n_f32_eps` f32 epsilons for the rest. A wrongly computed element shifts
+    // the output by about `P * |V|`, which is far above the bound for f32.
+    std::unordered_set<size_t> probs_dst_op_ids;
+    float probs_dst_abs_threshold = 0.f;
+    if (const auto *pv_matmul = get_sdpa_float_probs_matmul()) {
+        const auto &v_mem_ref
+                = ref_prims_.at(pv_matmul->id_)->get_arg(DNNL_ARG_WEIGHTS);
+        const dnn_mem_t v_mem(
+                v_mem_ref, dnnl_f32, tag::abx, ::get_cpu_engine());
+        float v_max = 0.f;
+        for (int64_t i = 0; i < v_mem.nelems(); i++)
+            v_max = MAX2(v_max, fabsf(v_mem.get_f32_elem(i)));
+
+        constexpr float n_f32_eps = 10.f;
+        const auto pv_probs_dt
+                = convert_dt(pv_matmul->in_lts_[0].get_data_type());
+        probs_dst_abs_threshold
+                = (epsilon_dt(pv_probs_dt) + n_f32_eps * epsilon_dt(dnnl_f32))
+                * v_max;
+
+        // Layout ops move values without changing them.
+        const deserialized_op_t *cur = pv_matmul;
+        while (cur) {
+            probs_dst_op_ids.insert(cur->id_);
+            const deserialized_op_t *child = nullptr;
+            if (!has_child_op(*cur, &child)) break;
+            const bool is_layout_op = child->kind_ == "StaticTranspose"
+                    || child->kind_ == "StaticReshape"
+                    || child->kind_ == "Reorder";
+            cur = is_layout_op ? child : nullptr;
+        }
+        BENCHDNN_PRINT(6, "[SDPA_PROBS] v_max=%g dst_abs_threshold=%g\n", v_max,
+                probs_dst_abs_threshold);
+    }
+
     for (const auto &op : partition_ops_ref_) {
         size_t op_id = op.get().id_;
         const auto &op_kind = op.get().kind_;
@@ -452,8 +493,9 @@ int ref_partition_t::check_partition_correctness(
         //      |                  |
         // The graph driver allows nans from the branch of Sqrt, but for the
         // other branch, the driver should not tolerate that.
-        ref_prim->check_correctness(
-                output_args, has_eltwise, output_has_nans, res, p2p_threshold);
+        ref_prim->check_correctness(output_args, has_eltwise, output_has_nans,
+                res, p2p_threshold,
+                probs_dst_op_ids.count(op_id) ? probs_dst_abs_threshold : 0.f);
         if (res->state == FAILED) {
             if (is_nvidia_gpu()) {
                 res->state = SKIPPED;
@@ -582,6 +624,27 @@ dnnl_data_type_t ref_partition_t::get_sdpa_f8_probs_dt() const {
         return dt;
     }
     return dnnl_data_type_undef;
+}
+
+const deserialized_op_t *ref_partition_t::get_sdpa_float_probs_matmul() const {
+    for (const auto &op_ref : partition_ops_ref_) {
+        const auto &softmax = op_ref.get();
+        if (softmax.kind_ != "SoftMax") continue;
+
+        const deserialized_op_t *cur = &softmax, *child = nullptr;
+        while (has_child_op(*cur, &child, 0)) {
+            if (child->kind_ != "Dropout" && child->kind_ != "TypeCast") break;
+            cur = child;
+            child = nullptr;
+        }
+        if (!child || child->kind_ != "MatMul") continue;
+        if (child->in_lts_[0].id_ != cur->out_lts_[0].id_) continue;
+
+        const auto dt = convert_dt(child->in_lts_[0].get_data_type());
+        if (dt != dnnl_f32 && dt != dnnl_bf16 && dt != dnnl_f16) continue;
+        return child;
+    }
+    return nullptr;
 }
 
 // This function decides when unfusable transcendental op output should be

@@ -251,7 +251,8 @@ int ref_primitive_t::execute_prim(res_t *res) const {
 }
 
 void ref_primitive_t::check_correctness(const args_t &args, bool has_eltwise,
-        bool has_nans, res_t *res, float p2p_threshold) const {
+        bool has_nans, res_t *res, float p2p_threshold,
+        float dst_abs_threshold) const {
 
     static const std::unordered_map<size_t, data_kind_t>
             dnnl_arg_2_data_kind_map {
@@ -291,6 +292,20 @@ void ref_primitive_t::check_correctness(const args_t &args, bool has_eltwise,
         }
         compare::compare_t cmp;
         setup_cmp_func_(cmp, prb_.get(), it->second, args_);
+        if (dst_abs_threshold > 0.f && it->second == DST) {
+            const auto driver_check = cmp.get_driver_check_function();
+            // The final rounding to a destination data type may flip the
+            // value by one ulp on top of the absolute bound.
+            cmp.set_driver_check_function(
+                    [driver_check, dst_abs_threshold](
+                            const compare::compare_t::driver_check_func_args_t
+                                    &args) {
+                if (args.diff <= dst_abs_threshold
+                                + epsilon_dt(args.dt) * fabsf(args.exp))
+                    return true;
+                return driver_check && driver_check(args);
+            });
+        }
         const attr_t &attr = prb_->attr;
 
         cmp.set_data_kind(it->second);

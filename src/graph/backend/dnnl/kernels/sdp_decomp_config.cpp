@@ -751,6 +751,8 @@ impl::status_t sdp_decomp_config_t::record_sdp_ops(
         this->sdp_op = {reorder1, cur_op, post_op, reorder2, ppost_op, select};
         break;
     }
+    VCHECK_SDP_DECOMP(!sdp_op.empty(), status::unimplemented,
+            "Failed to find matmul and softmax ops");
     return status::success;
 }
 

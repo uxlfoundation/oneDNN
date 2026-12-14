@@ -136,7 +136,8 @@ status_t convert_to_acl_act(const post_ops_t::entry_t::eltwise_t &elt,
 
 status_t try_fuse_first_acl_post_op(const post_ops_t &post_ops,
         data_type_t dst_data_type, int post_op_start_index,
-        arm_compute::ActivationLayerInfo &act_info, int &next_post_op_index) {
+        arm_compute::ActivationLayerInfo &act_info, int &next_post_op_index,
+        bool allow_f16_acc) {
     act_info = arm_compute::ActivationLayerInfo();
     next_post_op_index = post_op_start_index;
 
@@ -145,8 +146,12 @@ status_t try_fuse_first_acl_post_op(const post_ops_t &post_ops,
     const auto &po = post_ops.entry_[post_op_start_index];
     if (!po.is_eltwise()) return status::success;
 
-    // Keep fp16 eltwise unfused so it can run through the fp32 fallback path.
-    if (dst_data_type == data_type::f16) return status::success;
+    // For an fp16 dst the fused post-op is computed in fp16 inside the ACL
+    // kernel. Only allow that when the caller's accumulation_mode permits fp16
+    // accumulation (allow_f16_acc); otherwise keep the eltwise unfused so it
+    // runs through the fp32 fallback path and preserves fp32 post-op precision.
+    if (dst_data_type == data_type::f16 && !allow_f16_acc)
+        return status::success;
 
     // Non-unit scale blocks ACL fusion but should still be handled by the
     // generic post-op fallback rather than rejecting the primitive outright.

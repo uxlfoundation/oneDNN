@@ -56,9 +56,13 @@ status_t convert_to_acl_act(const post_ops_t::entry_t::eltwise_t &elt,
 // advanced past the fused eltwise. If the post op cannot be fused, the helper
 // leaves act_info disabled, keeps the original start index, and returns
 // success so the caller can execute it through the generic post-op fallback.
+// For an fp16 dst, fusion is only attempted when allow_f16_acc is true (the
+// accumulation_mode permits fp16 accumulation); otherwise the eltwise is kept
+// unfused to preserve fp32 post-op precision.
 status_t try_fuse_first_acl_post_op(const post_ops_t &post_ops,
         data_type_t dst_data_type, int post_op_start_index,
-        arm_compute::ActivationLayerInfo &act_info, int &next_post_op_index);
+        arm_compute::ActivationLayerInfo &act_info, int &next_post_op_index,
+        bool allow_f16_acc = false);
 
 // Convert a memory desc to an arm_compute::TensorInfo. Note that memory desc
 // must be blocking format, plain, dense and have no zero dimensions.

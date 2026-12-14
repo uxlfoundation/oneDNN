@@ -167,9 +167,12 @@ status_t acl_matmul_t::pd_t::init(const engine_t *engine) {
     amp_.do_act = false;
     arm_compute::ActivationLayerInfo act_info;
     int post_op_start_index = amp_.gemm_info.accumulate() ? 1 : 0;
+    // Allow fusing an fp16 post-op into the ACL kernel only when the
+    // accumulation_mode permits fp16 accumulation (i.e. not strict/f32); this
+    // mirrors the use_fp32_acc gate used for the matmul compute itself.
     CHECK(acl_utils::try_fuse_first_acl_post_op(attr_.post_ops_,
             dst_md_.data_type, post_op_start_index, act_info,
-            post_op_start_index));
+            post_op_start_index, /*allow_f16_acc=*/!use_fp32_acc));
 
     const bool uses_post_ops = post_op_start_index < attr_.post_ops_.len();
     VDISPATCH_MATMUL(!(dst_md()->data_type == data_type::f16

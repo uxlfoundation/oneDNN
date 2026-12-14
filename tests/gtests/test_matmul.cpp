@@ -389,6 +389,41 @@ HANDLE_EXCEPTIONS_FOR_TEST_P(
     ASSERT_EQ(impl_info_no_postops, impl_info_with_postops);
 }
 
+// Regression test for https://github.com/uxlfoundation/oneDNN/issues/2067:
+// an fp16 matmul with an eltwise post-op must build a working primitive under
+// every accumulation_mode. On aarch64/ACL this exercises the fp16 post-op
+// fusion gate in acl_utils::try_fuse_first_acl_post_op: relaxed/any/f16
+// accumulation allows the eltwise to be fused into the ACL kernel, while
+// strict/f32 keeps it on the generic fp32 fallback path. Both must succeed.
+using matmul_f16_postop_test_t = ::testing::Test;
+HANDLE_EXCEPTIONS_FOR_TEST(matmul_f16_postop_test_t, TestF16PostOpAccMode) {
+    auto engine_kind = get_test_engine_kind();
+    SKIP_IF(unsupported_data_type(memory::data_type::f16),
+            "Engine does not support f16 data type.");
+    engine e {engine_kind, 0};
+
+    const memory::dims dims = {16, 16};
+    auto src_md = memory::desc(dims, memory::data_type::f16, tag::ab);
+    auto wei_md = memory::desc(dims, memory::data_type::f16, tag::ab);
+    auto dst_md = memory::desc(dims, memory::data_type::f16, tag::ab);
+
+    dnnl::post_ops ops;
+    ops.append_eltwise(algorithm::eltwise_relu, 0.f, 0.f);
+
+    for (auto mode : {accumulation_mode::strict, accumulation_mode::relaxed,
+                 accumulation_mode::f16}) {
+        dnnl::primitive_attr attr;
+        attr.set_post_ops(ops);
+        attr.set_accumulation_mode(mode);
+
+        matmul::primitive_desc pd;
+        ASSERT_NO_THROW(
+                pd = matmul::primitive_desc(
+                        e, src_md, wei_md, memory::desc(), dst_md, attr));
+        ASSERT_NO_THROW(matmul {pd});
+    }
+}
+
 /********************************* TEST CASES *********************************/
 
 using iface = matmul_iface_test_t;

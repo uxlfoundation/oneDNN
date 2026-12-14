@@ -20,6 +20,7 @@
 #include "primitive_desc_iface.hpp"
 
 #include "c_types_map.hpp"
+#include "convolution_pd.hpp"
 #include "type_helpers.hpp"
 #include "utils.hpp"
 
@@ -40,11 +41,36 @@ using namespace dnnl::impl::types;
 
 namespace dnnl {
 namespace impl {
-status_t conv_desc_init(convolution_desc_t *conv_desc, prop_kind_t prop_kind,
-        alg_kind_t alg_kind, const memory_desc_t *src_desc,
-        const memory_desc_t *weights_desc, const memory_desc_t *bias_desc,
-        const memory_desc_t *dst_desc, const dims_t strides,
-        const dims_t dilates, const dims_t padding_l, const dims_t padding_r) {
+bool conv_supports_zero_input_channels(const convolution_desc_t &desc) {
+    const auto &src = desc.src_desc;
+    const auto &weights = desc.weights_desc;
+    const auto &dst = desc.dst_desc;
+    const auto &bias = desc.bias_desc;
+    const bool grouped = weights.ndims == 5;
+    const int spatial_start = grouped ? 3 : 2;
+
+    return desc.prop_kind == forward_inference
+            && desc.alg_kind == convolution_direct && !desc.use_inversion
+            && src.ndims == 4 && dst.ndims == 4 && one_of(weights.ndims, 4, 5)
+            && src.data_type == data_type::f32
+            && weights.data_type == data_type::f32
+            && dst.data_type == data_type::f32
+            && (bias.format_kind == format_kind::undef
+                    || bias.data_type == data_type::f32)
+            && src.dims[1] == 0 && src.dims[2] > 0 && src.dims[3] > 0
+            && (!grouped || weights.dims[0] > 0)
+            && weights.dims[grouped ? 2 : 1] == 0
+            && weights.dims[spatial_start] > 0
+            && weights.dims[spatial_start + 1] > 0
+            && memory_desc_wrapper(dst).nelems() > 0;
+}
+
+static status_t conv_desc_init_impl(convolution_desc_t *conv_desc,
+        prop_kind_t prop_kind, alg_kind_t alg_kind,
+        const memory_desc_t *src_desc, const memory_desc_t *weights_desc,
+        const memory_desc_t *bias_desc, const memory_desc_t *dst_desc,
+        const dims_t strides, const dims_t dilates, const dims_t padding_l,
+        const dims_t padding_r, bool allow_zero_input_channels) {
     VCHECK_CONV(!any_null(conv_desc, src_desc, weights_desc, dst_desc, strides,
                         padding_l),
             VERBOSE_NULL_ARG);
@@ -96,7 +122,9 @@ status_t conv_desc_init(convolution_desc_t *conv_desc, prop_kind_t prop_kind,
     VCHECK_CONV(cd.accum_data_type != data_type::undef,
             VERBOSE_INVALID_DATATYPE, "accumulation");
 
-    VCHECK_CONV(memory_desc_wrapper(weights_desc).nelems(),
+    VCHECK_CONV(memory_desc_wrapper(weights_desc).nelems()
+                    || (allow_zero_input_channels
+                            && conv_supports_zero_input_channels(cd)),
             VERBOSE_EMPTY_TENSOR, "weights");
     VCHECK_CONV(src_desc->ndims == dst_desc->ndims,
             VERBOSE_INCONSISTENT_NDIMS_WITH_VALS, "src", "dst", src_desc->ndims,
@@ -173,6 +201,16 @@ status_t conv_desc_init(convolution_desc_t *conv_desc, prop_kind_t prop_kind,
 
     *conv_desc = cd;
     return success;
+}
+
+status_t conv_desc_init(convolution_desc_t *conv_desc, prop_kind_t prop_kind,
+        alg_kind_t alg_kind, const memory_desc_t *src_desc,
+        const memory_desc_t *weights_desc, const memory_desc_t *bias_desc,
+        const memory_desc_t *dst_desc, const dims_t strides,
+        const dims_t dilates, const dims_t padding_l, const dims_t padding_r) {
+    return conv_desc_init_impl(conv_desc, prop_kind, alg_kind, src_desc,
+            weights_desc, bias_desc, dst_desc, strides, dilates, padding_l,
+            padding_r, false);
 }
 
 status_t conv_attr_check(const convolution_desc_t &desc, const engine_t *engine,
@@ -290,9 +328,10 @@ status_t dnnl_convolution_forward_primitive_desc_create(
         return invalid_arguments;
 
     auto conv_desc = convolution_desc_t();
-    CHECK(dnnl::impl::conv_desc_init(&conv_desc, prop_kind, alg_kind, src_desc,
-            weights_desc, bias_desc, dst_desc, strides, dilates, padding_l,
-            padding_r));
+    CHECK(dnnl::impl::conv_desc_init_impl(&conv_desc, prop_kind, alg_kind,
+            src_desc, weights_desc, bias_desc, dst_desc, strides, dilates,
+            padding_l, padding_r,
+            engine && engine->kind() == engine_kind::cpu));
     CHECK(dnnl::impl::conv_attr_check(conv_desc, engine, attr));
     return primitive_desc_create(primitive_desc_iface, engine,
             (const op_desc_t *)&conv_desc, nullptr, attr);

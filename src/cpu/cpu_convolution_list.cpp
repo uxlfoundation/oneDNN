@@ -415,6 +415,14 @@ const impl_list_item_t *get_convolution_impl_list(
         const convolution_desc_t *desc) {
     static const impl_list_item_t empty_list[] = {nullptr};
 
+    if (desc->prop_kind == forward_inference && desc->src_desc.dims[1] == 0
+            && conv_supports_zero_input_channels(*desc)) {
+        static const std::vector<impl_list_item_t> ref_list = REG_CONV_P({
+                CPU_INSTANCE(ref_convolution_fwd_t) nullptr,
+        });
+        return ref_list.empty() ? empty_list : ref_list.data();
+    }
+
     const bool is_fwd = utils::one_of(
             desc->prop_kind, forward_training, forward_inference);
     prop_kind_t prop_kind = is_fwd ? forward : desc->prop_kind;

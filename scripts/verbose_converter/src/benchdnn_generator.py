@@ -390,11 +390,11 @@ class StridesMixin:
         strides = []
         for arg in self.strides_args:
             md = md_map.get(arg)
-            if md is None:
+            # Verbose shows the strides of a sparse md only for grouped ones.
+            # benchdnn creates those with the default layout, the only one
+            # grouped matmul takes
+            if md is None or md.format_kind == "sparse":
                 strides.append("")
-                continue
-            if md.format_kind == "sparse":
-                strides.append(md.strides)
                 continue
             tag = self._get_strides_tag(arg, md)
             is_plain = tag != "any" and tag.lower() == tag

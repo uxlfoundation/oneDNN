@@ -676,7 +676,8 @@ static std::string get_val_str(T val) {
 }
 
 // Returns string with dimensions from a given memory descriptor.
-// The format is defined as: dim0xdim1x...xdimN, with RT values signed as `*`.
+// The format is defined as: dim0xdim1x...xdimN, with RT values and the G stride
+// of a grouped md signed as `*`.
 std::string md2dim_str(const memory_desc_t *md, dims_type_t dims_type) {
     if (md == nullptr || md->ndims == 0) return "";
 
@@ -694,7 +695,9 @@ std::string md2dim_str(const memory_desc_t *md, dims_type_t dims_type) {
         dims_obj[mdw.grouped_variable_dim()] = mdw.grouped_total();
 #endif
 
-    s += get_val_str(dims_obj[0]);
+    // A grouped md has no single G stride, the offsets place each group
+    s += !is_dims && mdw.is_grouped_desc() ? std::string("*")
+                                           : get_val_str(dims_obj[0]);
     for (int d = 1; d < mdw.ndims(); ++d)
         s += ("x" + get_val_str(dims_obj[d]));
 

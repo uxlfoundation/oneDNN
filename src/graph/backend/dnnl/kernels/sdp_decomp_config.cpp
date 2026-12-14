@@ -596,14 +596,21 @@ impl::status_t sdp_decomp_config_t::record_input_offset(
             if (post_op) {
                 // find mask
                 if (post_op->get_kind() == graph::op_kind::Add) {
-                    add = std::move(post_op);
+                    add = post_op;
                     has_attention_mask = true;
+                    post_op = get_post_op(post_op);
                 } else if (post_op->get_kind() == graph::op_kind::Select) {
                     // mm1 -> scale -> select -> ...
-                    select = std::move(post_op);
+                    select = post_op;
                     has_select = true;
+                    post_op = get_post_op(post_op);
                 }
             }
+            // The kernel holds a single mask, either Add or Select.
+            VCHECK_SDP_DECOMP(
+                    post_op && post_op->get_kind() == graph::op_kind::SoftMax,
+                    status::unimplemented,
+                    "Only a single mask before softmax is supported");
         } else {
             // find mm2
             mm2 = cur_op;

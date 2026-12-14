@@ -78,23 +78,23 @@ status_t sdp_decomp_training_kernel_t::compile_impl(
     // Run the added passes
     BACKEND_DNNL_CHECK(pipeline.run(subgraph_));
 
-    // Fill information for inputs logical tensors
+    resource_ctor_
+            = [this]() { return std::make_shared<sdp_args_set_t>(this); };
+
+    CHECK(sdp_cfg_.construct_params(subgraph_, sdp_registry_, p_engine_,
+            subgraph_->ins_, subgraph_->outs_));
+
+    // The given logical tensors are shared with the next kernel in the
+    // dispatch chain, so they are updated only once compilation succeeds.
     for (size_t i = 0; i < inputs.size(); i++) {
         auto &in = const_cast<logical_tensor_t &>(inputs[i]);
         in = subgraph_->ins_[i];
     }
-
-    // Fill information for outputs logical tensors
     for (size_t i = 0; i < outputs.size(); i++) {
         auto &out = const_cast<logical_tensor_t &>(outputs[i]);
         out = subgraph_->outs_[i];
     }
-
-    resource_ctor_
-            = [this]() { return std::make_shared<sdp_args_set_t>(this); };
-
-    return sdp_cfg_.construct_params(
-            subgraph_, sdp_registry_, p_engine_, inputs, outputs);
+    return status::success;
 #endif
 }
 

@@ -559,7 +559,7 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::ow_loop(int ur_ch_blocks) {
                     add_imm(reg_output, reg_output, out_shift, reg_tmp_imm);
 
                     add(reg_oi, reg_oi, 1);
-                    cmp(reg_oi, n_oi);
+                    cmp_imm(reg_oi, n_oi, reg_tmp_imm);
                     b(LT, ow_loop_label);
                 }
             }
@@ -1197,10 +1197,10 @@ inline void jit_uni_dw_conv_bwd_weights_kernel_f32_t<isa>::compute_h_loop(
         /* If within the top_pad region */
         if (jcp.t_pad > 0) {
             /* Skip t_pad area if no longer in initial h_block */
-            cmp(reg_oh, jcp.t_pad);
+            cmp_imm(reg_oh, jcp.t_pad, reg_tmp_imm);
             b(GT, skip_tpad_label);
 
-            cmp(reg_kh_count, jcp.kh);
+            cmp_imm(reg_kh_count, jcp.kh, reg_tmp_imm);
             b(GE, skip_tpad_label);
 
             add_imm(reg_kh_count, reg_kh_count, t_overlap_off, reg_tmp_imm);
@@ -1220,7 +1220,7 @@ inline void jit_uni_dw_conv_bwd_weights_kernel_f32_t<isa>::compute_h_loop(
 
         L(skip_tpad_label);
 
-        cmp(reg_oh, io_overlap);
+        cmp_imm(reg_oh, io_overlap, reg_tmp_imm);
         b(LT, skip_bpad_label);
         sub_imm(reg_kh_count, reg_kh_count, b_overlap_off, reg_tmp_imm);
 

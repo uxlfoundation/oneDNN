@@ -1,0 +1,2 @@
+# Shape-dependent values above 4095 do not fit aarch64 immediates
+--reset --skip-impl=ref --dt=f32 --dir=FWD_I --alg=max --tag=aBx4b,aBx8b,aBx16b mb1ic65537_iw4ow3kw2_n"regression_c_tail_many_c_blocks"

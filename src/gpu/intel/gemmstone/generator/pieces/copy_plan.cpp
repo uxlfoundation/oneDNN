@@ -154,6 +154,15 @@ CopyOperand &CopyOperand::advance(HW hw, int elems)
     return *this;
 }
 
+CopyOperand CopyOperand::sub(HW hw, int offset, int stride) const
+{
+    auto op = *this;
+    op.advance(hw, offset);
+    op.stride = stride;
+    op.vs = op.width = 0;
+    return op;
+}
+
 CopyOperand CopyOperand::operator-() const
 {
     auto clone = *this;

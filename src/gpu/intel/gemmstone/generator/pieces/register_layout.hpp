@@ -452,6 +452,110 @@ protected:
                             bool column, int x1, int x2, bool overrunOK, bool decoalesce = false) const;
 };
 
+// Logical 2D tensor in registers, binding a RegisterLayout (block structure and
+// relative byte offsets) to a physical GRFMultirange allocation (analogous to
+// dsl::tensor_t = dsl::layout_t + reg_buf_t).
+// Coordinates are periodic in both dimensions (wrapping modulo rows() / cols()),
+// and `transpose()` swaps logical (row, col) indices without moving data.
+struct RegisterTensor {
+    const RegisterLayout *layout = nullptr;
+    const GRFMultirange *regs = nullptr;
+    bool trans = false;
+
+    RegisterTensor() = default;
+    RegisterTensor(const RegisterLayout &layout_, const GRFMultirange &regs_)
+            : layout(&layout_), regs(&regs_) {}
+
+    bool empty() const;
+    bool valid() const { return !empty(); }
+
+    bool operator!() const { return !valid(); }
+    operator bool()  const { return valid();  }
+
+    void transpose() { trans = !trans; }
+    RegisterTensor transposed() const {
+        auto copy = *this;
+        copy.transpose();
+        return copy;
+    }
+
+    int rows() const { return layout ? (trans ? layout->cols() : layout->rows()) : 0; }
+    int cols() const { return layout ? (trans ? layout->rows() : layout->cols()) : 0; }
+
+    bool isColMajor() const;
+    bool isRowMajor() const { return !isColMajor(); }
+    bool hasUnitStride() const {
+        return isColMajor() && layout->crosspack() == 1;
+    }
+
+    ngen::Subregister find(int i, int j, int *outNElems = nullptr,
+                           const RegisterBlock **outBlock = nullptr,
+                           int cxComponent = -1, int component = 0) const;
+
+    // Look up element (i, j) as a <0> broadcast region.
+    ngen::RegisterRegion broadcast(int i, int j) const { return find(i, j)(0); }
+
+    // Look up a unit-stride <1> 1D vector region along rows starting at (i, j),
+    // clamping `ne` to the contiguous non-wrapping span in registers.
+    ngen::RegisterRegion subvec(int i, int j, int &ne) const;
+
+private:
+    void mapIndices(int &i, int &j) const;
+};
+
+// A RegisterTensor whose stored elements each cover a (groupR x groupC) tile of
+// logical matrix coordinates (e.g. grouped quantization scales or offsets).
+struct GroupedTensor {
+    RegisterTensor tensor;
+    int groupR = 1, groupC = 1;
+
+    GroupedTensor() = default;
+    GroupedTensor(const RegisterLayout &layout_, const GRFMultirange &regs_,
+                  int groupR_ = 1, int groupC_ = 1)
+            : tensor(layout_, regs_),
+              groupR(std::max(1, groupR_)), groupC(std::max(1, groupC_)) {}
+
+    bool empty() const { return tensor.empty(); }
+    bool valid() const { return tensor.valid(); }
+
+    bool operator!() const { return !valid(); }
+    operator bool()  const { return valid();  }
+
+    void transpose() {
+        tensor.transpose();
+        std::swap(groupR, groupC);
+    }
+    GroupedTensor transposed() const {
+        auto copy = *this;
+        copy.transpose();
+        return copy;
+    }
+
+    int rows() const { return tensor.rows() * groupR; }
+    int cols() const { return tensor.cols() * groupC; }
+    int groupRemR(int i) const { return groupR - (i % groupR); }
+
+    bool hasUnitStride() const {
+        gemm_assert(!empty(), "Empty register tensor.");
+        return groupR == 1 && tensor.hasUnitStride();
+    }
+
+    ngen::Subregister find(int i, int j, int *outNGroups = nullptr,
+                           const RegisterBlock **outBlock = nullptr) const {
+        // Check before division: (-group + 1) / group truncates to 0.
+        gemm_assert(i >= 0 && j >= 0, "Negative tensor index.");
+        return tensor.find(i / groupR, j / groupC, outNGroups, outBlock);
+    }
+
+    // Look up the group element covering (i, j) as a <0> broadcast region.
+    ngen::RegisterRegion broadcast(int i, int j) const { return find(i, j)(0); }
+
+    // Look up a 1D vector region along rows starting at (i, j), clamping `ne`:
+    // unit-stride <1> when ungrouped and column-major, or <0> broadcast across
+    // `i`'s group otherwise.
+    ngen::RegisterRegion subvec(int i, int j, int &ne) const;
+};
+
 
 GEMMSTONE_NAMESPACE_END
 

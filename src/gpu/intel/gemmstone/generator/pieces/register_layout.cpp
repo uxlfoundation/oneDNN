@@ -1939,7 +1939,12 @@ RegisterRegion RegisterLayout::findRegion(int i, int j, const GRFMultirange &reg
 bool RegisterLayout::colMajor() const
 {
     if (empty()) stub("Empty layout.");
-    return list[0].colMajor;              // All layouts we create are homogeneous currently.
+
+    bool colMajor = list[0].colMajor;
+    for (const auto &block : list)
+        if (block.colMajor != colMajor)
+            stub("Transposition is not uniform");
+    return colMajor;
 }
 
 int RegisterLayout::crosspack() const
@@ -2411,6 +2416,55 @@ RegisterLayout RegisterLayout::tryUpgradeToBlock2D(const MatrixAddressing &atype
     }
 
     return layout2D;
+}
+
+bool RegisterTensor::empty() const
+{
+    return !layout || layout->empty() || !regs || regs->empty();
+}
+
+bool RegisterTensor::isColMajor() const
+{
+    gemm_assert(!empty(), "Empty register tensor.");
+    return layout->colMajor() != trans;
+}
+
+void RegisterTensor::mapIndices(int &i, int &j) const
+{
+    gemm_assert(!empty(), "Empty register tensor.");
+    gemm_assert(i >= 0 && j >= 0, "Negative tensor index.");
+    i %= rows();
+    j %= cols();
+    if (trans) std::swap(i, j);
+}
+
+Subregister RegisterTensor::find(int i, int j, int *outNElems, const RegisterBlock **outBlock,
+                                 int cxComponent, int component) const
+{
+    mapIndices(i, j);
+    return layout->find(i, j, *regs, outNElems, outBlock, cxComponent, component);
+}
+
+RegisterRegion RegisterTensor::subvec(int i, int j, int &ne) const
+{
+    gemm_assert(hasUnitStride(), "Tensor does not have unit stride.");
+    int n = 0;
+    auto reg = find(i, j, &n);
+    ne = std::min(ne, n);
+    return reg(1);
+}
+
+RegisterRegion GroupedTensor::subvec(int i, int j, int &ne) const
+{
+    if (!hasUnitStride()) {
+        auto reg = broadcast(i, j);
+        ne = std::min(ne, groupRemR(i));
+        return reg;
+    }
+    int n = 0;
+    auto reg = find(i, j, &n);
+    ne = std::min(ne, n);
+    return reg(ne > 1 ? 1 : 0);
 }
 
 GEMMSTONE_NAMESPACE_END

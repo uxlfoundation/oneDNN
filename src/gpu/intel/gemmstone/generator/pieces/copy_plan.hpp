@@ -72,6 +72,7 @@ struct CopyOperand
     int byteStride() const { return stride * getBytes(type); }
 
     CopyOperand &advance(ngen::HW hw, int elems = 1);
+    CopyOperand sub(ngen::HW hw, int offset, int stride = 1) const;
 
     ngen::RegData ngen() const;
     ngen::Immediate ngenImmediate() const;
@@ -233,6 +234,8 @@ public:
     CopyInstruction &appendDestructiveMov(int simd, const CopyOperand &dst, const CopyOperand &src0, bool overwriteStride = false);
     CopyInstruction &appendDestructiveMov(int simd, ngen::InstructionModifier mod, const CopyOperand &dst, const CopyOperand &src0, bool overwriteStride = false);
 
+    CopyOperand newTemp(ngen::DataType type, int elems, int stride, int offset = 0);
+
     void transform();
     void materializeTemps(const GRFAllocator &grfAllocator, const FlagAllocator &flagAllocator);
 
@@ -262,7 +265,6 @@ protected:
         PhaseOnly, Register, SourceOrder
     };
 
-    CopyOperand newTemp(ngen::DataType type, int elems, int stride, int offset = 0);
     CopyOperand newFlag(int bits = 16);
 
     CopyOperand getResource(CopyResource::Kind kind);

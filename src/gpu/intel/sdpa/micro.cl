@@ -1400,14 +1400,6 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         tile_elementwise(S_max_tile_old, lse_set_zeros);
 #undef lse_set_zeros
 #endif
-
-        // save columns logsumexp to workspace for training pass
-        const uint preprocess_batch = b1 * (DST_D1 * q) + b0 * q;
-
-        global float *ws_logsumexp = ws + preprocess_batch;
-        tile_store(S_max_tile_old, ws_logsumexp, q_group_size, 1, q_group_size,
-                sg_j0_kq + wg_j0, sg_i0_kq);
-        // sg_i0 specified to avoid OOB subgroups from aliasing
 #endif
 
         /* Load column sums from SLM + reduce in registers */
@@ -1445,6 +1437,27 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
         tile_hbroadcast_mul(&A_tile, A_scale_tile);
     }
+
+#if IS_TRAINING
+    if (k0end <= 0) {
+        // The causal mask hides every key from the queries of this work group,
+        // so their logsumexp spans an empty set. The backward pass reads it for
+        // every query.
+#if SOFTMAX_INF_AS_ZERO
+        tile_fill(S_max_tile_old, 0.f);
+#else
+        tile_fill(S_max_tile_old, -INFINITY);
+#endif
+    }
+
+    // save columns logsumexp to workspace for training pass
+    const uint preprocess_batch = b1 * (DST_D1 * q) + b0 * q;
+
+    global float *ws_logsumexp = ws + preprocess_batch;
+    tile_store(S_max_tile_old, ws_logsumexp, q_group_size, 1, q_group_size,
+            sg_j0_kq + wg_j0, sg_i0_kq);
+    // sg_i0 specified to avoid OOB subgroups from aliasing
+#endif
 
     a_tile_type_dst A_tile_dst;
     if (k0end > 0) {

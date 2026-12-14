@@ -8,3 +8,10 @@
 --brgemm-attr=use_uker:0+extendable_k:1+wary_A_k_tail_read:1
 64x33:33x64 48x65:65x80 16x97:97x64 32x129:129x48
 
+
+# uker interleaved tile stores with the bd loop innermost: the last rd step
+# of a 2x2 block stored its first tiles over the workspace rows that still
+# held vectors of the previous 1x2 block.
+--reset --dt=u8:s8:u8,bf16 --beta=0 --attr-post-ops=,gelu_erf
+--brgemm-attr=use_uker:1+use_interleave_stores:1+hint_innermost_loop:1
+48x64:64x64 48x512:512x96 80x768:768x64

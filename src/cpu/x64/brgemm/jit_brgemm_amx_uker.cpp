@@ -420,6 +420,8 @@ private:
     brgemm_iteration_t prev_bi_;
     // current storing coordinates
     int ils_vec_ = 0, ils_bdb_ = 0, ils_ldb_ = 0, ils_bd_start_ = 0;
+    // interleave_store() calls since the last store_accumulators()
+    dim_t ils_op_ = 0;
     prf_t prf0A, prf1A, prf2A, prfntaA, prf0B, prf1B, prf2B, prfntaB, prf0C,
             prf1C;
 
@@ -623,6 +625,8 @@ private:
             int ldb, const int idx);
 
     void interleave_store(brgemm_iteration_t &bi, bool store_all);
+    void store_prev_vectors(int end_vec);
+    int prev_vectors_before_row(int end_row) const;
 
     void store_accumulators(brgemm_iteration_t &bi);
 
@@ -2007,6 +2011,36 @@ void jit_brgemm_amx_uker_t::interleave_store(
 
     if (store_all) prefetching(prev_bi_, true);
 
+    const auto calc_ops = calc_ops_CD(bi);
+    // we use maximum estimation (prev_bi_.bdi.block2() * prev_bi_.bdi.block())
+    // to calculate ils_store_ops to avoid error when we didn't store all
+    // vectors from tile buffer but it is already overwritten in a new iteration
+    const auto ils_store_ops = prev_bi_.ldi->block2() * prev_bi_.bdi->block2()
+            * prev_bi_.bdi->block(0);
+
+    // last bd_block may be bd_tail
+    const auto total_vectors = prev_bi_.bdi->length() * prev_bi_.ldi->block2();
+    // Spread the stores evenly over the calc_ops calls of an iteration, so
+    // the last calls also have vector work beside them. After call op,
+    // (op + 1) * ils_store_ops / calc_ops vectors are stored, all of them
+    // after the last call. A call without vectors emits nothing.
+    // maybe_tilestore() stores some of them earlier, before it writes their
+    // rows.
+    auto end_vec = total_vectors;
+    if (!store_all) {
+        const dim_t op = ils_op_++;
+        end_vec = calc_ops
+                ? nstl::min(total_vectors,
+                          static_cast<int>((op + 1) * ils_store_ops / calc_ops))
+                : 0;
+    }
+    store_prev_vectors(end_vec);
+}
+
+// Stores the vectors of prev_bi_ from ils_vec_ up to end_vec.
+void jit_brgemm_amx_uker_t::store_prev_vectors(int end_vec) {
+    if (end_vec <= ils_vec_) return;
+
     auto cur_bdb = ils_bdb_;
     auto cur_ldb = ils_ldb_;
 
@@ -2021,20 +2055,8 @@ void jit_brgemm_amx_uker_t::interleave_store(
         process_output_range(prev_bi_, 0, bd_finish, cur_bdb, cur_ldb);
     }
 
-    const auto calc_ops = calc_ops_CD(bi);
-    // we use maximum estimation (prev_bi_.bdi.block2() * prev_bi_.bdi.block())
-    // to calculate ils_store_ops to avoid error when we didn't store all
-    // vectors from tile buffer but it is already overwritten in a new iteration
-    const auto ils_store_ops = prev_bi_.ldi->block2() * prev_bi_.bdi->block2()
-            * prev_bi_.bdi->block(0);
-    const auto ils_vecs_per_store
-            = (calc_ops) ? div_up(ils_store_ops, calc_ops) : 0;
-
-    // last bd_block may be bd_tail
     const auto bdb_row = prev_bi_.bdi->block(0) * prev_bi_.ldi->block2();
-    const auto total_vectors = prev_bi_.bdi->length() * prev_bi_.ldi->block2();
-    const auto nvecs = store_all ? total_vectors : ils_vecs_per_store;
-    for (int vec = 0; vec < nvecs && ils_vec_ < total_vectors; vec++) {
+    for (; ils_vec_ < end_vec; ils_vec_++) {
         const auto bdb = ils_vec_ / bdb_row;
         const auto vec_in_bdb_row = ils_vec_ - bdb * bdb_row;
         const auto ldb = vec_in_bdb_row / prev_bi_.bdi->block(bdb);
@@ -2053,10 +2075,23 @@ void jit_brgemm_amx_uker_t::interleave_store(
         store_vector(prev_bi_, bdb, bd, ldb);
         cur_bdb = bdb;
         cur_ldb = ldb;
-        ils_vec_++;
     }
     ils_ldb_ = cur_ldb;
     ils_bdb_ = cur_bdb;
+}
+
+// Number of vectors of prev_bi_, in the order store_prev_vectors() stores
+// them, that the workspace holds below row end_row.
+int jit_brgemm_amx_uker_t::prev_vectors_before_row(int end_row) const {
+    int nvecs = 0;
+    for_(int bdb = 0; bdb < prev_bi_.bdi->block2(); bdb++)
+    for (int ldb = 0; ldb < prev_bi_.ldi->block2(); ldb++) {
+        const auto row
+                = (bdb * prev_bi_.ldi->block2() + ldb) * prev_bi_.bdi->block(0);
+        if (row >= end_row) return nvecs;
+        nvecs += nstl::min(prev_bi_.bdi->block(bdb), end_row - row);
+    }
+    return nvecs;
 }
 
 void jit_brgemm_amx_uker_t::store_accumulators(brgemm_iteration_t &bi) {
@@ -2075,6 +2110,7 @@ void jit_brgemm_amx_uker_t::store_accumulators(brgemm_iteration_t &bi) {
     ils_vec_ = 0;
     ils_bdb_ = 0;
     ils_ldb_ = 0;
+    ils_op_ = 0;
 
     prf0C.reset();
     prf1C.reset();
@@ -2336,9 +2372,16 @@ void jit_brgemm_amx_uker_t::maybe_tilestore(brgemm_iteration_t &bi, int bdb_idx,
     const bool store_by_vectors = get_store_by_vectors(bi.apply_postops);
     Tmm acc = Tmm(store_tensor_idx);
     if (store_by_vectors) {
+        const auto wsp_row
+                = (bdb_idx * bi.ldi->block2() + ldb_idx) * bi.bdi->block(0);
+        // The rows acc goes to may still hold vectors of prev_bi_ that
+        // interleave_store() did not store yet. They are stored first.
+        if (do_post_tilestore && was_prev_bi_
+                && actual_ils(prev_bi_.apply_postops))
+            store_prev_vectors(
+                    prev_vectors_before_row(wsp_row + bi.bdi->block(bdb_idx)));
         const auto wsp_offset = (use_ils_ || brg.interleave_tilestores_)
-                ? (bdb_idx * bi.ldi->block2() + ldb_idx) * bi.bdi->block(0)
-                        * ld_block_C_size_
+                ? wsp_row * ld_block_C_size_
                 : 0;
         tilestored(ptr[reg_buf + reg_stride_ld_block + wsp_offset], acc);
     } else {

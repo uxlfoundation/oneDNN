@@ -41,7 +41,8 @@ The groups are joined along the variable dimension into one matrix: `[total, K]`
 for `{G, *, K}` and `[M, total]` for `{G, M, *}`.
 
 Strides (in elements) are expected to be as follows:
-- `strides[0]` is 0, since the offsets place each group.
+- `strides[0]` is #DNNL_VARIABLE_DIM_VAL (`*`), since the offsets place each
+  group.
 - Of the other two strides, one is 1 and the other one is the size of the
   dimension with stride 1 (`total` for the variable dimension), so there is no
   padding.
@@ -50,10 +51,10 @@ Strides (in elements) are expected to be as follows:
 Possible combinations:
 | Dimensions  | Strides               | Layout                                                            |
 |:------------|:----------------------|:------------------------------------------------------------------|
-| `{G, *, X}` | `{0, X, 1}` (default) | `[total, X]`, row-major: each group is exactly one block          |
-| `{G, *, X}` | `{0, 1, total}`       | `[total, X]`, column-major: each column has a part of every group |
-| `{G, X, *}` | `{0, 1, X}` (default) | `[X, total]`, column-major: each group is one block               |
-| `{G, X, *}` | `{0, total, 1}`       | `[X, total]`, row-major: each row has a part of every group       |
+| `{G, *, X}` | `{*, X, 1}` (default) | `[total, X]`, row-major: each group is exactly one block          |
+| `{G, *, X}` | `{*, 1, total}`       | `[total, X]`, column-major: each column has a part of every group |
+| `{G, X, *}` | `{*, 1, X}` (default) | `[X, total]`, column-major: each group is one block               |
+| `{G, X, *}` | `{*, total, 1}`       | `[X, total]`, row-major: each row has a part of every group       |
 
 The layouts that a primitive supports are listed on its page, for example, see
 [grouped matmul](@ref dev_guide_matmul_grouped_gemm).

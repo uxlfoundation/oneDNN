@@ -220,6 +220,14 @@ struct micro_fwd_t : public primitive_t {
                 VDISPATCH_SDPA(desc()->attn_mask_md()->dims[mask_k_index]
                                 == desc()->keys(),
                         VERBOSE_INVALID_BROADCAST, "attn_mask", mask_k_index);
+                // The kernel loads mask rows along keys with a unit stride and
+                // passes only outer strides.
+                const memory_desc_wrapper msk_mdw(desc()->attn_mask_md());
+                VDISPATCH_SDPA(msk_mdw.is_plain()
+                                && (desc()->keys() == 1
+                                        || msk_mdw.strides()[mask_k_index]
+                                                == 1),
+                        VERBOSE_UNSUPPORTED_TAG_S, "attn_mask");
                 if (desc()->qry_md()->data_type == f8_e4m3) {
                     // an fp8 query still takes an xf16 mask, so the mask is
                     // not required to match it
@@ -605,6 +613,14 @@ struct micro_bwd_t : public primitive_t {
                 VDISPATCH_SDPA(desc()->attn_mask_md()->dims[mask_k_index]
                                 == desc()->keys(),
                         VERBOSE_INVALID_BROADCAST, "attn_mask", mask_k_index);
+                // The kernel loads mask rows along keys with a unit stride and
+                // passes only outer strides.
+                const memory_desc_wrapper msk_mdw(desc()->attn_mask_md());
+                VDISPATCH_SDPA(msk_mdw.is_plain()
+                                && (desc()->keys() == 1
+                                        || msk_mdw.strides()[mask_k_index]
+                                                == 1),
+                        VERBOSE_UNSUPPORTED_TAG_S, "attn_mask");
                 VDISPATCH_SDPA(desc()->attn_mask_md()->data_type
                                 == desc()->qry_md()->data_type,
                         "Mask data type should match Qry/Dst data type.");

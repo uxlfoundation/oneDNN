@@ -176,7 +176,10 @@ driver settings.
 
 Overrides operation kinds using `OP_ID:KIND` entries. Join multiple operation
 changes in one test with `+`, and use `,` for alternative tests. Kind
-substitution is supported for compatible binary and eltwise operations.
+substitution is supported for compatible binary and eltwise operations, and
+between StaticReshape and Reorder. A Reorder drops the attributes of a
+StaticReshape, while a StaticReshape takes `shape` and `special_zero` from
+`--op-attrs`.
 
 Setting `KIND` to `undef` removes the operation. A removed unary, TypeCast,
 StaticTranspose, or StaticReshape operation is bypassed; the shapes after it are

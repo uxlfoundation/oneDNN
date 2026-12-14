@@ -71,6 +71,8 @@ struct CopyOperand
 
     int byteStride() const { return stride * getBytes(type); }
 
+    CopyOperand &advance(ngen::HW hw, int elems = 1);
+
     ngen::RegData ngen() const;
     ngen::Immediate ngenImmediate() const;
     ngen::FlagRegister ngenFlag() const;

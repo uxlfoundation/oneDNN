@@ -131,6 +131,29 @@ CopyOperand::CopyOperand(RegData rd)
             vs = rd.getVS(), width = rd.getWidth();
 }
 
+CopyOperand &CopyOperand::advance(HW hw, int elems)
+{
+    if (kind == Flag) {
+        offset += elems;
+        return *this;
+    }
+    if (kind != GRF) return *this;
+
+    int ne = bytesToElements(GRF::bytes(hw), type);
+    int newOffset = offset;
+    if (width) {
+        newOffset += (elems / width) * vs;
+        elems %= width;
+    }
+    newOffset += elems * stride;
+    int grfOffset = newOffset / ne;
+    if (newOffset < 0 && newOffset % ne != 0)
+        grfOffset--;
+    grf += grfOffset;
+    offset = newOffset - grfOffset * ne;
+    return *this;
+}
+
 CopyOperand CopyOperand::operator-() const
 {
     auto clone = *this;
@@ -3105,26 +3128,9 @@ void CopyPlan::legalizeSIMD(bool initial)
             isplit.range.start = i.range.start + startOff;
             isplit.range.end = i.range.start + endOff;
 
-            auto advance = [grf](CopyOperand &op, int n) {
-                if (op.kind == CopyOperand::Flag)
-                    op.offset += n;
-                if (op.kind != CopyOperand::GRF) return;
-                int ne = bytesToElements(grf, op.type);
-                if (op.width) {
-                    op.offset += (n / op.width) * op.vs;
-                    n %= op.width;
-                }
-                int grfOffset = (op.offset + n * op.stride) / ne;
-                op.grf += grfOffset;
-                op.offset += (n * op.stride - grfOffset * ne);
-            };
-
             i.simd -= simd0;
-            advance(i.dst, simd0);
-            advance(i.src0, simd0);
-            advance(i.src1, simd0);
-            advance(i.src2, simd0);
-            advance(i.flag, simd0);
+            for (auto *op : {&i.dst, &i.src0, &i.src1, &i.src2, &i.flag})
+                op->advance(hw, simd0);
             splitting = (i.simd > 0);
             simdOff += simd0;
         } else {

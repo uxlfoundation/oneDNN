@@ -259,22 +259,16 @@ impl::status_t sdp_decomp_config_t::construct_params(
     //select
     if (has_select && !select_fusiable) {
         dnnl::primitive_attr sub_select_attr = make_primitive_attr(sdp_op[5]);
-        auto select_cond_lt = sdp_op[5]->get_input_logical_tensor(2);
-        auto select_cond_ltw = ltw(select_cond_lt);
-        auto select_src0_lt = sdp_op[5]->get_input_logical_tensor(0);
-        auto select_src0_ltw = ltw(select_src0_lt);
-        sub_select_cond_md = memory::desc(
-                {select_cond_ltw.vdims()[second_last_dim],
-                        select_cond_ltw.vdims()[last_dim]},
-                static_cast<memory::data_type>(select_cond_ltw.data_type()),
-                {select_cond_ltw.vstrides()[second_last_dim],
-                        select_cond_ltw.vstrides()[last_dim]});
-        sub_select_src_md = memory::desc(
-                {select_src0_ltw.vdims()[second_last_dim],
-                        select_src0_ltw.vdims()[last_dim]},
-                static_cast<memory::data_type>(select_src0_ltw.data_type()),
-                {select_src0_ltw.vstrides()[second_last_dim],
-                        select_src0_ltw.vstrides()[last_dim]});
+        // Inputs of a lower rank pass through an inserted unsqueeze with an
+        // opaque layout, which only the backend memory desc can resolve.
+        const auto select_cond_md
+                = make_dnnl_memory_desc(sdp_op[5]->get_input_logical_tensor(2));
+        const auto select_src0_md
+                = make_dnnl_memory_desc(sdp_op[5]->get_input_logical_tensor(0));
+        sub_select_cond_md
+                = make_sub_md(*select_cond_md.get(), second_last_dim, last_dim);
+        sub_select_src_md
+                = make_sub_md(*select_src0_md.get(), second_last_dim, last_dim);
         auto sub_select_pd = binary::primitive_desc(p_engine,
                 algorithm::binary_select, sub_select_src_md, sub_mm1_dst_md,
                 sub_select_cond_md, sub_mm1_dst_md, sub_select_attr);

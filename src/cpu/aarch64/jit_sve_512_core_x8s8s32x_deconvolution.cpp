@@ -375,14 +375,14 @@ void jit_sve_512_core_x8s8s32x_deconv_fwd_kernel_t<
 
     // apply once per icb loop, zp src stride padding compensation calculated as
     // zp_pad_str_compensation = conv(1, weights_s8) * zero_point_source
-    cmp(reg_icb, jcp.nb_ic);
+    cmp_imm(reg_icb, jcp.nb_ic, X_TMP_0);
     b(NE, end_zp_pad);
 
     if (jcp.ngroups % jcp.ch_block || jcp.oc_without_padding % jcp.oc_block) {
         if (jcp.is_depthwise)
-            cmp(reg_oc_blocks, jcp.nb_ch - 1);
+            cmp_imm(reg_oc_blocks, jcp.nb_ch - 1, X_TMP_0);
         else
-            cmp(reg_oc_blocks, jcp.nb_oc - jcp.nb_oc_blocking);
+            cmp_imm(reg_oc_blocks, jcp.nb_oc - jcp.nb_oc_blocking, X_TMP_0);
         b(NE, no_tail);
 
         static constexpr bool last_ocb = true;
@@ -1183,9 +1183,9 @@ void jit_sve_512_core_x8s8s32x_deconv_fwd_kernel_t<isa>::icb_loop(
         ldr(reg_oc_blocks,
                 ptr(param1, static_cast<uint32_t>(GET_OFF(oc_blocks))));
         if (jcp.is_depthwise)
-            cmp(reg_oc_blocks, jcp.nb_ch - 1);
+            cmp_imm(reg_oc_blocks, jcp.nb_ch - 1, X_TMP_0);
         else
-            cmp(reg_oc_blocks, jcp.nb_oc - jcp.nb_oc_blocking);
+            cmp_imm(reg_oc_blocks, jcp.nb_oc - jcp.nb_oc_blocking, X_TMP_0);
         bne(common_store);
 
         store_output(ur_w, true);
@@ -1285,7 +1285,7 @@ void jit_sve_512_core_x8s8s32x_deconv_fwd_kernel_t<isa>::generate() {
             ptrue(ktail_mask.s);
             ldr(X_TMP_1,
                     ptr(param1, static_cast<uint32_t>(GET_OFF(oc_blocks))));
-            cmp(X_TMP_1, jcp.nb_ch - 1);
+            cmp_imm(X_TMP_1, jcp.nb_ch - 1, X_TMP_0);
             bne(skip_tail_mask);
         }
         assert(tail_size <= 16);
@@ -1330,7 +1330,7 @@ void jit_sve_512_core_x8s8s32x_deconv_fwd_kernel_t<isa>::generate() {
             add_imm(reg_src, reg_src, src_shift, X_TMP_0);
             add_imm(reg_dst, reg_dst, dst_shift, X_TMP_1);
             add_imm(reg_nur_w, reg_nur_w, 1, X_TMP_2);
-            cmp(reg_nur_w, nur_w);
+            cmp_imm(reg_nur_w, nur_w, X_TMP_0);
             b(LT, ow_loop_label);
         }
     }

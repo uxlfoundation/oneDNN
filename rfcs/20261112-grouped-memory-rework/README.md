@@ -109,30 +109,32 @@ offsets_dt = s32
 
 - `*` is a new placeholder constant, `DNNL_VARIABLE_DIM_VAL` (e.g., equal to `INT64_MIN + 1`;
   see [Open Questions](#open-questions-and-alternatives-considered) for the name and the
-  alternative considered). It only marks which dim varies and is never replaced by a number.
-  It replaces `variable_dim_idx`.
+  alternative considered). It marks the dim that varies and the `G` stride, and is never
+  replaced by a number. It replaces `variable_dim_idx`.
 - `G = dims[0]` is added explicitly to `dims` and replaces the separate `group_count`.
 - `strides` (in elements) are added explicitly and follow these rules:
   - Strides are host values, available at creation.
-  - `strides[0]` (`G` dim) is `0` (see also
-    [Open Questions](#open-questions-and-alternatives-considered)). The distance between groups
-    changes from group to group, so no single number can describe it. The device offsets buffer
-    gives the kernel this information.
+  - `strides[0]` (`G` dim) is `*`: group `g` starts at `offsets[g-1]` times the stride of the
+    variable dim, so no single number fits (see also
+    [Alternatives considered](#open-questions-and-alternatives-considered)).
   - One matrix dim has stride 1, so the tensor is row-major or column-major. The other stride is
     at least the size of the dim with stride 1 (`total` if that is the variable dim). A larger
     value is padded leading dim as usual.
     - For example, the var-K src `{G, M, *}`, the `[M, total_K]` example in
-      [Required Configurations](#required-configurations), has strides `{0, total_K, 1}` in
-      row-major and `{0, 1, M}` in column-major.
+      [Required Configurations](#required-configurations), has strides `{*, total_K, 1}` in
+      row-major and `{*, 1, M}` in column-major.
+  - NULL strides mean the variable dim is outermost, as today: `{*, K, 1}` for `{G, *, K}` and
+    `{*, 1, M}` for `{G, M, *}`. The descriptor stores these strides, so NULL and explicit strides
+    give the same descriptor for every primitive and argument.
 - `total` is the size of the variable dim summed over all groups, i.e. `offsets[G-1]`, the same
   value as the variable dim in today's descriptor (see also
   [Open Questions](#open-questions-and-alternatives-considered)). It cannot be derived from the
   strides, so the descriptor keeps it (it appears in a stride only when the variable dim has
-  stride 1). For example, the var-M row-major src `{G, *, K}` has strides `{0, K, 1}`, and the
-  var-K column-major src `{G, M, *}` has `{0, 1, M}`.
+  stride 1). For example, the var-M row-major src `{G, *, K}` has strides `{*, K, 1}`, and the
+  var-K column-major src `{G, M, *}` has `{*, 1, M}`.
 - Queries: `get_dims()` returns `DNNL_VARIABLE_DIM_VAL` at the variable dim, and `get_strides()`
-  returns the strides. There is no query for `total`, but it equals `get_nnz()` divided by the
-  fixed dim.
+  returns the strides, with `DNNL_VARIABLE_DIM_VAL` at `G`. There is no query for `total`, but
+  it equals `get_nnz()` divided by the fixed dim.
 - Buffers and execution arguments do not change: buffer 0 holds the values and buffer 1 the
   offsets.
 
@@ -231,10 +233,10 @@ var-K with FP8 row-wise scales and layout as in `_scaled_grouped_mm` 2D x 2D
 ```cpp
 // mat_a [M, total_K], row-major: K contiguous, rows total_K apart
 auto src_md = memory::desc::grouped(
-        {G, M, DNNL_VARIABLE_DIM_VAL}, dt::f8_e4m3, total_K, {0, total_K, 1});
+        {G, M, DNNL_VARIABLE_DIM_VAL}, dt::f8_e4m3, total_K, {DNNL_VARIABLE_DIM_VAL, total_K, 1});
 // mat_b [total_K, N], column-major: K contiguous, columns total_K apart
 auto wei_md = memory::desc::grouped(
-        {G, DNNL_VARIABLE_DIM_VAL, N}, dt::f8_e4m3, total_K, {0, 1, total_K});
+        {G, DNNL_VARIABLE_DIM_VAL, N}, dt::f8_e4m3, total_K, {DNNL_VARIABLE_DIM_VAL, 1, total_K});
 auto dst_md = memory::desc({G, M, N}, dt::bf16, memory::format_tag::abc);
 
 primitive_attr attr;
@@ -259,17 +261,17 @@ Examples:
 
 | What | Today | Proposed |
 |---|---|---|
-| **var-M** src `{4, *, 64}`, `total_M = 32` | `src:f32::sparse:grouped:0:4::f0` | `src:f32::sparse:grouped:0x64x1:f0` |
+| **var-M** src `{4, *, 64}`, `total_M = 32` | `src:f32::sparse:grouped:0:4::f0` | `src:f32::sparse:grouped:*x64x1:f0` |
 | FP8 row-wise scales | `attr-scales:src0:1:f32+wei:5:f32` | `attr-scales:src0:3:f32+wei:5:f32` |
 | Binary post-op, per group | `attr-post-ops:binary_mul:f32:0:any` | `attr-post-ops:binary_mul:f32:1:any` |
 | Binary post-op, per row | `attr-post-ops:binary_mul:f32:1:grouped` | `attr-post-ops:binary_mul:f32:3:grouped` |
 | Problem description | `32x64:4x64x16` | `4x32x64:4x64x16` |
-| **var-K** src `{4, 24, *}`, `total_K = 128` | `src:f32::sparse:grouped:1:4::f0` | `src:f32::sparse:grouped:0x1x24:f0` |
+| **var-K** src `{4, 24, *}`, `total_K = 128` | `src:f32::sparse:grouped:1:4::f0` | `src:f32::sparse:grouped:*x1x24:f0` |
 | Problem description | `24x128:128x40` | `4x24x128:4x128x40` |
 
 ## Open Questions and Alternatives Considered
 
-Alternative considered:
+Alternatives considered:
 
 - Keep `total` in `dims` with `variable_dim_idx` instead of the placeholder,
   e.g. `{G, total_M, K}` with `variable_dim_idx = 1`.
@@ -277,14 +279,11 @@ Alternative considered:
   However, it was rejected as more confusing:
   - dims look like a regular dense tensor but do not describe one
   - scale masks for the same recipe (e.g. per-row for SRC) would differ between var-M and var-K variants.
+- Express `strides[0]` as`0`, however it reads as broadcast.
 
 Open Questions:
 
 - Naming for `DNNL_VARIABLE_DIM_VAL` constant.
-- How should `strides[0]` (the `G` dim) be expressed since no single number fits it?
-  - `0` as proposed
-  - `DNNL_VARIABLE_DIM_VAL`, as the marker already introduced for `dims`
-  - No `G` stride at all, so we pass strides only for the two matrix dims
 - Should `total` stay the exact size of the variable dim (`offsets[G-1] == total`) or become a
   capacity, i.e. the size of a preallocated buffer (`offsets[G-1] <= total`)? PyTorch uses a
   capacity and it only checks `offsets[G-1] <= total` on the device and ignores the elements past
@@ -311,7 +310,7 @@ Open Questions:
     group starts 16-byte aligned.
 - Should we express a layout via a format tag instead of strides?
   For example, for the var-K src `{G, M, *}`, `acb` would be the default layout, `bac` row-major
-  (strides `{0, total_K, 1}`), and `abc` one row-major `[M, K_g]` block per group.
+  (strides `{*, total_K, 1}`), and `abc` one row-major `[M, K_g]` block per group.
   - Pros:
     - Can describe one block per group as well.
   - Cons:

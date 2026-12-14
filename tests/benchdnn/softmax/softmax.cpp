@@ -303,12 +303,13 @@ void setup_cmp(compare::compare_t &cmp, const base_prb_t *base_prb,
     const float trh = is_flt_or_dbl || is_relaxed_xf16 ? trh_f32 : 0.f;
 #endif
     cmp.set_threshold(trh);
+    const float log_trh
+            = ::eltwise::get_eltwise_threshold(dnnl_f32, ::eltwise::alg_t::LOG);
     if (driver_name == "graph" && kind == SDPA_STATS) {
         // softmax stats is computed with eltwise-log, which has a different
         // and larger threshold than softmax. So we need to adjust the threshold
         // for this case.
-        cmp.set_threshold(::eltwise::get_eltwise_threshold(
-                dnnl_f32, ::eltwise::alg_t::LOG));
+        cmp.set_threshold(log_trh);
     }
 
     const int64_t axis_size = prb->dims[prb->axis];
@@ -330,8 +331,27 @@ void setup_cmp(compare::compare_t &cmp, const base_prb_t *base_prb,
     if (prb->dir & FLAG_BWD) zero_trust_percent = 30.f;
     cmp.set_zero_trust_percent(zero_trust_percent);
 
-    const auto softmax_add_check
-            = [&](const compare::compare_t::driver_check_func_args_t &args) {
+    // Stats are `max + log(sum)` and can cancel to near zero, where a relative
+    // check fails on a few ulp error of the operands. The rounding error of a
+    // sum is bounded by the operand magnitudes `|max| + |log(sum)|`. Since
+    // `sum` is in `[1, axis_size]`, `|log(sum)| <= log(axis_size)` and
+    // `|max| <= |stats| + log(axis_size)`. A coefficient of 10 ulp covers the
+    // errors of the scores, `exp` and the summation order. An approximated
+    // `log` has a relative error of up to `log_trh`, which is far above an ulp,
+    // so its absolute error is bounded by `log_trh * log(axis_size)`.
+    const bool is_stats = kind == SDPA_STATS;
+    const float max_log_sum = logf(axis_size);
+    const float log_err = log_trh * max_log_sum;
+
+    const auto softmax_add_check =
+            [is_stats, max_log_sum, log_err](
+                    const compare::compare_t::driver_check_func_args_t &args) {
+        if (is_stats) {
+            const float operands_mag = fabsf(args.exp) + 2 * max_log_sum;
+            const float sum_err = 10 * epsilon_dt(dnnl_f32) * operands_mag;
+            if (args.diff <= sum_err + log_err) return true;
+        }
+
         auto diff_trh = epsilon_dt(dnnl_f32);
         // SSE4.1 and OpenCL rdiff tolerance is too high for
         // certain scenarios.

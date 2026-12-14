@@ -141,74 +141,116 @@ template <typename T> static inline T rshift(T x, int shift)
     return lshift(x, -shift);
 }
 
-class stub_exception : public std::runtime_error
-{
-public:
-    stub_exception(const char *msg = unimpl()) : std::runtime_error(msg) {}
-    stub_exception(const char *msg, const char *file, size_t line)
-        : std::runtime_error(std::string(msg) + " (at " + std::string(file) + ":" + std::to_string(line) + ")") {}
-    stub_exception(const char *file, size_t line) : stub_exception(unimpl(), file, line) {}
+class gemmstone_error : public std::runtime_error {
+    bool unexpected_ = false;
 
-protected:
-    static const char *unimpl() { return "Functionality is unimplemented"; }
+    static std::string format(const char *msg, const char *file, size_t line) {
+        return std::string(msg) + " (at " + file + ":" + std::to_string(line) + ")";
+    }
+
+public:
+    explicit gemmstone_error(const char *msg, bool unexpected = false)
+            : std::runtime_error(msg), unexpected_(unexpected) {}
+    explicit gemmstone_error(const std::string &msg, bool unexpected = false)
+            : std::runtime_error(msg), unexpected_(unexpected) {}
+    gemmstone_error(const char *msg, const char *file, size_t line, bool unexpected = false)
+            : std::runtime_error(format(msg, file, line)), unexpected_(unexpected) {}
+
+    bool unexpected() const noexcept { return unexpected_; }
 };
 
-class hw_unsupported_exception : public std::runtime_error {
+class stub_exception : public gemmstone_error {
+    static const char *default_msg() { return "Functionality is unimplemented"; }
+
 public:
-    hw_unsupported_exception() : std::runtime_error("Unsupported in hardware") {}
+    explicit stub_exception(const char *msg = default_msg())
+            : gemmstone_error(msg ? msg : default_msg(), false) {}
+    stub_exception(const char *msg, const char *file, size_t line)
+            : gemmstone_error(msg ? msg : default_msg(), file, line, false) {}
+    stub_exception(const char *file, size_t line)
+            : stub_exception(default_msg(), file, line) {}
+};
+
+class hw_unsupported_exception : public gemmstone_error {
+    static const char *default_msg() { return "Unsupported in hardware"; }
+
+public:
+    explicit hw_unsupported_exception(const char *msg = default_msg())
+            : gemmstone_error(msg ? msg : default_msg(), false) {}
+    hw_unsupported_exception(const char *msg, const char *file, size_t line)
+            : gemmstone_error(msg ? msg : default_msg(), file, line, false) {}
+    hw_unsupported_exception(const char *file, size_t line)
+            : hw_unsupported_exception(default_msg(), file, line) {}
+};
+
+class unexpected_exception : public gemmstone_error {
+    static const char *default_msg() { return "Unexpected internal error"; }
+
+public:
+    explicit unexpected_exception(const char *msg = default_msg())
+            : gemmstone_error(msg ? msg : default_msg(), true) {}
+    unexpected_exception(const char *msg, const char *file, size_t line)
+            : gemmstone_error(msg ? msg : default_msg(), file, line, true) {}
+    unexpected_exception(const char *file, size_t line)
+            : unexpected_exception(default_msg(), file, line) {}
 };
 
 #ifdef GEMMSTONE_ENABLE_SOURCE_LOCATION
-[[noreturn]] static inline void stub(
-                                     std::source_location where = std::source_location::current()) {
-    throw stub_exception(where.file_name(), where.line());
-}
-
-[[noreturn]] static inline void stub(const char * msg,
+[[noreturn]] static inline void stub(const char *msg = nullptr,
                                      std::source_location where = std::source_location::current()) {
     throw stub_exception(msg, where.file_name(), where.line());
 }
 
-inline void gemm_assert(bool i, const char *msg = nullptr, std::source_location where = std::source_location::current()) {
+[[noreturn]] static inline void hw_unsupported(const char *msg = nullptr,
+                                               std::source_location where = std::source_location::current()) {
+    throw hw_unsupported_exception(msg, where.file_name(), where.line());
+}
+
+[[noreturn]] static inline void unexpected(const char *msg = nullptr,
+                                                 std::source_location where = std::source_location::current()) {
+    throw unexpected_exception(msg, where.file_name(), where.line());
+}
+
+inline void gemm_assert(bool cond, const char *msg = nullptr,
+                        std::source_location where = std::source_location::current()) {
 #if !defined(NDEBUG) || GEMMSTONE_ASSERTIONS
-    if(!i) msg ? stub(msg, where) : stub(where);
-#elif defined __clang__
-    __builtin_assume(i);
-#elif defined (__GNUC__)
-    if(!i) __builtin_unreachable();
-#elif defined(_MSVC_LANG)
-    __assume(i);
+    if (!cond) unexpected(msg, where);
+#else
+    (void)cond;
+    (void)msg;
+    (void)where;
 #endif
 }
 
-inline void gemm_assert(bool i, const std::string &msg, std::source_location where = std::source_location::current()) {
-    return gemm_assert(i, msg.c_str(), where);
+inline void gemm_assert(bool cond, const std::string &msg,
+                        std::source_location where = std::source_location::current()) {
+    gemm_assert(cond, msg.c_str(), where);
 }
 
 #else
-[[noreturn]] static inline void stub() {
-    throw stub_exception();
-}
-
-[[noreturn]] static inline void stub(const char * msg) {
+[[noreturn]] static inline void stub(const char *msg = nullptr) {
     throw stub_exception(msg);
 }
 
-inline void gemm_assert(bool i, const char *msg = nullptr) {
+[[noreturn]] static inline void hw_unsupported(const char *msg = nullptr) {
+    throw hw_unsupported_exception(msg);
+}
+
+[[noreturn]] static inline void unexpected(const char *msg = nullptr) {
+    throw unexpected_exception(msg);
+}
+
+inline void gemm_assert(bool cond, const char *msg = nullptr) {
 #if !defined(NDEBUG) || GEMMSTONE_ASSERTIONS
-    if(!i) msg ? stub(msg) : stub();
-#elif defined __clang__
-    __builtin_assume(i);
-#elif defined (__GNUC__)
-    if(!i) __builtin_unreachable();
-#elif defined(_MSVC_LANG)
-    __assume(i);
+    if (!cond) unexpected(msg);
+#else
+    (void)cond;
+    (void)msg;
 #endif
 }
 
-inline void gemm_assert(bool i, const std::string &msg) {
-    const char *msg_c = msg.c_str();
-    return gemm_assert(i, msg_c);
+inline void gemm_assert(bool cond, const std::string &msg) {
+    gemm_assert(cond, msg.c_str());
 }
 
 #endif
@@ -219,11 +261,6 @@ inline out_type into(in_type in) {
     gemm_assert (in < 0 || static_cast<typename std::make_unsigned<in_type>::type>(in) <= max);
     gemm_assert (in > 0 || static_cast<typename std::make_signed<in_type>::type>(in) >= min);
     return static_cast<out_type>(in);
-}
-
-[[noreturn]] static inline void hw_unsupported()
-{
-    throw hw_unsupported_exception();
 }
 
 static inline void noop() {}

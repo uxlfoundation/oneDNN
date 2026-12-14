@@ -418,6 +418,9 @@ status_t gen_desc_t::finalize(
         if (resolved.variable_beta) problem_.beta = Scalar();
         launch = std::move(resolved.strategy);
         aux_params_ = resolved.aux;
+    } catch (const gemmstone_error &e) {
+        if (e.unexpected()) throw;
+        return reject(e.what());
     } catch (const std::exception &e) { return reject(e.what()); }
     // Preflight may drop decisions (e.g. kv when batched); compare against that.
     auto want = decisions_of(launch);
@@ -482,8 +485,11 @@ status_t gen_desc_t::finalize(
     prepare(strategy_, problem_, tags);
     try {
         strategy_.preflight(hw_, problem_);
-    } catch (const std::exception &e) { return reject(e.what()); } catch (...) {
-        return reject("preflight failed");
+    } catch (const gemmstone_error &e) {
+        if (e.unexpected()) throw;
+        return reject(e.what());
+    } catch (const ngen::out_of_registers_exception &e) {
+        return reject(e.what());
     }
     auto have = launch_decisions(strategy_, k_, aux_params_);
     if (have != want)
@@ -1249,6 +1255,17 @@ status_t gen_kernel_t::get_kernel(
         break; \
     }
 
+    auto log_reject = [&](const std::exception &err) {
+        auto str
+                = dump_kernel(desc()->hw_, desc()->problem_, desc()->strategy_);
+        if (!desc()->has_entry())
+            VINFO(primitive, create, dispatch, gemm, "%s,%s,%s", "jit::gemm",
+                    err.what(), str.c_str());
+        else // Print kernel generation errors only in debug mode
+            VDEBUGINFO(1, primitive, gpu, "%s,%s,%s", "jit::gemm", err.what(),
+                    str.c_str());
+    };
+
     try {
         switch (desc()->hw_) {
             REG_XEHPG_ISA(ARCH_DISPATCH(XeHPG))
@@ -1258,16 +1275,10 @@ status_t gen_kernel_t::get_kernel(
             REG_XE3P_ISA(ARCH_DISPATCH(Xe3p))
             default: assert(!"Unsupported architecture"); break;
         }
-    } catch (const std::runtime_error &err) {
-        auto str
-                = dump_kernel(desc()->hw_, desc()->problem_, desc()->strategy_);
-        if (!desc()->has_entry())
-            VINFO(primitive, create, dispatch, gemm, "%s,%s,%s", "jit::gemm",
-                    err.what(), str.c_str());
-        else // Print kernel generation errors only in debug mode
-            VDEBUGINFO(1, primitive, gpu, "%s,%s,%s", "jit::gemm", err.what(),
-                    str.c_str());
-    }
+    } catch (const gemmstone_error &err) {
+        if (err.unexpected()) throw;
+        log_reject(err);
+    } catch (const ngen::out_of_registers_exception &err) { log_reject(err); }
 #undef ARCH_DISPATCH
 
     return status::runtime_error;

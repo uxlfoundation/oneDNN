@@ -997,7 +997,10 @@ bool Generator<hw>::gemmBody(GEMMProblem problem, GEMMStrategy strategy, GEMMSta
     pushStream();
     try {
         success = gemmBodyInternal(problem, strategy, state);
-    } catch (...) {
+    } catch (const gemmstone_error &e) {
+        if (e.unexpected()) throw;
+        lastException = std::current_exception();
+    } catch (const out_of_registers_exception &) {
         lastException = std::current_exception();
     }
     success ? appendCurrentStream() : discardStream();

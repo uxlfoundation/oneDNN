@@ -53,8 +53,11 @@ status_t sdp_decomp_training_kernel_t::compile_impl(
 
     p_engine_ = make_dnnl_engine(*eng);
 
-    subgraph_ = std::make_shared<subgraph_t>(
-            part->get_ops(), p_engine_, part->get_attr(), false, true);
+    // Passes rewrite ops in place and may fail midway, so they run on a copy
+    // to hand the next kernel in the dispatch chain an intact partition.
+    subgraph_
+            = std::make_shared<subgraph_t>(graph_t::deep_copy(part->get_ops()),
+                    p_engine_, part->get_attr(), false, true);
     BACKEND_DNNL_CHECK(set_given_inputs_outputs(subgraph_, inputs, outputs));
 
     // Check if supported by training decomposition kernel

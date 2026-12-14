@@ -1611,3 +1611,80 @@ TEST(test_sdp_decomp_execute, MultithreadSdpDecompCorr_CPU) {
         t2.join();
     }
 }
+
+// The decomposition kernel rejects a select condition of a lower rank only
+// after its passes transformed the graph, so the fallback kernel must still
+// receive the original graph.
+TEST(test_sdp_decomp_execute, F32SdpDecompFailureFallback_CPU) {
+    graph::engine_t *eng = get_engine();
+    graph::stream_t *strm = get_stream();
+
+    SKIP_IF(eng->kind() == graph::engine_kind::gpu,
+            "Skip for GPU - not supported yet.");
+
+    int batch_size = 56, seq_len = 128, num_head = 12, head_dim = 768;
+    graph::graph_t g(eng->kind());
+    utils::construct_select_float_MHA(&g, dnnl::impl::data_type::f32,
+            batch_size, seq_len, num_head, head_dim, /*transpose*/ false,
+            /*distil*/ true, /*gpt*/ false, /*condition_shape*/ {seq_len});
+    g.finalize();
+
+    graph::pass::pass_base_ptr apass = get_pass("float_sdp_fusion");
+    apass->run(g);
+    ASSERT_EQ(g.get_num_partitions(), 1U);
+    auto part = g.get_partitions()[0];
+
+    graph::partition_t p;
+    p.init(part);
+
+    auto partition_inputs = p.get_inputs();
+    auto partition_outputs = p.get_outputs();
+
+    std::vector<const graph::logical_tensor_t *> inputs, outputs;
+    for (auto &lt : partition_inputs) {
+        inputs.emplace_back(&lt);
+    }
+    for (auto &lt : partition_outputs) {
+        lt = utils::logical_tensor_init(
+                lt.id, lt.data_type, graph::layout_type::strided);
+        outputs.emplace_back(&lt);
+    }
+
+    std::vector<test_tensor_t> inputs_ts;
+    for (auto &lt : inputs) {
+        inputs_ts.emplace_back(*lt, eng);
+        inputs_ts.back().fill<float>();
+    }
+
+    custom_setenv("_ONEDNN_GRAPH_SDPA_FORCE_PRIMITIVE", "1", 1);
+    graph::compiled_partition_t cp1(p);
+    ASSERT_EQ(p.compile(&cp1, inputs, outputs, eng), graph::status::success);
+    std::vector<test_tensor_t> outputs1_ts;
+    for (auto &lt : outputs) {
+        graph::logical_tensor_t compiled_output;
+        cp1.query_logical_tensor(lt->id, &compiled_output);
+        outputs1_ts.emplace_back(compiled_output, eng);
+    }
+    ASSERT_EQ(cp1.execute(strm, test_tensor_t::to_graph_tensor(inputs_ts),
+                      test_tensor_t::to_graph_tensor(outputs1_ts)),
+            graph::status::success);
+    strm->wait();
+
+    custom_setenv("_ONEDNN_GRAPH_SDPA_FORCE_PRIMITIVE", "0", 1);
+    graph::compiled_partition_t cp2(p);
+    ASSERT_EQ(p.compile(&cp2, inputs, outputs, eng), graph::status::success);
+    std::vector<test_tensor_t> outputs2_ts;
+    for (auto &lt : outputs) {
+        graph::logical_tensor_t compiled_output;
+        cp2.query_logical_tensor(lt->id, &compiled_output);
+        outputs2_ts.emplace_back(compiled_output, eng);
+    }
+    ASSERT_EQ(cp2.execute(strm, test_tensor_t::to_graph_tensor(inputs_ts),
+                      test_tensor_t::to_graph_tensor(outputs2_ts)),
+            graph::status::success);
+    strm->wait();
+
+    ASSERT_TRUE(allclose<float>(outputs1_ts[0], outputs2_ts[0],
+            /*rtol*/ 0.01f,
+            /*atol*/ 1e-6f));
+}

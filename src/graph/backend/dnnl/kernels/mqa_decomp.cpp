@@ -43,9 +43,11 @@ status_t mqa_decomp_kernel_t<quantized, dt>::compile_impl(
         const std::vector<logical_tensor_t> &outputs) {
     p_engine_ = make_dnnl_engine(*eng);
 
-    // get subgraph from the deep copied partition
-    subgraph_ = std::make_shared<subgraph_t>(part->get_ops(), p_engine_,
-            part->get_attr(), part->get_use_blocked_layout(), true);
+    // Passes rewrite ops in place and may fail midway, so they run on a copy
+    // to hand the next kernel in the dispatch chain an intact partition.
+    subgraph_ = std::make_shared<subgraph_t>(
+            graph_t::deep_copy(part->get_ops()), p_engine_, part->get_attr(),
+            part->get_use_blocked_layout(), true);
     BACKEND_DNNL_CHECK(set_given_inputs_outputs(subgraph_, inputs, outputs));
 
     // Check if it's supported by decomposition kernel

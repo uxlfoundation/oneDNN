@@ -62,11 +62,10 @@ status_t ref_grouped_t::execute(const exec_ctx_t &ctx) const {
     const dim_t N = pd()->N();
     // total_M for variable M or M for variable K
     const dim_t M = pd()->M();
-
-    // Note, that below are constants for specific patterns
-    const dim_t M_fixed = is_var_K ? M : 0;
     // K, or total_K for variable K: the extent the K-groups divide
     const dim_t K_total = pd()->K();
+    // The dim of the same size in all groups
+    const dim_t fixed_dim = is_var_K ? M : K_total;
 
     dims_t src_strides {}, wei_strides {}, bia_strides {}, dst_strides {};
     get_strides(src_strides, src_d);
@@ -124,18 +123,17 @@ status_t ref_grouped_t::execute(const exec_ctx_t &ctx) const {
     }
     arg_list.set(arg_idx++, dst_data);
     arg_list.set(arg_idx++, (int)group_count);
-    arg_list.set(arg_idx++, (int)is_var_K);
-    arg_list.set(arg_idx++, M_fixed);
-    arg_list.set(arg_idx++, K_total);
+    arg_list.set(arg_idx++, fixed_dim);
     arg_list.set(arg_idx++, N);
     arg_list.set(arg_idx++, k_block);
     arg_list.set(arg_idx++, src_total);
     arg_list.set(arg_idx++, src_strides[1]);
     arg_list.set(arg_idx++, src_strides[2]);
-    arg_list.set(arg_idx++, wei_strides[0]);
+    // Only the dense one of wei and dst has a group stride
+    if (!is_var_K) arg_list.set(arg_idx++, wei_strides[0]);
     arg_list.set(arg_idx++, wei_strides[1]);
     arg_list.set(arg_idx++, wei_strides[2]);
-    arg_list.set(arg_idx++, dst_strides[0]);
+    if (is_var_K) arg_list.set(arg_idx++, dst_strides[0]);
     arg_list.set(arg_idx++, dst_strides[1]);
     arg_list.set(arg_idx++, dst_strides[2]);
     if (pd()->with_bias()) {

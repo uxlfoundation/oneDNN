@@ -29,8 +29,8 @@
 // partner_offsets buffer is wei_offsets
 //
 // Tensors, scales and zero points are accessed by logical indices and strides
-// of their [G, rows, cols] dims: a grouped tensor has a zero group stride, and
-// an index along its variable dim spans all groups
+// of their [G, rows, cols] dims. A grouped tensor has no group term, since an
+// index along its variable dim spans all groups
 //
 // get_global_id(0): group index
 // get_global_id(1): output row (m) within the group
@@ -47,11 +47,16 @@
 __kernel void ref_grouped_gemm_matmul(__global const SRC_DATA_T *src,
         __global const int *src_offsets, __global const WEI_DATA_T *wei,
         __global const int *partner_offsets, __global DST_DATA_T *dst,
-        const int group_count, const int is_var_K, const long m_fixed,
-        const long k_total, const long N, const long k_block,
-        const long src_total, const long src_stride_m, const long src_stride_k,
-        const long wei_stride_g, const long wei_stride_k,
-        const long wei_stride_n, const long dst_stride_g,
+        const int group_count, const long fixed_dim, const long N,
+        const long k_block, const long src_total, const long src_stride_m,
+        const long src_stride_k,
+#if !IS_VAR_K
+        const long wei_stride_g,
+#endif
+        const long wei_stride_k, const long wei_stride_n,
+#if IS_VAR_K
+        const long dst_stride_g,
+#endif
         const long dst_stride_m, const long dst_stride_n
 #if WITH_BIAS
         ,
@@ -109,10 +114,19 @@ __kernel void ref_grouped_gemm_matmul(__global const SRC_DATA_T *src,
         return;
 
     // The group starts at `start` along the variable dim (M or K)
-    const long M_g = is_var_K ? m_fixed : end - start;
-    const long K_g = is_var_K ? end - start : k_total;
-    const long m_abs = is_var_K ? m : start + m;
-    const long k_start = is_var_K ? start : 0;
+    const long M_g = IS_VAR_K ? fixed_dim : end - start;
+    const long K_g = IS_VAR_K ? end - start : fixed_dim;
+    const long m_abs = IS_VAR_K ? m : start + m;
+    const long k_start = IS_VAR_K ? start : 0;
+
+    // Only the dense one of wei and dst has a group term
+#if IS_VAR_K
+    const long wei_g_off = 0;
+    const long dst_g_off = group_id * dst_stride_g;
+#else
+    const long wei_g_off = group_id * wei_stride_g;
+    const long dst_g_off = 0;
+#endif
 
     if (m >= M_g) return;
 
@@ -152,8 +166,8 @@ __kernel void ref_grouped_gemm_matmul(__global const SRC_DATA_T *src,
         ACC_DATA_T acc_g = (ACC_DATA_T)0;
         for (long k = k_group_start; k < k_group_start + k_group_size; k++) {
             const long src_idx = m_abs * src_stride_m + k * src_stride_k;
-            const long wei_idx = group_id * wei_stride_g + k * wei_stride_k
-                    + n * wei_stride_n;
+            const long wei_idx
+                    = wei_g_off + k * wei_stride_k + n * wei_stride_n;
 #if SRC_DT_F4_E2M1
             ACC_DATA_T s
                     = TO_ACC(SRC_TO_REF(GET_HALF_BYTE(src, src_idx)) - src_zp);
@@ -195,7 +209,6 @@ __kernel void ref_grouped_gemm_matmul(__global const SRC_DATA_T *src,
     APPLY_POST_OPS_SERIAL(po_acc, sum_src, group_id, m_abs, n, 0, 0, 0);
     acc = po_acc;
 
-    const long dst_idx
-            = group_id * dst_stride_g + m_abs * dst_stride_m + n * dst_stride_n;
+    const long dst_idx = dst_g_off + m_abs * dst_stride_m + n * dst_stride_n;
     dst[dst_idx] = REF_TO_DST(acc);
 }

@@ -190,6 +190,8 @@ struct ref_grouped_t : public primitive_t {
         CHECK(def_attr_info(kernel_ctx, attr_info, pd()->generic_po_,
                 pd()->group_po_dst_md_));
 
+        kernel_ctx.define_int("IS_VAR_K", pd()->is_var_K());
+
         const bool with_bias = pd()->with_bias();
         kernel_ctx.define_int("WITH_BIAS", with_bias ? 1 : 0);
         if (with_bias)

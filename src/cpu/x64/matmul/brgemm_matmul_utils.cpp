@@ -3342,8 +3342,12 @@ void init_aux_values(brgemm_matmul_conf_t &bgmmc,
     // we need to make sure:
     // - A_ptr_shift_b is set for acbd and adbc even if bgmmc.src_tag is abcd
     // - Plain md that matches acbd or adbc does not dispatch into their codepath
+    // - Md with a unit outermost dim does not limit the copy stride by
+    //   `strides[0]`, which is arbitrary for such a dim, e.g. `dbca` matches
+    //   adbc with `strides[0] == 1`
     if (src_d.matches_one_of_tag(acbd, adbc)) {
-        if (src_d.matches_one_of_tag(abcd, abdc) == format_tag::undef) {
+        if (src_d.matches_one_of_tag(abcd, abdc) == format_tag::undef
+                && src_d.dims()[0] > 1) {
             const dim_t factor = bgmmc.src_dt == f32 ? 2 : 1;
             const dim_t src_stride = src_d.matches_tag(acbd)
                     ? bgmmc.A_strides[1]
@@ -3382,8 +3386,14 @@ void init_aux_values(brgemm_matmul_conf_t &bgmmc,
                                   : wei_d.blocking_desc().strides[0])
                 * bgmmc.b_dt_sz;
     }
+    // The copy stride below is limited by `strides[0]`, which is arbitrary
+    // when the outermost dim is 1: tag matching skips it, so a md like `cabd`
+    // matches acbd with `strides[0]` smaller than a K row and gets a wrong
+    // stride. The generic branches derive the same stride from K and N
+    // strides only.
     if (wei_d.matches_one_of_tag(acbd, adbc) != format_tag::undef
-            && wei_d.matches_one_of_tag(abcd, abdc) == format_tag::undef) {
+            && wei_d.matches_one_of_tag(abcd, abdc) == format_tag::undef
+            && wei_d.dims()[0] > 1) {
         const dim_t factor = bgmmc.wei_dt == f32 ? 2 : 1;
         const dim_t wei_stride = wei_d.matches_tag(acbd) ? bgmmc.B_strides[1]
                                                          : bgmmc.B_strides[0];

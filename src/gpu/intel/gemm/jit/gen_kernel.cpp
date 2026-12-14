@@ -780,10 +780,33 @@ gen_nocopy_desc_t::select_kernel(const compute::device_info_t &dev_info,
                 *lut, 1, &lut_match, eval_params_, aux_params_, &observer));
     }
 
-    if (gbrSupported(problem, eval_params_)
-            && gpu_utils::dev_getenv("GEMM_GBR", true))
-        append(select(gbr_catalog(), npat, match_params.data(), eval_params_,
-                aux_params_, &observer));
+    if (gpu_utils::dev_getenv("GEMM_GBR", true)) {
+        if (gbrSupported(problem, eval_params_))
+            append(select(gbr_catalog(), npat, match_params.data(),
+                    eval_params_, aux_params_, &observer));
+
+        auto fallback_ids = [&]() -> std::vector<uint32_t> {
+            if (product_.family == ngen::ProductFamily::CRI) {
+                switch (eval_params_.deviceId) {
+                    case 0x674f:
+                    case 0x674c: return {};
+                    case 0x6751:
+                    case 0x6752:
+                    case 0x6753: return {0x674f};
+                    default: return {0x674c};
+                }
+            }
+            return {};
+        };
+
+        for (auto id : fallback_ids()) {
+            auto eval_params = eval_params_;
+            eval_params.deviceId = id;
+            if (gbrSupported(problem, eval_params))
+                append(select(gbr_catalog(), npat, match_params.data(),
+                        eval_params, aux_params_, &observer));
+        }
+    }
 
     append(select(catalog(), npat, match_params.data(), eval_params_,
             aux_params_, &observer));

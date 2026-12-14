@@ -431,7 +431,6 @@ void compute_ref_grouped_matmul(const prb_t *prb, const args_t &args) {
 
     // Precompute common parameters for the different chunks computations
     const chunk_params_t params = make_chunk_params(prb, args);
-    // Grouped wei (var_K) has a zero group stride
     const int64_t wei_g_stride = params.wei_m->strides()[0];
 
     const int64_t N_chunks = div_up(prb->n, params.dst_N_group);
@@ -458,9 +457,10 @@ void compute_ref_grouped_matmul(const prb_t *prb, const args_t &args) {
         const int64_t M = var_M ? group_size : prb->m;
 
         // group starts at `off` along the variable dim, dense wei or dst
-        // starts with the group dim
+        // starts with the group dim, grouped wei or dst has no group term
         const int64_t m0 = var_M ? off : 0;
         const int64_t k0 = var_M ? 0 : off;
+        const int64_t wei_g = var_M ? g : 0;
         const int64_t dst_g = var_M ? 0 : g;
 
         // Data is accessed by strides, scales, zero points and post-ops by
@@ -470,7 +470,8 @@ void compute_ref_grouped_matmul(const prb_t *prb, const args_t &args) {
         const int64_t src_base
                 = m0 * params.src_m_stride + k0 * params.src_k_stride;
         const int64_t src_attr_base = (g * prb->m + m0) * prb->k + k0;
-        const int64_t wei_base = g * wei_g_stride + k0 * params.wei_k_stride;
+        const int64_t wei_base
+                = wei_g * wei_g_stride + k0 * params.wei_k_stride;
         const int64_t wei_attr_base = (g * prb->k + k0) * prb->n;
         const int64_t dst_row_base = dst_g * prb->m + m0;
         const int64_t dst_attr_row_base = g * prb->m + m0;

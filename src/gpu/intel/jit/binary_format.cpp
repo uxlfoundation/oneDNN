@@ -178,17 +178,7 @@ public:
         if (hw != HW::Unknown) {
             const ngen::Product &product = engine->device_info()->product();
             binary_format_kernel_t<hw> binary_format_kernel(engine, product);
-            // nGEN throws on failure; treat it as "nGEN unusable".
-            status_t status = status::runtime_error;
-            try {
-                status = engine->create_kernel(&kernel, &binary_format_kernel);
-            } catch (const std::exception &e) {
-                VWARN(common, runtime, "failed to create nGEN probe kernel: %s",
-                        e.what());
-            } catch (...) {
-                VWARN(common, runtime,
-                        "failed to create nGEN probe kernel: unknown error");
-            }
+            auto status = engine->create_kernel(&kernel, &binary_format_kernel);
             if (status != status::success) return nullptr;
             *skip_check = binary_format_kernel.binaryIsZebin();
         } else {

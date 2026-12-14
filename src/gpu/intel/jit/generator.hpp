@@ -21,9 +21,11 @@
 
 #include "ngen.hpp"
 #include "ngen_emulation.hpp"
+#include "ngen_register_allocator.hpp"
 
 #include "common/impl_registration.hpp"
 #include "common/nstl.hpp"
+#include "common/verbose.hpp"
 #include "gpu/intel/compute/device_info.hpp"
 #include "gpu/intel/engine.hpp"
 #include "gpu/intel/jit/generator_base.hpp"
@@ -133,28 +135,39 @@ public:
             compute::kernel_t &kernel, const intel::engine_t *engine) override {
         check_kernel_size(kernel_name(),
                 ngen_code_generator_t<hw>::getRootStreamLength(), engine);
+        // nGEN throws on failure; convert to a status.
+        try {
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_SYCL
-        auto *sycl_engine = utils::downcast<const sycl::engine_t *>(engine);
-        auto sycl_kernel = ngen_code_generator_t<hw>::getKernel(
-                sycl_engine->context(), sycl_engine->device());
-        return sycl::interop_kernel_t::make(kernel, sycl_kernel, {});
+            auto *sycl_engine = utils::downcast<const sycl::engine_t *>(engine);
+            auto sycl_kernel = ngen_code_generator_t<hw>::getKernel(
+                    sycl_engine->context(), sycl_engine->device());
+            return sycl::interop_kernel_t::make(kernel, sycl_kernel, {});
 #endif
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_OCL
-        auto *ocl_engine = utils::downcast<const ocl::engine_t *>(engine);
-        auto ocl_kernel = ngen_code_generator_t<hw>::getKernel(
-                ocl_engine->context(), ocl_engine->device());
-        return ocl::kernel_t::make(kernel, ocl_kernel, {});
+            auto *ocl_engine = utils::downcast<const ocl::engine_t *>(engine);
+            auto ocl_kernel = ngen_code_generator_t<hw>::getKernel(
+                    ocl_engine->context(), ocl_engine->device());
+            return ocl::kernel_t::make(kernel, ocl_kernel, {});
 #endif
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_ZE
-        auto *ze_engine = utils::downcast<const ze::engine_t *>(engine);
-        auto ze_module_kernel = ngen_code_generator_t<hw>::getModuleAndKernel(
-                ze_engine->context(), ze_engine->device());
-        auto ze_module_ptr
-                = std::make_shared<xpu::ze::wrapper_t<ze_module_handle_t>>(
-                        ze_module_kernel.first);
-        return ze::kernel_t::make(
-                kernel, ze_module_ptr, ze_module_kernel.second, kernel_name());
+            auto *ze_engine = utils::downcast<const ze::engine_t *>(engine);
+            auto ze_module_kernel
+                    = ngen_code_generator_t<hw>::getModuleAndKernel(
+                            ze_engine->context(), ze_engine->device());
+            auto ze_module_ptr
+                    = std::make_shared<xpu::ze::wrapper_t<ze_module_handle_t>>(
+                            ze_module_kernel.first);
+            return ze::kernel_t::make(kernel, ze_module_ptr,
+                    ze_module_kernel.second, kernel_name());
 #endif
+        } catch (const ngen::out_of_registers_exception &) {
+            // Callers retry with a smaller kernel.
+            throw;
+        } catch (const std::exception &e) {
+            VERROR(common, runtime, "failed to create nGEN kernel: %s",
+                    e.what());
+            return status::runtime_error;
+        }
     }
 };
 

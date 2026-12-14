@@ -305,6 +305,7 @@ status_t brgemm_matmul_copy_reorder_t::pd_t::init(const engine_t *engine,
     VDISPATCH_REORDER(dt_ok, VERBOSE_UNSUPPORTED_DT);
 
     VDISPATCH_REORDER(id.is_dense(), VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "src");
+    VDISPATCH_REORDER(od.is_dense(), VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "dst");
 
     // plain transpose reorder works for all shapes.
     VDISPATCH_REORDER(is_plain ? ndims >= 2 : utils::one_of(ndims, 2, 3),

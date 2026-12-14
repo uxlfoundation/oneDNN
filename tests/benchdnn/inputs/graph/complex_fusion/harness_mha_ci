@@ -108,3 +108,5 @@
 --reset --in-shapes=5:1x1x384x384*abdc --case=complex_fusion/mha/sdpa-plain-simplified-f32.json
 # Training backward with a mask not contiguous along keys
 --reset --in-shapes=103:1x16x384x384*abdc --case=complex_fusion/mha/sdpa-plain-training-backward-f32.json
+# Query heads starting at an address not aligned to a dword
+--reset --in-shapes=1:1x12x49x32*28620x45x540x1+2:1x12x49x32+3:1x12x49x32+5:1x1x49x49 --case=complex_fusion/mha/sdpa-plain-simplified-f16-f32.json

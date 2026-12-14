@@ -1222,8 +1222,10 @@ status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
 
     conf.block_q = conf.block_a = conf.block_2d_a = false;
     if (d_full) {
-        conf.block_q = (ldq % 4 == 0) && (d_max_kq_padded() == d_max_kq());
-        conf.block_a = (lda % 4 == 0 && v_full);
+        // Block messages need dword-aligned addresses at every head as well,
+        // which `ld` alone doesn't guarantee.
+        conf.block_q = (conf.q_align >= 4) && (d_max_kq_padded() == d_max_kq());
+        conf.block_a = (conf.a_align >= 4 && v_full);
     } else if (arch() >= compute::gpu_arch_t::xe_hpc
             && config.unroll_m_vs < 64) {
         auto vbytes = desc()->values() * val_mdw.data_type_size();

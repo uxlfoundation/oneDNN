@@ -3179,6 +3179,10 @@ void Generator<hw>::gemmInitInterface(GEMMProblem &problem, GEMMStrategy &strate
         if (strategy.scramble[LoopN])
             state.ra.claim(state.inputs.gcNRecip);
     }
+    if (strategy.scramble[LoopM])
+        state.ra.claim(state.inputs.wgStride[LoopM]);
+    if (strategy.scramble[LoopN])
+        state.ra.claim(state.inputs.wgStride[LoopN]);
 
     if (one_of(strategy.cWalkOrder, {WalkOrder::SimpleLinear, WalkOrder::NestedLinear}))
         state.ra.claim(state.inputs.gcMNRecip);

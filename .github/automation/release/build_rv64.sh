@@ -22,13 +22,21 @@ set -euo pipefail
 
 # The minimal Ubuntu image needs a CA bundle to access the HTTPS snapshot.
 install -D -m 0644 /tmp/runner-ca.crt /etc/ssl/certs/ca-certificates.crt
-apt-get update --error-on=any --snapshot="$APT_SNAPSHOT"
+
+# APT's --snapshot option also fetches indexes from the live mirrors.
+cat > /etc/apt/sources.list.d/ubuntu.sources <<EOF
+Types: deb
+URIs: https://snapshot.ubuntu.com/ubuntu/$APT_SNAPSHOT/
+Suites: noble noble-updates noble-security
+Components: main universe
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+EOF
+
+apt-get update --error-on=any
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    --snapshot="$APT_SNAPSHOT" ca-certificates cmake g++ git pipx python3-venv \
+    ca-certificates cmake g++ git "ninja-build=$NINJA_PACKAGE_VERSION" \
     "gcc-14-riscv64-linux-gnu=$GCC_PACKAGE_VERSION" \
     "g++-14-riscv64-linux-gnu=$GCC_PACKAGE_VERSION"
-export PATH="$HOME/.local/bin:$PATH"
-pipx install ninja==1.13.2
 
 riscv64-linux-gnu-gcc-14 --version
 riscv64-linux-gnu-g++-14 --version
@@ -37,7 +45,7 @@ cmake --version
 ninja --version
 dpkg-query --show --showformat='${binary:Package}=${Version}\n' \
   gcc-14-riscv64-linux-gnu g++-14-riscv64-linux-gnu \
-  binutils-common binutils-riscv64-linux-gnu \
+  binutils-common binutils-riscv64-linux-gnu ninja-build \
   libc6-riscv64-cross libc6-dev-riscv64-cross \
   linux-libc-dev-riscv64-cross \
   libgcc-s1-riscv64-cross libgcc-14-dev-riscv64-cross \

@@ -570,6 +570,12 @@ void deserialized_graph_t::remove_output_port(size_t lt_id) {
             output_ports_.end());
 }
 
+void deserialized_graph_t::replace_output_port(
+        size_t old_lt_id, size_t new_lt_id) {
+    std::replace(
+            output_ports_.begin(), output_ports_.end(), old_lt_id, new_lt_id);
+}
+
 // Prints the lt in the plain string format: `(id):dt:shape`.
 std::ostream &operator<<(std::ostream &s, const deserialized_lt_t &dlt) {
     s << "(" << dlt.id_ << "):" << dlt.data_type_ << ":"

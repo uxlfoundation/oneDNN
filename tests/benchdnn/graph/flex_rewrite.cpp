@@ -975,18 +975,20 @@ void remove_dead_producers(
 int flex_rewrite_t::rewrite(deserialized_graph_t &dgraph) {
     SAFE(check_ids(dgraph), WARN);
 
-    bool change_stride = false;
-    SAFE(inports_shape_rewrite(dgraph, change_stride), WARN);
-
     if (!(op_attrs_.size() == 1 && op_attrs_.count(0)
                 && op_attrs_.at(0) == "default")) {
         // rewrite the op attributes.
         SAFE(op_attrs_rewrite(dgraph), WARN);
     }
 
-    // rewrite op kinds. Must precede shape inference so that inputs of removed
-    // ops, e.g. a mask without a user-provided shape, don't take part in it.
+    // rewrite op kinds. Must precede shape rewrites and inference so that
+    // inputs of removed ops, e.g. a mask without a user-provided shape, don't
+    // take part in them, and a tensor taking over a removed graph output can
+    // get its layout from `--in-shapes`.
     SAFE(op_kind_rewrite(dgraph), WARN);
+
+    bool change_stride = false;
+    SAFE(inports_shape_rewrite(dgraph, change_stride), WARN);
 
     // infer output shapes of the graph.
     SAFE(infer_output_shape(dgraph, change_stride), WARN);
@@ -2058,6 +2060,9 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
             if (in_lt.id_ == out_lt_id) { in_lt = *passthrough_it; }
         }
     }
+    // When the removed output is a graph output, the passthrough tensor takes
+    // its place so that `--in-shapes` can still set its layout.
+    dgraph.replace_output_port(out_lt_id, passthrough_lt_id);
 
     // An input not passed through may be the last use of its producer, e.g., a
     // mask condition computed by an index chain, and such a producer must be

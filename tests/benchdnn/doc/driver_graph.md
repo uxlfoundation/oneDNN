@@ -55,6 +55,9 @@ dimension of the supplied shape; the remaining dimensions and layout come from
 Overrides the shape or layout of graph boundary tensors. Despite the option
 name, both graph inputs and graph outputs may be named; internal tensors may
 not. Internal and unspecified output shapes are inferred after rewriting.
+Graph inputs and outputs are taken after `--op-kind` removals: a shape set for a
+tensor that removals leave out of the graph is ignored, and a tensor taking
+over the output of a removed operation is a graph output.
 
 Comma-separated `REWRITE` values run separate tests. Each `REWRITE` has one or
 more `ID:VALUE` entries joined with `+` as `ID:VALUE[+ID:VALUE]`. Each
@@ -185,7 +188,10 @@ Removal fails if that input cannot be determined unambiguously.
 
 Operations whose outputs are left unused after a removal drops their consumer
 are removed recursively, e.g. an index chain computing a mask condition. A
-tensor listed in `output_ports` keeps its producer.
+tensor listed in `output_ports` keeps its producer. When the output of a
+removed operation is a graph output, the bypassed input becomes the graph
+output, e.g. removing a trailing StaticTranspose and StaticReshape makes the
+output of the preceding operation the graph output.
 
 Setting `KIND` to `remove_output:LT_ID` removes the output logical tensor
 `LT_ID` from the operation, e.g. SoftMax statistics to turn a training graph

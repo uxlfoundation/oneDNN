@@ -327,6 +327,15 @@ static inline sdpa_desc_t create_sdpa_desc(const memory_desc_t *q_md,
     sdpa_desc.primitive_kind = primitive_kind::sdpa;
     sdpa_desc.q_desc = *q_md;
     sdpa_desc.k_desc = *k_md;
+    // relaxed and any allow f16 accumulation when the matmuls compute in f16.
+    const auto acc_dt = [&](const primitive_attr_t *a) {
+        if (a->acc_mode_ == accumulation_mode::f16) return data_type::f16;
+        if (utils::one_of(a->acc_mode_, accumulation_mode::relaxed,
+                    accumulation_mode::any)
+                && q_md->data_type == data_type::f16)
+            return data_type::undef;
+        return data_type::f32;
+    };
     sdpa_desc.kq_acc_dt = data_type::f32;
     sdpa_desc.vs_acc_dt = data_type::f32;
     if (kq_attr) {
@@ -337,18 +346,14 @@ static inline sdpa_desc_t create_sdpa_desc(const memory_desc_t *q_md,
         sdpa_desc.kq_zero_points = kq_attr->zero_points_.get(DNNL_ARG_WEIGHTS);
         // The softmax output is the KQ stage's quantized result
         sdpa_desc.probs_quant_scales = kq_attr->scales_.get(DNNL_ARG_DST);
-        if (kq_attr->acc_mode_ == accumulation_mode::f16) {
-            sdpa_desc.kq_acc_dt = data_type::f16;
-        }
+        sdpa_desc.kq_acc_dt = acc_dt(kq_attr);
     }
     if (vs_attr) {
         sdpa_desc.vs_scales = vs_attr->scales_.get(DNNL_ARG_WEIGHTS);
         sdpa_desc.vs_zero_points = vs_attr->zero_points_.get(DNNL_ARG_WEIGHTS);
         // The quantized softmax output is the VS source
         sdpa_desc.probs_dequant_scales = vs_attr->scales_.get(DNNL_ARG_SRC);
-        if (vs_attr->acc_mode_ == accumulation_mode::f16) {
-            sdpa_desc.vs_acc_dt = data_type::f16;
-        }
+        sdpa_desc.vs_acc_dt = acc_dt(vs_attr);
     }
     sdpa_desc.v_desc = *v_md;
     sdpa_desc.dst_desc = *dst_md;

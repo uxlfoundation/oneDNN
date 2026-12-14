@@ -340,6 +340,10 @@ struct micro_fwd_t : public primitive_t {
                     static_cast<long int>(desc()->head_size()),
                     static_cast<long int>(desc()->values()));
 
+            // f16 accumulation is only available on the FMA path.
+            for (auto *acc_dt : {&desc_.kq_acc_dt, &desc_.vs_acc_dt})
+                if (*acc_dt == undef)
+                    *acc_dt = use_systolic_ukernel_ ? f32 : f16;
             VDISPATCH_SDPA(utils::one_of(kq_acc_dt(), f16, f32),
                     "KQ accumulation data type should be f16 or f32");
             VDISPATCH_SDPA(utils::one_of(vs_acc_dt(), f16, f32),

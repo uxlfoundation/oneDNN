@@ -162,18 +162,27 @@ void sycl_deallocator(
 void *graph_mem_manager_t::ocl_malloc_wrapper(size_t size, size_t alignment,
         cl_device_id device, cl_context context) {
     void *ptr {nullptr};
-    bool need_alloc_new_mm = mem_pool_.check_allocated_mem(ptr, size);
+    // The pool is cleared only in non-correctness modes, so bypass it otherwise.
+    if (!has_bench_mode_bit(mode_bit_t::corr)) {
+        bool need_alloc_new_mm = mem_pool_.check_allocated_mem(ptr, size);
 
-    if (need_alloc_new_mm) {
-        CHECK_GRAPH_MEM_SIZE(need_mem_check_, size);
-        ptr = mem_pool_.allocate(size, alignment, device, context);
+        if (need_alloc_new_mm) {
+            CHECK_GRAPH_MEM_SIZE(need_mem_check_, size);
+            ptr = mem_pool_.allocate(size, alignment, device, context);
+        }
+        return ptr;
     }
+    CHECK_GRAPH_MEM_SIZE(need_mem_check_, size);
+    ptr = ocl_malloc_device(size, alignment, device, context);
     return ptr;
 }
 
 void graph_mem_manager_t::ocl_free_wrapper(
         void *buf, cl_device_id device, cl_context context, cl_event event) {
-    mem_pool_.deallocate(buf);
+    if (!has_bench_mode_bit(mode_bit_t::corr))
+        mem_pool_.deallocate(buf);
+    else
+        ocl_free(buf, device, context, event);
 }
 
 void *ocl_allocator(size_t size, size_t alignment, cl_device_id device,

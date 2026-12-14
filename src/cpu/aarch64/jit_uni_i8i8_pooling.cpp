@@ -452,7 +452,8 @@ void jit_uni_i8i8_pooling_fwd_ker_t<isa>::compute_max_step(
                     load_src(jj, 0, c_tail);
                     compute_max_op(jj);
                 }
-                add(aux_reg_src_w, aux_reg_src_w, c * sizeof_src_dt());
+                add_imm(aux_reg_src_w, aux_reg_src_w, c * sizeof_src_dt(),
+                        X_TMP_0);
                 adds(reg_kw_index, reg_kw_index, 1);
                 cmp(reg_kw_index, reg_kw);
                 b(LT, l_kw);
@@ -522,7 +523,8 @@ void jit_uni_i8i8_pooling_fwd_ker_t<isa>::compute_avg_step(
                         }
                     }
                 }
-                add(aux_reg_src_w, aux_reg_src_w, c * sizeof_src_dt());
+                add_imm(aux_reg_src_w, aux_reg_src_w, c * sizeof_src_dt(),
+                        X_TMP_0);
                 adds(reg_kw_index, reg_kw_index, 1);
                 cmp(reg_kw_index, reg_kw);
                 b(LT, l_kw);

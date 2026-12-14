@@ -248,7 +248,7 @@ struct rtus_driver_t : public jit_generator_t {
         if (!(src_step_icb_ == iw_ || src_step_h_ == iw_)) {
             Label skip_h_step;
             add_imm(reg_cur_iw, reg_cur_iw, stride_w_, X_TMP_4);
-            cmp(reg_cur_iw, iw_);
+            cmp_imm(reg_cur_iw, iw_, X_TMP_4);
             b(LT, skip_h_step);
 
             if (src_to_ws_) {
@@ -418,7 +418,7 @@ struct rtus_driver_t : public jit_generator_t {
                 mov(reg_cur_src, reg_src);
                 Label skip_h_step;
                 add_imm(reg_cur_iw, reg_cur_iw, stride_w_, X_TMP_0);
-                cmp(reg_cur_iw, iw_);
+                cmp_imm(reg_cur_iw, iw_, X_TMP_0);
                 b(LT, skip_h_step);
 
                 if (src_to_ws_) {

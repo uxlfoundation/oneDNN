@@ -1,0 +1,2 @@
+# Shape-dependent values above 4095 do not fit aarch64 immediates
+--reset --dt=u8:s8:u8 --attr-zero-points=src:common:1 mb1ic16iw8oc65617ow16kw2sw2n"deconv_zp_oc_tail_many_oc_blocks"

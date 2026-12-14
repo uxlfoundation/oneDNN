@@ -250,15 +250,23 @@ struct relative_md_t {
             mask_bit = static_cast<uint16_t>(mask_bit << 1);
         }
 
+        idx_t min_stride_dim;
         dim_t min_stride = std::numeric_limits<dim_t>::max();
         for (int i = 0; i < ndims; i++) {
             if (ndim_normalizer.dim(i, md) > 1
                     && ndim_normalizer.stride(i, md) <= min_stride) {
-                rmd.inner_dim = from_md_idx(i, ndims, ndim_normalizer_t());
+                min_stride_dim = from_md_idx(i, ndims, ndim_normalizer_t());
                 min_stride = ndim_normalizer.stride(i, md);
             }
         }
-        if (rmd.inner_dim.is_unset()) rmd.inner_dim = {0};
+        // `inner_dim` only saves a runtime stride multiply for a unit-stride
+        // dim. Any other densest dim (a strided view or the outer part of a
+        // blocked dim) has to be scaled anyway, so it is addressed through its
+        // runtime stride like the rest of non-broadcast dims.
+        if (min_stride_dim.is_unset())
+            rmd.inner_dim = {0};
+        else if (min_stride == 1)
+            rmd.inner_dim = min_stride_dim;
 
         return status::success;
     }

@@ -24,3 +24,6 @@
 --reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=aBx16b:abx --dtag=aBx16b 1x1x1x1:1x1x1x1
 --reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=aBx8b:abx --dtag=aBx8b 1x1x1x1:1x1x1x1
 --reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=Axb8a:aBx8b --dtag=aBx8b 1x8x1x1:1x8x1x1
+# Post-op src1 with a non-unit stride on its densest dimension
+--reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=abx:abx --dtag=abx --attr-post-ops=add:f32:8:any:64x64x64x3 1x1x8x32:1x1x8x32
+--reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=abx:abx --dtag=abx --attr-post-ops=add:f32:per_tensor:any:1024x1024x65x2 1x1x8x32:1x1x8x32

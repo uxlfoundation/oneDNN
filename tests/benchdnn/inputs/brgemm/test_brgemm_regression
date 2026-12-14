@@ -28,6 +28,13 @@
 --brgemm-attr=use_uker:1+use_interleave_stores:0+hint_innermost_loop:1,use_uker:1+use_interleave_stores:0+hint_innermost_loop:2
 64x64:64x64 128x40:40x96
 
+# uker interleaved tile stores with the bd loop innermost: the last rd step
+# of a 2x2 block stored its first tiles over the workspace rows that still
+# held vectors of the previous 1x2 block.
+--reset --dt=u8:s8:u8,bf16 --beta=0 --attr-post-ops=,gelu_erf
+--brgemm-attr=use_uker:1+use_interleave_stores:1+hint_innermost_loop:1
+48x64:64x64 48x512:512x96 80x768:768x64
+
 # uker var_bs on ACE: every batch element saved its transformed A to the
 # same slot, so the later ld blocks read the A of the last element.
 --reset --dt=bf16,u8:s8:s32 --bs=1,3

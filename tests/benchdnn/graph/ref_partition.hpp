@@ -98,6 +98,11 @@ private:
     // -> MatMul, and `dnnl_data_type_undef` otherwise
     dnnl_data_type_t get_sdpa_f8_probs_dt() const;
 
+    // Returns the MatMul consuming float probabilities if the partition
+    // contains SoftMax -> [Dropout] -> [TypeCast] -> MatMul, and `nullptr`
+    // otherwise.
+    const deserialized_op_t *get_sdpa_float_probs_matmul() const;
+
     // Returns `true` if unfusable transcendental op should have cropped output.
     // `dt` is a target data type for following transform. Updated only when the
     // function returns `true`.

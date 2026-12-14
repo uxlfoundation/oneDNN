@@ -32,10 +32,10 @@ namespace dnnl_impl {
 
 bool sdp_decomp_config_t::initial_check(const std::shared_ptr<subgraph_t> &sg,
         const std::vector<logical_tensor_t> &inputs,
-        const std::vector<logical_tensor_t> &outputs) {
+        const std::vector<logical_tensor_t> &outputs, bool quantized) {
     // The order of input logical tensors in inputs is not certain, we need
     // to record the input offset in a certain order of ops.
-    CHECK_BOOL(record_input_offset(sg, inputs));
+    CHECK_BOOL(record_input_offset(sg, inputs, quantized));
     dims src1_user_dims = ltw(inputs[graph_inport[mm1_src]]).vdims();
     ndims = src1_user_dims.size();
     VCHECK_SDP_DECOMP(ndims == 4 || ndims == 5, false,
@@ -525,7 +525,7 @@ op_ptr sdp_decomp_config_t::get_post_op(const op_ptr &op) const {
 
 impl::status_t sdp_decomp_config_t::record_input_offset(
         const std::shared_ptr<subgraph_t> &sg,
-        const std::vector<logical_tensor_t> &inputs) {
+        const std::vector<logical_tensor_t> &inputs, bool quantized) {
     auto find_graph_inport = [&](std::shared_ptr<value_t> val) {
         // for quantized matmul, it has producer such as add_zp,sub_zp,mul_scale.
         if (val->get_consumers()[0].get_op().get_kind()
@@ -611,6 +611,16 @@ impl::status_t sdp_decomp_config_t::record_input_offset(
                     post_op && post_op->get_kind() == graph::op_kind::SoftMax,
                     status::unimplemented,
                     "Only a single mask before softmax is supported");
+            // The float pipeline doesn't fuse an op between softmax and the
+            // second matmul, e.g., TypeCast or Dropout, and the kernel has no
+            // stage for it.
+            const auto softmax_post_op = get_post_op(post_op);
+            VCHECK_SDP_DECOMP(quantized
+                            || (softmax_post_op
+                                    && softmax_post_op->get_kind()
+                                            == graph::op_kind::MatMul),
+                    status::unimplemented,
+                    "Only matmul is supported after softmax");
         } else {
             // find mm2
             mm2 = cur_op;

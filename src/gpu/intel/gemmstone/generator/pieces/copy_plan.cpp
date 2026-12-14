@@ -483,18 +483,16 @@ std::array<CopyInstruction*, n> CopyPlan::splitMultiple(CopyInstruction &i)
 //   a call to mergeChanges.
 CopyInstruction &CopyPlan::join(CopyInstruction &i1, CopyInstruction &i2, int maxGap)
 {
-    // Reorder ranges to be adjacent, if possible, to reduce temporary usage.
-    CopyInstruction *ifirst = nullptr, *ilast = nullptr;
-    if (i1.range.end < i2.range.start)
-        ifirst = &i1, ilast = &i2;
-    else if (i2.range.end < i1.range.start)
-        ifirst = &i2, ilast = &i1;
+    if (i1.isInvalid() || i2.isInvalid()) return invalidInsn;
 
-    if (ifirst && ilast) {
-        bool gapTooLarge = (ifirst->range.end + maxGap + 1 < ilast->range.start);
-        if (!freezeRange && trySwapRanges(ilast->range, ifirst->range.end + 1))
-            gapTooLarge = false;
-        if (gapTooLarge)
+    // Reorder ranges to be adjacent, if possible, to reduce temporary usage.
+    auto *ifirst = (i1.range.end < i2.range.start) ? &i1 : &i2;
+    auto *ilast  = (i1.range.end < i2.range.start) ? &i2 : &i1;
+
+    if (ifirst->range.end < ilast->range.start) {
+        int target = ifirst->range.end + 1;
+        if ((freezeRange || !tryMoveRange(ilast->range, target))
+                && target + maxGap < ilast->range.start)
             return invalidInsn;
     }
 
@@ -504,43 +502,39 @@ CopyInstruction &CopyPlan::join(CopyInstruction &i1, CopyInstruction &i2, int ma
     return i1;
 }
 
-// Try to swap ranges so that the range [min0, max0] is moved to start at min1.
-// Returns true if successful.
-bool CopyPlan::trySwapRanges(const CopyRange &range, int min1)
+// Try to move `range` so that it starts at `start`, rotating intermediate
+// ranges to preserve their relative order.
+bool CopyPlan::tryMoveRange(CopyRange range, int start)
 {
-    const auto &min0 = range.start;
-    const auto &max0 = range.end;
-    int max1 = min1 + max0 - min0;
-    if (max0 >= min1 && max1 >= min0) return false;       /* ranges overlap */
+    if (!range || start < 0) return false;
+    if (start == range.start) return true;
 
-    // Check validity of swap.
-    auto moveOK = [](CopyInstruction &i, int minN, int maxN) -> bool {
-        if (i.range.start < minN && i.range.end >= minN) return false;
-        if (i.range.end > maxN && i.range.start <= maxN) return false;
+    int len = range.end - range.start + 1;
+    int c0 = std::min(range.start, start);
+    int c1 = (start < range.start) ? range.start : (range.end + 1);
+    int c2 = std::max(range.end + 1, start + len);
+
+    auto canRotate = [=](const CopyInstruction &i) {
+        for (int c : {c0, c1, c2})
+            if (i.range.start < c && c <= i.range.end) return false;
         return true;
     };
+    for (const auto *list : {&insns, &newInsns})
+        for (const auto &i : *list)
+            if (!canRotate(i)) return false;
 
-    for (auto &i: insns) {
-        if (!moveOK(i, min0, max0)) return false;
-        if (!moveOK(i, min1, max1)) return false;
+    // Rotate [c0, c1) and [c1, c2).
+    int delta0 = c2 - c1, delta1 = c1 - c0;
+    for (auto *list : {&insns, &newInsns}) {
+        for (auto &i : *list) {
+            if (!i.range) continue;
+            int delta = (i.range.start >= c0 && i.range.end < c1) ?  delta0
+                      : (i.range.start >= c1 && i.range.end < c2) ? -delta1
+                                                                  :  0;
+            i.range.start += delta;
+            i.range.end += delta;
+        }
     }
-
-    for (auto &i: newInsns) {
-        if (!moveOK(i, min0, max0)) return false;
-        if (!moveOK(i, min1, max1)) return false;
-    }
-
-    // Execute swap.
-    int diff = min1 - min0;
-    auto swap = [=](CopyInstruction &i) {
-        if (i.range.start >= min0 && i.range.end <= max0)
-            i.range.start += diff, i.range.end += diff;
-        else if (i.range.start >= min1 && i.range.end <= max1)
-            i.range.start -= diff, i.range.end -= diff;
-    };
-
-    for (auto &i: insns)    swap(i);
-    for (auto &i: newInsns) swap(i);
     return true;
 }
 
@@ -3599,7 +3593,7 @@ void CopyPlan::optimizeTranspose()
     auto ninsn = insns.size();
     for (size_t n1 = 0; n1 < ninsn; n1++) {
         auto &i1 = insns[n1];
-        if (i1.op != Opcode::mov || i1.simd == 0) continue;
+        if (i1.isInvalid() || i1.op != Opcode::mov) continue;
         const int8_t dstride = bytesToElements(4, i1.dst.type);
         const int8_t sstride = bytesToElements(4, i1.src0.type);
 
@@ -3667,9 +3661,11 @@ void CopyPlan::optimizeZip(bool zip2DSrc0)
 
     auto ninsn = insns.size();
     for (size_t n1 = 0; n1 < ninsn; n1++) {
+        auto &i1 = insns[n1];
+        if (i1.isInvalid()) continue;
         for (size_t n2 = n1 + 1; n2 < ninsn; n2++) {
-            auto &i1 = insns[n1];
             auto &i2 = insns[n2];
+            if (i2.isInvalid()) continue;
 
             if (i1.op != i2.op || i1.phase != i2.phase || i1.dst.grf != i2.dst.grf || i1.flag) break;
             if (i1.simd != i2.simd) continue;
@@ -3940,9 +3936,11 @@ void CopyPlan::optimizeConcatenate(bool initial)
     const auto grf = ngen::GRF::bytes(hw);
     auto ninsn = insns.size();
     for (size_t n1 = 0; n1 < ninsn; n1++) {
+        auto &i1 = insns[n1];
+        if (i1.isInvalid()) continue;
         for (size_t n2 = n1 + 1; n2 < ninsn; n2++) {
-            auto &i1 = insns[n1];
             auto &i2 = insns[n2];
+            if (i2.isInvalid()) continue;
 
             if (i1.op != i2.op || i1.phase != i2.phase || i1.flag || i2.flag) break;
 

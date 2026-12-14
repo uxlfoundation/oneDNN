@@ -136,7 +136,7 @@ struct CopyInstruction
     bool atomic = false, sat = false;
     CopyRange range;
 
-    void invalidate()       { simd = 0; }
+    void invalidate()       { simd = 0; range = {}; }
     bool isInvalid()  const { return (simd == 0); }
 
     operator bool() const { return !isInvalid(); }
@@ -278,7 +278,7 @@ protected:
     void repositionDst(CopyInstruction &i, int stride, int offset);
 
     void checkNoSubbytes();
-    bool trySwapRanges(const CopyRange &range, int start);
+    bool tryMoveRange(CopyRange range, int start);
 
     void distributePhases();
     void split2DRegions();

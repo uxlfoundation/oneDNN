@@ -20,26 +20,6 @@
 
 #include "common/dnnl_thread.hpp"
 
-namespace {
-/*
-* Find the index of the dense dimension.
-* The stride of the inner most dense block will be
-* multiplied by the blocking of all prior blocks.
-*/
-int find_innermost_dense_idx(const dnnl::impl::memory_desc_t *md) {
-    uint32_t dense_blk = 1;
-    for (int i = 0; i < md->format_desc.blocking.inner_nblks; i++) {
-        dense_blk *= md->format_desc.blocking.inner_blks[i];
-    }
-
-    int dense_idx = -1;
-    for (int i = 0; i < md->ndims; i++) {
-        if (md->format_desc.blocking.strides[i] == dense_blk) dense_idx = i;
-    }
-    return dense_idx;
-}
-} // namespace
-
 namespace dnnl {
 namespace impl {
 namespace cpu {
@@ -118,10 +98,12 @@ status_t acl_reorder_fwd_t::pd_t::init(const engine_t *engine,
                 VERBOSE_UNSUPPORTED_TAG);
         transpose = true;
     } else {
-        int src_dense_idx = find_innermost_dense_idx(src_md());
-        int dst_dense_idx = find_innermost_dense_idx(dst_md());
-
-        transpose = src_dense_idx != dst_dense_idx;
+        // Use the matched layout rather than infer the orientation from
+        // strides: both outer strides can equal the block size when the
+        // dimensions fit in a single block (e.g. BA4b4a with shape 4x4).
+        const bool dst_ba = utils::one_of(
+                dst_tag, format_tag::BA8b4a, format_tag::BA4b4a);
+        transpose = (src_tag == format_tag::ab) == dst_ba;
     }
 
     // Return unimplemented for non-transposed reorders for now

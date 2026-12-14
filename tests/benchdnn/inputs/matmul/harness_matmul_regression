@@ -95,3 +95,7 @@
 --reset --dt=f32 --stag=abx --wtag=cabd --dtag=abx 1x16x12x80:1x16x80x1024_n"unit_outer_dim_batch_interleaved_weights"
 # test transposed src with unit outermost dim that can be matched with adbc
 --reset --dt=f32 --wtag=abx --dtag=abx --strides=1x22x1x176:: 1x8x22x64:1x8x64x22_n"unit_outer_dim_transposed_src"
+# binary po with mask of 13 broadcast and rhs dims permuted relative to dst
+--reset --dt=f32 --stag=abx --wtag=abx --dtag=abx --attr-post-ops=add:f32:13:abdc,add:f32:13:cabd 2x2x32x16:2x2x16x64_n"binary_po_mask_13_permuted_rhs"
+# binary po with multi-dim rhs not following the dst dim order
+--reset --dt=f32 --stag=abx --wtag=abx --dtag=abx --attr-post-ops=add:f32:6:axb,add:f32:14:axb 2x3x8x16:2x3x16x32_n"binary_po_rhs_not_in_dst_order"

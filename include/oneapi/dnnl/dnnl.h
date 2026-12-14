@@ -1226,7 +1226,7 @@ dnnl_status_t DNNL_API dnnl_memory_desc_create_with_packed_encoding(
 ///
 /// `strides` are in elements and in `dims` order.
 /// @note
-///     `strides[0]` must be 0.
+///     `strides[0]` must be #DNNL_VARIABLE_DIM_VAL.
 ///     One of the other two strides must be 1, and the other one must be the
 ///     size of the dim with stride 1 (`total` for the variable dim), so the
 ///     values have no padding.

@@ -490,8 +490,8 @@ status_t memory_desc_init_by_packed_encoding(memory_desc_t &memory_desc,
 // - dims: {G, *, X} or {G, X, *}, where G is the number of groups and `*` is
 //   DNNL_VARIABLE_DIM_VAL, the dim with variable size per group
 // - total: size of the variable dim summed over all groups
-// - strides: layout of the values buffer with strides[0] == 0, or NULL for
-//   the variable dim being the outermost one
+// - strides: layout of the values buffer with strides[0] equal to
+//   DNNL_VARIABLE_DIM_VAL, or NULL for the variable dim being the outermost one
 status_t memory_desc_init_with_grouped_encoding(memory_desc_t &memory_desc,
         int ndims, const dims_t dims, data_type_t data_type, dim_t total,
         const dims_t strides, data_type_t offsets_dt) {
@@ -529,16 +529,18 @@ status_t memory_desc_init_with_grouped_encoding(memory_desc_t &memory_desc,
             VERBOSE_INVALID_DATATYPE, "offsets");
 
     dims_t grouped_strides = {0};
+    grouped_strides[0] = DNNL_VARIABLE_DIM_VAL;
     grouped_strides[var_dim] = dims[fixed_dim];
     grouped_strides[fixed_dim] = 1;
     if (strides) {
-        // G has no stride, one matrix dim is contiguous and the other one
-        // strides over its extent, so there is no padding
+        // G has no single stride, one matrix dim is contiguous and the other
+        // one strides over its extent, so there is no padding
         const bool var_outer = strides[var_dim] == dims[fixed_dim]
                 && strides[fixed_dim] == 1;
         const bool fixed_outer
                 = strides[fixed_dim] == total && strides[var_dim] == 1;
-        VCHECK_MEMORY(strides[0] == 0 && (var_outer || fixed_outer),
+        VCHECK_MEMORY(strides[0] == DNNL_VARIABLE_DIM_VAL
+                        && (var_outer || fixed_outer),
                 invalid_arguments, VERBOSE_BAD_PARAM, "strides");
         array_copy(grouped_strides, strides, ndims);
     }

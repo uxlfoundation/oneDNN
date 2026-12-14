@@ -262,8 +262,8 @@ struct sparse_desc_t {
     // dims, with DNNL_VARIABLE_DIM_VAL at the variable one
     struct grouped_desc_t {
         // Layout of the values buffer (handle 0), in elements. strides[0] is
-        // 0: group g starts at offsets[g - 1] * strides[variable dim], with
-        // the offsets in handle 1
+        // DNNL_VARIABLE_DIM_VAL: group g starts at
+        // offsets[g - 1] * strides[variable dim], with the offsets in handle 1
         dims_t strides;
     } grouped_desc;
 #endif

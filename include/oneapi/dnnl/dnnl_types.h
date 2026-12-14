@@ -2343,9 +2343,9 @@ typedef enum {
 
 #if DNNL_EXPERIMENTAL_GROUPED_MEMORY
 /// A placeholder for the dimension of a grouped memory descriptor whose size
-/// varies per group.
-/// @note It is never replaced by a number, since the size of each group
-/// comes from the offsets at execution time.
+/// varies per group, and for the stride of its group dimension.
+/// @note It is never replaced by a number, since the size and the start of
+/// each group come from the offsets at execution time.
 #define DNNL_VARIABLE_DIM_VAL (INT64_MIN + 1)
 #endif
 

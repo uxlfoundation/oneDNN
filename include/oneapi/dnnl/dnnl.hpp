@@ -3080,7 +3080,7 @@ struct memory : public handle<dnnl_memory_t> {
         ///
         /// `astrides` are in elements and in `adims` order.
         /// @note
-        ///     `astrides[0]` must be 0.
+        ///     `astrides[0]` must be #DNNL_VARIABLE_DIM_VAL.
         ///     One of the other two strides must be 1, and the other one must
         ///     be the size of the dim with stride 1 (`total` for the variable
         ///     dim), so the values have no padding.

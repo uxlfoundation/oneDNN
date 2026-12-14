@@ -46,19 +46,19 @@ TEST(iface_grouped_test_t, TestGroupedMDCreation) {
 
     // Variable dim outermost or contiguous
     ASSERT_NO_THROW(memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K},
-            dt::f32, total_tokens, {0, K, 1}));
+            dt::f32, total_tokens, {DNNL_VARIABLE_DIM_VAL, K, 1}));
     ASSERT_NO_THROW(memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K},
-            dt::f32, total_tokens, {0, 1, total_tokens}));
+            dt::f32, total_tokens, {DNNL_VARIABLE_DIM_VAL, 1, total_tokens}));
     ASSERT_NO_THROW(memory::desc::grouped({ngroups, K, DNNL_VARIABLE_DIM_VAL},
-            dt::f32, total_tokens, {0, total_tokens, 1}));
+            dt::f32, total_tokens, {DNNL_VARIABLE_DIM_VAL, total_tokens, 1}));
     ASSERT_NO_THROW(memory::desc::grouped({ngroups, K, DNNL_VARIABLE_DIM_VAL},
-            dt::f32, total_tokens, {0, 1, K}));
+            dt::f32, total_tokens, {DNNL_VARIABLE_DIM_VAL, 1, K}));
 
     // Both strides are 1 when the other matrix extent is 1
-    ASSERT_NO_THROW(memory::desc::grouped(
-            {ngroups, DNNL_VARIABLE_DIM_VAL, K}, dt::f32, 1, {0, 1, 1}));
+    ASSERT_NO_THROW(memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K},
+            dt::f32, 1, {DNNL_VARIABLE_DIM_VAL, 1, 1}));
     ASSERT_NO_THROW(memory::desc::grouped({ngroups, 1, DNNL_VARIABLE_DIM_VAL},
-            dt::f32, total_tokens, {0, 1, 1}));
+            dt::f32, total_tokens, {DNNL_VARIABLE_DIM_VAL, 1, 1}));
 }
 
 TEST(iface_grouped_test_t, TestGroupedMDInvalidArgs) {
@@ -109,22 +109,31 @@ TEST(iface_grouped_test_t, TestGroupedMDInvalidArgs) {
                          dt::f32, total_tokens),
             dnnl::error);
 
-    // Strides: G has a zero stride, one matrix dim is contiguous, and the
-    // other one strides over its extent, without padding
+    // Strides: G has DNNL_VARIABLE_DIM_VAL, one matrix dim is contiguous, and
+    // the other one strides over its extent, without padding
     EXPECT_THROW(memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K},
                          dt::f32, total_tokens, {total_tokens * K, K, 1}),
             dnnl::error);
     EXPECT_THROW(memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K},
-                         dt::f32, total_tokens, {0, 2 * K, 2}),
+                         dt::f32, total_tokens, {0, K, 1}),
             dnnl::error);
     EXPECT_THROW(memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K},
-                         dt::f32, total_tokens, {0, K - 1, 1}),
+                         dt::f32, total_tokens, {DNNL_RUNTIME_DIM_VAL, K, 1}),
+            dnnl::error);
+    EXPECT_THROW(
+            memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K}, dt::f32,
+                    total_tokens, {DNNL_VARIABLE_DIM_VAL, 2 * K, 2}),
+            dnnl::error);
+    EXPECT_THROW(
+            memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K}, dt::f32,
+                    total_tokens, {DNNL_VARIABLE_DIM_VAL, K - 1, 1}),
+            dnnl::error);
+    EXPECT_THROW(
+            memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K}, dt::f32,
+                    total_tokens, {DNNL_VARIABLE_DIM_VAL, 1, total_tokens + 1}),
             dnnl::error);
     EXPECT_THROW(memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K},
-                         dt::f32, total_tokens, {0, 1, total_tokens + 1}),
-            dnnl::error);
-    EXPECT_THROW(memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K},
-                         dt::f32, total_tokens, {0, K}),
+                         dt::f32, total_tokens, {DNNL_VARIABLE_DIM_VAL, K}),
             dnnl::error);
 
     // Valid offsets type: s32; invalid: f32
@@ -157,7 +166,8 @@ TEST(iface_grouped_test_t, TestGroupedMDQueries) {
         ASSERT_EQ(md.get_sparse_encoding(), memory::sparse_encoding::grouped);
         ASSERT_EQ(md.get_num_handles(), 2);
         ASSERT_EQ(md.get_nnz(), total_tokens * K);
-        ASSERT_EQ(md.get_strides(), memory::dims({0, K, 1}));
+        ASSERT_EQ(
+                md.get_strides(), memory::dims({DNNL_VARIABLE_DIM_VAL, K, 1}));
         ASSERT_EQ(md.get_size(0), total_tokens * K * f32_size);
         ASSERT_EQ(md.get_size(1), ngroups * memory::data_type_size(dt::s32));
     }
@@ -170,7 +180,8 @@ TEST(iface_grouped_test_t, TestGroupedMDQueries) {
                 md = memory::desc::grouped(dims, dt::f32, total_tokens));
         ASSERT_EQ(md.get_dims(), dims);
         ASSERT_EQ(md.get_nnz(), K * total_tokens);
-        ASSERT_EQ(md.get_strides(), memory::dims({0, 1, K}));
+        ASSERT_EQ(
+                md.get_strides(), memory::dims({DNNL_VARIABLE_DIM_VAL, 1, K}));
         ASSERT_EQ(md.get_size(0), K * total_tokens * f32_size);
     }
 
@@ -180,8 +191,9 @@ TEST(iface_grouped_test_t, TestGroupedMDQueries) {
         memory::desc md;
         ASSERT_NO_THROW(
                 md = memory::desc::grouped({ngroups, K, DNNL_VARIABLE_DIM_VAL},
-                        dt::f32, total_tokens, {0, ld, 1}));
-        ASSERT_EQ(md.get_strides(), memory::dims({0, ld, 1}));
+                        dt::f32, total_tokens, {DNNL_VARIABLE_DIM_VAL, ld, 1}));
+        ASSERT_EQ(
+                md.get_strides(), memory::dims({DNNL_VARIABLE_DIM_VAL, ld, 1}));
         ASSERT_EQ(md.get_nnz(), K * total_tokens);
         ASSERT_EQ(md.get_size(0), K * ld * f32_size);
     }
@@ -201,7 +213,7 @@ TEST(iface_grouped_test_t, TestGroupedMDComparison) {
                     total_tokens));
     ASSERT_EQ(md,
             memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K}, dt::f32,
-                    total_tokens, {0, K, 1}));
+                    total_tokens, {DNNL_VARIABLE_DIM_VAL, K, 1}));
 
     // Different data types, group counts, totals, variable dims, and strides
     ASSERT_NE(md,
@@ -218,7 +230,7 @@ TEST(iface_grouped_test_t, TestGroupedMDComparison) {
                     total_tokens));
     ASSERT_NE(md,
             memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, K}, dt::f32,
-                    total_tokens, {0, 1, total_tokens}));
+                    total_tokens, {DNNL_VARIABLE_DIM_VAL, 1, total_tokens}));
 }
 
 HANDLE_EXCEPTIONS_FOR_TEST(iface_grouped_test_t, TestGroupedMemoryCreation) {
@@ -377,7 +389,7 @@ TEST(c_api_grouped_md, TestGroupedMDQueries) {
 
     const dnnl_dims_t *strides = nullptr;
     DNNL_CHECK(dnnl_memory_desc_query(md, dnnl_query_strides, &strides));
-    EXPECT_EQ((*strides)[0], 0);
+    EXPECT_EQ((*strides)[0], DNNL_VARIABLE_DIM_VAL);
     EXPECT_EQ((*strides)[1], K);
     EXPECT_EQ((*strides)[2], 1);
 
@@ -390,7 +402,7 @@ TEST(c_api_grouped_md, TestGroupedMDQueries) {
     DNNL_CHECK(dnnl_memory_desc_destroy(md));
 
     // User strides are kept as is
-    const dnnl_dims_t window_strides = {0, 1, total_tokens};
+    const dnnl_dims_t window_strides = {DNNL_VARIABLE_DIM_VAL, 1, total_tokens};
     DNNL_CHECK(dnnl_memory_desc_create_with_grouped_encoding(
             &md, 3, dims, dnnl_f32, total_tokens, window_strides, dnnl_s32));
     DNNL_CHECK(dnnl_memory_desc_query(md, dnnl_query_strides, &strides));
@@ -941,7 +953,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(iface_grouped_test_t, TestBinaryPostOpPDCreation) {
                  memory::desc::grouped(
                          {ngroups, DNNL_VARIABLE_DIM_VAL, N}, dt::f32, M + 1),
                  memory::desc::grouped({ngroups, DNNL_VARIABLE_DIM_VAL, N},
-                         dt::f32, M, {0, 1, M}),
+                         dt::f32, M, {DNNL_VARIABLE_DIM_VAL, 1, M}),
          }) {
         post_ops po;
         po.append_binary(algorithm::binary_mul, bin_md);

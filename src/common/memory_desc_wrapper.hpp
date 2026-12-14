@@ -634,10 +634,10 @@ struct memory_desc_wrapper {
         if (is_host_scalar_desc()) return 0;
 #if DNNL_EXPERIMENTAL_GROUPED_MEMORY
         // Grouped values have no blocking, and an index along the variable
-        // dim spans all groups
+        // dim spans all groups, so G adds no offset
         if (is_grouped_desc()) {
             dim_t phys_offset = 0;
-            for (int d = 0; d < ndims(); ++d)
+            for (int d = 1; d < ndims(); ++d)
                 phys_offset += pos[d] * strides()[d];
             return phys_offset;
         }

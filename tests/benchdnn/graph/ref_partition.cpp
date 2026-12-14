@@ -500,10 +500,13 @@ bool ref_partition_t::has_parent_op(
 
 // TODO: add get_child and remove the second arg.
 bool ref_partition_t::has_child_op(const deserialized_op_t &op,
-        const deserialized_op_t **child_op_ptr) const {
+        const deserialized_op_t **child_op_ptr, int output_offset) const {
     if (partition_ops_ref_.size() < 2) return false;
 
-    for (const auto &out_lt : op.out_lts_) {
+    for (size_t i = 0; i < op.out_lts_.size(); i++) {
+        if (output_offset >= 0 && static_cast<int>(i) != output_offset)
+            continue;
+        const auto &out_lt = op.out_lts_[i];
         // Check if child op exist for an `op`.
         const auto &child_op = dg_->get_op_by_in_lt(out_lt.id_);
         if (child_op.empty()) continue;
@@ -587,7 +590,8 @@ bool ref_partition_t::need_unfusable_output_crop(const deserialized_op_t &op,
         size_t output_offset, dnnl_data_type_t &dt) const {
     const deserialized_op_t *child_op = nullptr;
     // First of all, the output should have a child op...
-    if (!has_child_op(op, &child_op)) return false;
+    if (!has_child_op(op, &child_op, static_cast<int>(output_offset)))
+        return false;
     // If the child op is not a TypeCast, it's safe to crop.
     if (child_op->kind_ != "TypeCast") {
         // Target dt in this case is the output dt of input `op`.
@@ -605,13 +609,13 @@ bool ref_partition_t::need_unfusable_output_crop(const deserialized_op_t &op,
     // * However, a second TypeCast would negate an effect of the previous...
     if (next_child_op->kind_ == "TypeCast") {
         // Target dt in this case is the output dt of the last TypeCast.
-        dt = convert_dt(next_child_op->out_lts_[output_offset].get_data_type());
+        dt = convert_dt(next_child_op->out_lts_[0].get_data_type());
         return true;
     }
 
     // Rest potential outcomes are default to make a crop. The target dt in
     // this case is the output dt of the child op.
-    dt = convert_dt(child_op->out_lts_[output_offset].get_data_type());
+    dt = convert_dt(child_op->out_lts_[0].get_data_type());
     return true;
 }
 

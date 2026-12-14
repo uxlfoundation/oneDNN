@@ -624,7 +624,13 @@ status_t transfer_post_ops(
             bool is_multi_row = (src_rmd.broadcast_mask & 1) == 0;
             bool is_multi_col = (src_rmd.broadcast_mask & 2) == 0;
 
-            bool is_compatible = src_rmd.inner_layout.empty();
+            // The kernel loads a binary tensor as a 2D matrix: elements of
+            // one dimension must be contiguous, and the other dimension is
+            // addressed with a single runtime stride. A tensor that is
+            // non-broadcast along M or N must thus have a unit-stride dim.
+            bool is_compatible = src_rmd.inner_layout.empty()
+                    && IMPLICATION(is_multi_row || is_multi_col,
+                            !src_rmd.inner_dim.is_unset());
             if (!is_compatible) return status::unimplemented;
 
             bool trans = is_multi_row && !src_rmd.inner_dim.is_innermost();

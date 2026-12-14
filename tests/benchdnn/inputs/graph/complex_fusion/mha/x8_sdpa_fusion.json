@@ -1,0 +1,947 @@
+{
+  "version": "3.11.0",
+  "engine_kind": "gpu",
+  "fpmath_mode": "strict",
+  "fpmath_mode_apply_to_int": "false",
+  "input_ports": [
+    0,
+    1,
+    3,
+    14,
+    16,
+    17,
+    26,
+    31,
+    33,
+    35,
+    36,
+    38,
+    40
+  ],
+  "output_ports": [
+    41
+  ],
+  "graph": [
+    {
+      "id": 16,
+      "name": "dequant_q",
+      "kind": "DynamicDequantize",
+      "attrs": {
+        "qtype": {
+          "type": "string",
+          "value": "per_tensor"
+        },
+        "axis": {
+          "type": "s64",
+          "value": 1
+        },
+        "mask": {
+          "type": "s64",
+          "value": 0
+        }
+      },
+      "inputs": [
+        {
+          "id": 0,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 31,
+          "dtype": "undef",
+          "shape": [],
+          "stride": [],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 30,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "dequant_k",
+      "kind": "DynamicDequantize",
+      "attrs": {
+        "qtype": {
+          "type": "string",
+          "value": "per_tensor"
+        },
+        "axis": {
+          "type": "s64",
+          "value": 1
+        },
+        "mask": {
+          "type": "s64",
+          "value": 0
+        }
+      },
+      "inputs": [
+        {
+          "id": 1,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 33,
+          "dtype": "undef",
+          "shape": [],
+          "stride": [],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 32,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 0,
+      "name": "matmul_qk",
+      "kind": "MatMul",
+      "attrs": {
+        "accumulation_mode": {
+          "type": "string",
+          "value": "strict"
+        },
+        "transpose_a": {
+          "type": "bool",
+          "value": 0
+        },
+        "transpose_b": {
+          "type": "bool",
+          "value": 1
+        }
+      },
+      "inputs": [
+        {
+          "id": 30,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 32,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 2,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "scale",
+      "kind": "Multiply",
+      "attrs": {
+        "auto_broadcast": {
+          "type": "string",
+          "value": "numpy"
+        }
+      },
+      "inputs": [
+        {
+          "id": 2,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 3,
+          "dtype": "undef",
+          "shape": [],
+          "stride": [],
+          "layout_type": "strided",
+          "property_type": "constant"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 4,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "mask_add",
+      "kind": "Add",
+      "attrs": {
+        "auto_broadcast": {
+          "type": "string",
+          "value": "numpy"
+        }
+      },
+      "inputs": [
+        {
+          "id": 4,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 14,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 15,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "mask_select",
+      "kind": "Select",
+      "attrs": {
+        "auto_broadcast": {
+          "type": "string",
+          "value": "numpy"
+        }
+      },
+      "inputs": [
+        {
+          "id": 16,
+          "dtype": "boolean",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 17,
+          "dtype": "undef",
+          "shape": [
+            1
+          ],
+          "stride": [
+            1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 15,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 18,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "softmax",
+      "kind": "SoftMax",
+      "attrs": {
+        "axis": {
+          "type": "s64",
+          "value": -1
+        },
+        "mode": {
+          "type": "string",
+          "value": "inf_as_zero"
+        }
+      },
+      "inputs": [
+        {
+          "id": 18,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 19,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "name": "quant_probs",
+      "kind": "DynamicQuantize",
+      "attrs": {
+        "axis": {
+          "type": "s64",
+          "value": 1
+        },
+        "qtype": {
+          "type": "string",
+          "value": "per_tensor"
+        }
+      },
+      "inputs": [
+        {
+          "id": 19,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 36,
+          "dtype": "undef",
+          "shape": [],
+          "stride": [],
+          "layout_type": "strided",
+          "property_type": "host_scalar"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 37,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "dequant_probs",
+      "kind": "DynamicDequantize",
+      "attrs": {
+        "qtype": {
+          "type": "string",
+          "value": "per_tensor"
+        },
+        "axis": {
+          "type": "s64",
+          "value": 1
+        },
+        "mask": {
+          "type": "s64",
+          "value": 0
+        }
+      },
+      "inputs": [
+        {
+          "id": 37,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 38,
+          "dtype": "undef",
+          "shape": [],
+          "stride": [],
+          "layout_type": "strided",
+          "property_type": "host_scalar"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 39,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "dequant_v",
+      "kind": "DynamicDequantize",
+      "attrs": {
+        "qtype": {
+          "type": "string",
+          "value": "per_tensor"
+        },
+        "axis": {
+          "type": "s64",
+          "value": 1
+        },
+        "mask": {
+          "type": "s64",
+          "value": 0
+        }
+      },
+      "inputs": [
+        {
+          "id": 26,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 35,
+          "dtype": "undef",
+          "shape": [],
+          "stride": [],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 34,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "name": "matmul_v",
+      "kind": "MatMul",
+      "attrs": {
+        "accumulation_mode": {
+          "type": "string",
+          "value": "strict"
+        },
+        "transpose_a": {
+          "type": "bool",
+          "value": 0
+        },
+        "transpose_b": {
+          "type": "bool",
+          "value": 0
+        }
+      },
+      "inputs": [
+        {
+          "id": 39,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 34,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 27,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "out_transpose",
+      "kind": "StaticTranspose",
+      "attrs": {
+        "order": {
+          "type": "s64[]",
+          "value": [
+            0,
+            2,
+            1,
+            3
+          ]
+        }
+      },
+      "inputs": [
+        {
+          "id": 27,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 28,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "name": "out_reshape",
+      "kind": "StaticReshape",
+      "attrs": {
+        "shape": {
+          "type": "s64[]",
+          "value": [
+            0,
+            0,
+            -1
+          ]
+        },
+        "special_zero": {
+          "type": "bool",
+          "value": 1
+        }
+      },
+      "inputs": [
+        {
+          "id": 28,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 29,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "quant_out",
+      "kind": "DynamicQuantize",
+      "attrs": {
+        "axis": {
+          "type": "s64",
+          "value": 1
+        },
+        "qtype": {
+          "type": "string",
+          "value": "per_tensor"
+        }
+      },
+      "inputs": [
+        {
+          "id": 29,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 40,
+          "dtype": "undef",
+          "shape": [],
+          "stride": [],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 41,
+          "dtype": "undef",
+          "shape": [
+            -1,
+            -1,
+            -1
+          ],
+          "stride": [
+            -1,
+            -1,
+            -1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    }
+  ]
+}

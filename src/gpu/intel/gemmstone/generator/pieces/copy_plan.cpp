@@ -122,8 +122,8 @@ static bool isSubsetOf(DataType dt1, DataType dt2)
 
 CopyOperand::CopyOperand(RegData rd)
         : grf(rd.getBase()), offset(rd.getLogicalOffset()),
-          stride(rd.getHS()), type(rd.getType()), kind(GRF),
-          overwrite(false), overwriteStride(false), neg(rd.getNeg()), abs(rd.getAbs())
+          stride(rd.getHS()), type(rd.getType()), kind(rd.isNull() ? Null : GRF),
+          neg(rd.getNeg()), abs(rd.getAbs())
 {
     if (rd.getAbs()) stub("Unsupported modifier");
     if (rd.getVS() != 0 || rd.getWidth() != 0)

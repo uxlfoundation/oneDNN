@@ -16,3 +16,11 @@
 
 # Permuted src0 tag (acbd) with scalar broadcast should not assert (MFDNN-14988)
 --reset --allow-enum-tags-only=0 --alg=mul --sdt=f32:f32 --ddt=f32 --stag=acbd:abcd --dtag=acbd 128x12x1x256:1x1x1x1
+
+# Sources that differ only in a unit dimension stride share the same layout
+--reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=abx:acbd --dtag=abx 1x16x1x22:1x16x1x22
+
+# Sources with unit dims that differ in inner blocking
+--reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=aBx16b:abx --dtag=aBx16b 1x1x1x1:1x1x1x1
+--reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=aBx8b:abx --dtag=aBx8b 1x1x1x1:1x1x1x1
+--reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=Axb8a:aBx8b --dtag=aBx8b 1x8x1x1:1x8x1x1

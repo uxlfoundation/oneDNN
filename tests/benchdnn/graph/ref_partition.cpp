@@ -111,7 +111,7 @@ int ref_partition_t::init_ref(
         ref_prims_.emplace(par_op_ref.get().id_, ref_prim);
         SAFE(ref_prim->init_prb(res), WARN);
 
-        SAFE_V(ref_prim->init_prim(::get_test_engine(), res));
+        SAFE(ref_prim->init_prim(::get_test_engine(), res), WARN);
 
         // Check whether the op has any output logical tensor that is the
         // output of the partition. If so, the driver need to allocate memory

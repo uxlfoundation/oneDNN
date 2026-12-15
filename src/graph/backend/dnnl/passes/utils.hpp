@@ -390,6 +390,9 @@ bool with_runtime_zps(
 // which is not for TypeCast or Quantization.
 bool is_layout_reorder(const op_t *op);
 
+// Whether a dnnl_matmul op takes u8/s8 src and u8 weights.
+bool is_int8_matmul_with_u8_wei(const op_t *op);
+
 // This function is used to clone a dnnl_mul_scales op
 std::shared_ptr<op_t> clone_mul_scales(const std::shared_ptr<op_t> &scale_op);
 

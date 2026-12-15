@@ -54,6 +54,10 @@ bool has_cpu_training_support(data_type_t data_type);
 
 bool get_dtype_support_status(engine_kind_t eng, data_type_t dtype, dir_t dir);
 
+// Whether shifting u8 matmul weights to s8 keeps int8 computations free from
+// intermediate saturation on the given engine.
+bool can_shift_u8_weights_to_s8(engine_kind_t eng);
+
 inline bool is_gpu(engine_kind_t eng) {
     return eng == engine_kind_t::dnnl_gpu;
 }

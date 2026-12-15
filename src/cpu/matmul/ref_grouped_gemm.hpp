@@ -55,6 +55,9 @@ struct ref_grouped_t : public primitive_t {
                     src_d.is_grouped_desc(), VERBOSE_UNSUPPORTED_SPARSE_CFG);
             is_2dby2d_ = wei_d.is_grouped_desc();
             VDISPATCH_MATMUL(set_default_formats(), VERBOSE_UNSUPPORTED_TAG);
+            for (const auto *md : {src_md(), weights_md(0), dst_md()})
+                VDISPATCH_MATMUL(platform::has_data_type_support(md->data_type),
+                        VERBOSE_UNSUPPORTED_DT);
 
             return is_2dby2d_ ? init_2dby2d(engine) : init_2dby3d(engine);
         }
@@ -96,12 +99,6 @@ struct ref_grouped_t : public primitive_t {
             VDISPATCH_MATMUL(IMPLICATION(is_fp_src && is_int_wei,
                                      utils::one_of(src_type, f32, bf16, f16)),
                     VERBOSE_UNSUPPORTED_DT_CFG);
-            VDISPATCH_MATMUL(platform::has_data_type_support(src_type),
-                    VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_MATMUL(platform::has_data_type_support(wei_type),
-                    VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_MATMUL(platform::has_data_type_support(dst_type),
-                    VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_MATMUL(IMPLICATION(with_bias(),
                                      platform::has_data_type_support(bia_type)),
                     VERBOSE_UNSUPPORTED_DT);
@@ -138,12 +135,6 @@ struct ref_grouped_t : public primitive_t {
             VDISPATCH_MATMUL(src_type == wei_type && src_type == dst_type
                             && utils::one_of(src_type, f32, bf16, f16),
                     VERBOSE_UNSUPPORTED_DT_CFG);
-            VDISPATCH_MATMUL(platform::has_data_type_support(src_type),
-                    VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_MATMUL(platform::has_data_type_support(wei_type),
-                    VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_MATMUL(platform::has_data_type_support(dst_type),
-                    VERBOSE_UNSUPPORTED_DT);
 
             VDISPATCH_MATMUL(
                     attr()->has_default_values(), VERBOSE_UNSUPPORTED_ATTR);

@@ -229,58 +229,63 @@ int verify_input(const settings_t &s, const settings_t &def) {
 //    variable (col-major), wei is [total_K, N] with dim 0
 //    variable (row-major), dst is dense 3D [G, M, N]
 int verify_grouped_input(const settings_t &s) {
-    if (!s.sparse_options[0].is_grouped(DNNL_ARG_SRC)) return OK;
-
-    const int variable_dim_idx
-            = s.sparse_options[0].get_variable_dim_idx(DNNL_ARG_SRC);
-
     // The variable dim is encoded in the src tensor at variable_dim_idx
     const auto &src_dims = s.prb_vdims.vdims[0];
 
-    // The 2Dx2D variant additionally requires wei dim 0 == src dim 1
-    // (i.e., shared contraction dim)
-    if (variable_dim_idx == 1) {
-        const auto &wei_dims = s.prb_vdims.vdims[1];
-        if (wei_dims.size() != 2) {
-            BENCHDNN_PRINT(0, "%s\n",
-                    "ERROR: 2Dx2D variant (variable_dim_idx=1) requires 2D "
-                    "weights with shape [total_K, N]");
-            SAFE_V(FAIL);
+    // All grouped configs run with this shape
+    for (const auto &i_sparse_options : s.sparse_options) {
+        if (!i_sparse_options.is_grouped(DNNL_ARG_SRC)) continue;
+
+        const int variable_dim_idx
+                = i_sparse_options.get_variable_dim_idx(DNNL_ARG_SRC);
+
+        // The 2Dx2D variant additionally requires wei dim 0 == src dim 1
+        // (i.e., shared contraction dim)
+        if (variable_dim_idx == 1) {
+            const auto &wei_dims = s.prb_vdims.vdims[1];
+            if (wei_dims.size() != 2) {
+                BENCHDNN_PRINT(0, "%s\n",
+                        "ERROR: 2Dx2D variant (variable_dim_idx=1) requires "
+                        "2D weights with shape [total_K, N]");
+                SAFE_V(FAIL);
+            }
+            if (wei_dims[0] != src_dims[1]) {
+                BENCHDNN_PRINT(0,
+                        "ERROR: 2Dx2D variant wei dim 0 (%lld) must match "
+                        "src dim 1 (%lld)\n",
+                        (long long)wei_dims[0], (long long)src_dims[1]);
+                SAFE_V(FAIL);
+            }
         }
-        if (wei_dims[0] != src_dims[1]) {
+
+        // Deferred profiles build their sizes later in the prb_t ctor, so
+        // explicit checks below don't apply
+        if (i_sparse_options.has_deferred_profile()) continue;
+
+        // The library cannot validate group sizes at primitive creation
+        // time, so benchdnn checks them here
+        const int64_t expected = src_dims[variable_dim_idx];
+        int64_t total_var = 0;
+        const auto &group_sizes
+                = i_sparse_options.get_group_sizes(DNNL_ARG_SRC);
+        for (size_t i = 0; i < group_sizes.size(); i++) {
+            if (group_sizes[i] < 0) {
+                BENCHDNN_PRINT(0,
+                        "ERROR: group_sizes[%zu] must be non-negative, got "
+                        "%lld\n",
+                        i, (long long)group_sizes[i]);
+                SAFE_V(FAIL);
+            }
+            total_var += group_sizes[i];
+        }
+
+        if (total_var != expected) {
             BENCHDNN_PRINT(0,
-                    "ERROR: 2Dx2D variant wei dim 0 (%lld) must match src "
-                    "dim 1 (%lld)\n",
-                    (long long)wei_dims[0], (long long)src_dims[1]);
+                    "ERROR: sum of group sizes (%lld) doesn't match src "
+                    "variable dim (%lld)\n",
+                    (long long)total_var, (long long)expected);
             SAFE_V(FAIL);
         }
-    }
-
-    // Deferred profiles build their sizes later in the prb_t ctor, so explicit
-    // checks below don't apply
-    if (s.sparse_options[0].has_deferred_profile()) return OK;
-
-    // The library cannot validate group sizes at primitive creation time,
-    // so benchdnn checks them here
-    const int64_t expected = src_dims[variable_dim_idx];
-    int64_t total_var = 0;
-    const auto &group_sizes = s.sparse_options[0].get_group_sizes(DNNL_ARG_SRC);
-    for (size_t i = 0; i < group_sizes.size(); i++) {
-        if (group_sizes[i] < 0) {
-            BENCHDNN_PRINT(0,
-                    "ERROR: group_sizes[%zu] must be non-negative, got %lld\n",
-                    i, (long long)group_sizes[i]);
-            SAFE_V(FAIL);
-        }
-        total_var += group_sizes[i];
-    }
-
-    if (total_var != expected) {
-        BENCHDNN_PRINT(0,
-                "ERROR: sum of group sizes (%lld) doesn't match src "
-                "variable dim (%lld)\n",
-                (long long)total_var, (long long)expected);
-        SAFE_V(FAIL);
     }
     return OK;
 }

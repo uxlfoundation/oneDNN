@@ -267,11 +267,12 @@ int test_persistent_cache_api(
         dnnl_memory_desc_t new_md;
         size_t sz = 0;
         auto wei_md = query_md(pd, dnnl_query_weights_md);
-        dnnl_memory_desc_get_blob(nullptr, &sz, wei_md);
+        DNN_SAFE(dnnl_memory_desc_get_blob(nullptr, &sz, wei_md), WARN);
 
         std::vector<uint8_t> md_blob(sz);
-        dnnl_memory_desc_get_blob(md_blob.data(), &sz, wei_md);
-        dnnl_memory_desc_create_with_blob(&new_md, md_blob.data());
+        DNN_SAFE(dnnl_memory_desc_get_blob(md_blob.data(), &sz, wei_md), WARN);
+        DNN_SAFE(dnnl_memory_desc_create_with_blob(&new_md, md_blob.data()),
+                WARN);
         auto mew_mdw = make_benchdnn_dnnl_wrapper(new_md);
 
         if (dnnl_memory_desc_equal(wei_md, new_md) == 0) {

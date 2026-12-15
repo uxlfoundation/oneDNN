@@ -1248,6 +1248,14 @@ status_t dnnl_memory_desc_get_blob(
             "memory descriptor blob size %zu is smaller than %zu", *size,
             blob_size);
     memcpy(blob, header_data.data(), header_data.size());
+    // A raw copy keeps the loading side trivial. Its trade-off is that the
+    // blob also holds padding, array entries beyond `ndims`, and inactive
+    // union bytes. Zero-initialization in `memory_desc_t` makes the blob
+    // deterministic for descriptors built the same way, but not across
+    // different construction paths or struct layouts. A field-wise stream,
+    // similar to the cache key one in primitive_serialization.cpp, would be
+    // canonical. It would require a lossless writer and a validating reader
+    // kept in sync with every `memory_desc_t` change.
     memcpy(blob + header_data.size(), md, sizeof(memory_desc_t));
     return success;
 }

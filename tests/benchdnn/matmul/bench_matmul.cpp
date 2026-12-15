@@ -234,14 +234,6 @@ int verify_grouped_input(const settings_t &s) {
     const int variable_dim_idx
             = s.sparse_options[0].get_variable_dim_idx(DNNL_ARG_SRC);
 
-    if (variable_dim_idx != 0 && variable_dim_idx != 1) {
-        BENCHDNN_PRINT(0,
-                "ERROR: grouped encoding supports dim 0 (2Dx3D) or "
-                "dim 1 (2Dx2D , got dim %d\n",
-                variable_dim_idx);
-        SAFE_V(FAIL);
-    }
-
     // The variable dim is encoded in the src tensor at variable_dim_idx
     const auto &src_dims = s.prb_vdims.vdims[0];
 

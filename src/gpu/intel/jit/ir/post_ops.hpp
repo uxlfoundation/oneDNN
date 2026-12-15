@@ -320,6 +320,15 @@ private:
     func_t eltwise_;
 };
 
+// Binary algorithms with native f64 support. Division is excluded as it is
+// lowered to an f32 IEEE divide.
+inline bool binary_f64_is_supported(alg_kind_t alg) {
+    using namespace alg_kind;
+    return utils::one_of(alg, binary_add, binary_sub, binary_mul, binary_min,
+            binary_max, binary_ge, binary_gt, binary_le, binary_lt, binary_eq,
+            binary_ne);
+}
+
 inline op_kind_t alg_kind_to_op_kind(alg_kind_t alg) {
     switch (alg) {
         case alg_kind::binary_add: return op_kind_t::_add;

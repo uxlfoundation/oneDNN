@@ -81,8 +81,8 @@ accumulator datatypes (`s32` for integral computations, and `f32`/`f64` for
 floating-point computations), and converts intermediate results to `f32`
 before applying post-ops (`f64` configuration has limited post-ops
 support and applies them in `f64`; refer to the corresponding primitive
-sections for details).  The following formula governs the datatypes dynamic during
-a primitive computation:
+sections for details).  The following formula governs the datatypes
+dynamic during a primitive computation:
 
 \f[
 \operatorname{convert_{dst\_dt}} ( \operatorname{zp_{dst}} + 1/\operatorname{scale_{dst}} * \operatorname{postops_{f32}} (\operatorname{convert_{f32}} (\operatorname{Op}(\operatorname{src_{src\_dt}}, \operatorname{weights_{wei\_dt}}, ...))))

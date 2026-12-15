@@ -31,6 +31,7 @@
 #include "gpu/intel/jit/ir/config.hpp"
 #include "gpu/intel/jit/ir/eltwise.hpp"
 #include "gpu/intel/jit/ir/gemm_schedule.hpp"
+#include "gpu/intel/jit/ir/post_ops.hpp"
 #include "gpu/intel/jit/ir/tensor_config.hpp"
 #include "gpu/intel/jit/utils/utils.hpp"
 
@@ -959,33 +960,33 @@ bool zero_points_ok(const problem_t &prb) {
     return true;
 }
 
+// f64 kernels apply post-ops in f64 and support only post-ops which can be
+// computed natively in double precision.
+bool f64_post_ops_ok(const problem_t &prb) {
+    using sm = primitive_attr_t::skip_mask_t;
+    const auto *attr = prb.attr;
+    const auto &post_ops = attr->post_ops_;
+    if (!attr->has_default_values(sm::post_ops)) return false;
+    if (prb.is_bwd_w) return post_ops.len() == 0;
+    for (int i = 0; i < post_ops.len(); i++) {
+        const auto &po = post_ops.entry_[i];
+        bool ok = false;
+        if (po.is_eltwise()) {
+            ok = eltwise_f64_is_supported(po.eltwise.alg);
+        } else if (po.is_binary()) {
+            ok = po.binary.src1_desc.data_type == data_type::f64
+                    && binary_f64_is_supported(po.binary.alg);
+        }
+        if (!ok) return false;
+    }
+    return true;
+}
+
 bool post_ops_ok(const problem_t &prb, const dsl::hw_t &hw) {
     auto *pd = prb.conv_pd;
     auto *attr = prb.attr;
 
-    if (prb.is_f64_accumulator()) {
-        using sm = primitive_attr_t::skip_mask_t;
-        if (!attr->has_default_values(sm::post_ops)) return false;
-        if (prb.is_bwd_w && attr->post_ops_.len() > 0) return false;
-        for (int i = 0; i < attr->post_ops_.len(); i++) {
-            auto &po = attr->post_ops_.entry_[i];
-            if (po.is_eltwise()) {
-                if (!eltwise_f64_is_supported(po.eltwise.alg)) return false;
-            } else if (po.is_binary()) {
-                using namespace alg_kind;
-                if (po.binary.src1_desc.data_type != data_type::f64)
-                    return false;
-                if (!utils::one_of(po.binary.alg, binary_add, binary_sub,
-                            binary_mul, binary_min, binary_max, binary_ge,
-                            binary_gt, binary_le, binary_lt, binary_eq,
-                            binary_ne))
-                    return false;
-            } else {
-                return false;
-            }
-        }
-        return true;
-    }
+    if (prb.is_f64_accumulator()) return f64_post_ops_ok(prb);
 
     using sm = primitive_attr_t::skip_mask_t;
     auto attr_skip_mask = sm::fpmath_mode | sm::accumulation_mode;

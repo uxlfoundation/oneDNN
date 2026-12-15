@@ -49,7 +49,7 @@ POST_OP_DATA_T fwd_binary(
         case eltwise_relu: // binary && relu = prelu
             return fwd_eltwise_common(eltwise_relu, x, y, 0.0f, 1.0f);
             break;
-        default: return 0.f;
+        default: return 0;
     }
 }
 
@@ -58,7 +58,7 @@ POST_OP_DATA_T fwd_ternary(
     switch (algorithm) {
         // ternary
         case binary_select: return cond ? x : y; break;
-        default: return 0.f;
+        default: return 0;
     }
 }
 

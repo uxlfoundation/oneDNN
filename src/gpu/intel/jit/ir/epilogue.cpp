@@ -547,8 +547,8 @@ public:
         auto inner_layout = lhs_tensor.reg_layout().sub(base_inner_tile);
         gpu_assert(!inner_dim.is_undef());
 
-        // All post-ops arguments are f32 type except f64 bias and u64
-        // stochastic rounding seed.
+        // All post-ops arguments are f32 type except f64 bias, f64 binary
+        // arguments of f64 problems, and u64 stochastic rounding seed.
         for (auto &kv : args) {
             gpu_assert(kv.second->reg_layout().type().is_f32()
                     || kv.second->reg_layout().type().is_f64()

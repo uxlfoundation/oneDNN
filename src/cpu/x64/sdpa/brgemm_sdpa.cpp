@@ -149,7 +149,7 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
     // Debugging/perf overrides of the full-softmax strategies:
     // ONEDNN_SDPA_SCHEDULE={per_head,kv_head_group,split_kv,auto},
     // ONEDNN_SDPA_SPLIT_KV_CHUNKS=<n> (seq_kv chunks per split_kv work item;
-    // 0 or unset lets the cost model choose),
+    // 0 or unset sizes the split automatically; 1 disables automatic split-KV),
     // ONEDNN_SDPA_KV_PACKING={ahead,per_tile,auto},
     // ONEDNN_SDPA_STACK_HEADS={0,1,auto} (1 and auto allow stacking) and
     // ONEDNN_SDPA_FOLD_SELECT={0,1} (1 folds a non-inverted s8 select into

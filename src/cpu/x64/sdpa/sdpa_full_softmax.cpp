@@ -15,7 +15,7 @@
 *******************************************************************************/
 
 #include <algorithm>
-#include <cmath>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -593,63 +593,37 @@ void init_score_and_prob_layout(const sdpa_pd_t &pd,
             : conf.ld_scores;
 }
 
+bool can_use_dst_as_pv_accumulator(const memory_desc_wrapper &out) {
+    return out.data_type() == data_type::f32
+            && out.strides()[sdpa_pd_t::ndims - 1] == 1;
+}
+
 struct blocking_hw_t {
+    static constexpr dim_t amx_tile_rows = 16;
+
     int nthr;
     unsigned l2_bytes;
     bool is_amx;
+
+    dim_t brgemm_l2_budget() const { return 3 * dim_t {l2_bytes} / 4; }
+
+    dim_t brgemm_workspace_bound() const {
+        return is_amx ? brgemm_desc_t::AMX_TILES_NUM * brgemm_desc_t::tilesize
+                      : 0;
+    }
+
+    dim_t q_block_step() const { return is_amx ? amx_tile_rows : 8; }
 };
 
-struct query_blocking_t {
-    dim_t granule;
-    // Fewest rows per work item considered when more are possible.
-    dim_t min_item_rows;
-    dim_t item_rows;
-};
-
-query_blocking_t choose_query_blocking(const sdpa_desc_t &desc,
-        const blocking_hw_t &hw, size_t score_row_bytes) {
-    // Larger query tiles amortize K/V reads but increase the live score/P
-    // footprint. The L2 ratios were tuned on GNR, and the row caps are
-    // heuristics, not hardware limits. The target can exceed L2 and does
-    // not guarantee cache residency.
-    const dim_t q_granule = hw.is_amx ? 16 : 8; // AMX computes 16-row tiles
-    // The cost model has no per-item overhead. On GNR, 16- and 32-row AMX
-    // items were slower than larger ones despite better modeled balance.
-    const dim_t item_rows_min = hw.is_amx ? 3 * q_granule : q_granule;
-    const dim_t q_block_max = hw.is_amx ? 96 : 192;
-    const float score_tile_l2_ratio = hw.is_amx ? 0.75f : 1.5f;
-    const dim_t head_sizes = desc.head_size() + desc.values();
-    // Empirical scaling, normalized to 1 for QK and V widths of 64 each.
-    const float head_scale = std::sqrt(head_sizes / 128.f);
-    const float score_tile_target_bytes
-            = score_tile_l2_ratio * head_scale * hw.l2_bytes;
-    const float q_rows
-            = score_tile_target_bytes / static_cast<float>(score_row_bytes);
-    const dim_t kv_heads_total = desc.batch() * desc.num_kv_heads();
-    // For one K/V traversal and R query rows, ideal K/V traffic per score is
-    // head_sizes * element_size / R bytes. At the unshared minimum-row target
-    // (R = head_sizes / 8), this is 16 bytes per score for bf16/f16, close to
-    // the estimated 16-24 bytes of score/P traffic per score. The same rule
-    // gives 32 bytes of K/V traffic per score for f32.
-    // Predict sharing if there are more than two configured threads per KV
-    // head. With sharing, use /16 to halve the minimum-row target, assuming
-    // lower effective K/V cost. Rounding and caps can lower final item_rows.
-    const bool kv_shared_in_l3 = 2 * kv_heads_total < hw.nthr;
-    const float q_rows_min = head_sizes / (kv_shared_in_l3 ? 16.f : 8.f);
-    dim_t item_rows = q_granule
-            * std::lround(nstl::max(q_rows, q_rows_min) / q_granule);
-    item_rows = utils::saturate(q_granule, q_block_max, item_rows);
-    return {q_granule, item_rows_min, item_rows};
-}
-
-// Return the largest query block allowed by the row target of a work item.
-dim_t max_q_block(const sdpa_desc_t &desc, const query_blocking_t &blocking,
+dim_t max_q_block(const sdpa_desc_t &desc, const blocking_hw_t &hw,
         dim_t heads_per_item) {
-    const dim_t seq_q = desc.queries();
-    const dim_t granule = blocking.granule;
-    dim_t qb = blocking.item_rows / heads_per_item;
-    if (qb < seq_q) qb = nstl::max(granule, utils::rnd_dn(qb, granule));
-    return utils::saturate(static_cast<dim_t>(1), seq_q, qb);
+    // Keep the search bounded by the existing per-item row caps.
+    const dim_t max_rows = hw.is_amx ? 96 : 192;
+    const dim_t step = hw.q_block_step();
+    const dim_t rows_per_head = max_rows / heads_per_item;
+    if (desc.queries() <= rows_per_head) return desc.queries();
+    return nstl::min(desc.queries(),
+            nstl::max(step, utils::rnd_dn(rows_per_head, step)));
 }
 
 struct kv_blocking_t {
@@ -667,8 +641,7 @@ kv_blocking_t choose_kv_blocking(const sdpa_desc_t &desc,
     constexpr dim_t kv_granule_min = 16;
     const dim_t hs_qk = desc.head_size();
     const dim_t mm_dt_sz = static_cast<dim_t>(types::data_type_size(mm_dt));
-    const dim_t l2_budget_bytes = static_cast<dim_t>(3 * hw.l2_bytes / 4);
-    const dim_t b_panel_budget_bytes = l2_budget_bytes / 8;
+    const dim_t b_panel_budget_bytes = hw.brgemm_l2_budget() / 8;
     dim_t kv_block = b_panel_budget_bytes / (hs_qk * mm_dt_sz);
     const dim_t granule = kv_block >= b_panel_n
             ? b_panel_n
@@ -698,17 +671,16 @@ kv_blocking_t choose_kv_blocking(const sdpa_desc_t &desc,
     // A deeper reduction block reduces partial-output traffic. GNR sweeps
     // favored 256 keys for AMX and 512-1024 for f32. Use 512 as the common
     // non-AMX default; this is not a separately established optimum for every
-    // non-AMX data type. Keep the nominal depth unclamped for schedule scoring;
-    // the execution block is capped at seq_kv later.
+    // non-AMX data type. Use the nominal depth for split-KV eligibility and
+    // chunk sizing; the execution block is capped at seq_kv later.
     constexpr dim_t amx_mm2_k_block = 256;
     const dim_t mm2_k_block = hw.is_amx ? amx_mm2_k_block : 512;
     return {mm1_n_block, mm2_k_block, pack_k_for_aliasing, pack_k};
 }
 
 // Split-KV creates parallel tasks along the key axis: mm1 splits the
-// columns of QK^T and mm2 splits the reduction in PV. The scorer and
-// executor share these rules so estimated and executed tasks use the
-// same ranges, with a separate BRGEMM block size for each phase.
+// columns of QK^T and mm2 splits the reduction in PV. Each phase has
+// a separate BRGEMM block size.
 namespace split_kv_partition {
 
 dim_t chunk_count(dim_t requested, dim_t block, dim_t seq_kv) {
@@ -731,298 +703,199 @@ std::pair<dim_t, dim_t> key_range(
 
 } // namespace split_kv_partition
 
-struct task_grid_t {
-    dim_t groups;
-    dim_t heads_per_item;
-    dim_t q_block;
-    dim_t key_count;
-    dim_t key_block;
-    dim_t chunks;
+struct peak_query_work_t {
+    dim_t items;
+    dim_t rows;
 };
 
-struct work_counts_t {
-    double keys = 0;
-    double row_keys = 0;
-    double mac_rows_keys = 0;
-};
-
-// Take each work count's maximum separately; the maxima can come from
-// different threads.
-work_counts_t estimate_peak_thread_work(const task_grid_t &grid, dim_t seq_q,
-        dim_t mac_row_granule, int max_threads) {
-    work_counts_t peak;
-    const dim_t qb = grid.q_block;
-    const dim_t n_qblk = utils::div_up(seq_q, qb);
-    const dim_t tasks_per_group = n_qblk * grid.chunks;
-    const dim_t work_amount = grid.groups * tasks_per_group;
-    if (work_amount == 0) return peak;
+// The maximum item count and maximum row count need not be on the same
+// worker.
+peak_query_work_t peak_query_work(
+        dim_t groups, dim_t seq_q, dim_t qb, bool is_amx, int max_threads) {
+    const dim_t q_blocks = utils::div_up(seq_q, qb);
+    const dim_t work_amount = groups * q_blocks;
 
     const int nthr
             = static_cast<int>(nstl::min<dim_t>(max_threads, work_amount));
-    const dim_t full_qblks = n_qblk - 1;
-    const dim_t tail_rows = seq_q - full_qblks * qb;
-    const dim_t full_rows = grid.heads_per_item * qb;
-    const dim_t tail_work_rows = grid.heads_per_item * tail_rows;
-    const dim_t full_mac_rows = grid.heads_per_item
-            * (mac_row_granule == 1 ? qb : utils::rnd_up(qb, mac_row_granule));
-    const dim_t tail_mac_rows = grid.heads_per_item
-            * (mac_row_granule == 1
-                            ? tail_rows
-                            : utils::rnd_up(tail_rows, mac_row_granule));
-    struct query_row_counts_t {
-        dim_t full, tail, sum;
-    };
-    const query_row_counts_t rows {
-            full_rows, tail_work_rows, full_qblks * full_rows + tail_work_rows};
-    const query_row_counts_t mac_rows {full_mac_rows, tail_mac_rows,
-            full_qblks * full_mac_rows + tail_mac_rows};
-    const auto prefix = [&grid, &rows, &mac_rows, n_qblk, tasks_per_group,
-                                full_qblks](dim_t task) {
-        const dim_t chunks = grid.chunks;
-        const dim_t key_count = grid.key_count;
-        const dim_t complete_groups = task / tasks_per_group;
-        const dim_t remainder = task % tasks_per_group;
-        const dim_t qblk = remainder / chunks;
-        const dim_t chunk = remainder % chunks;
-        const dim_t boundary = chunks == 1
-                ? 0
-                : split_kv_partition::boundary(
-                          chunk, chunks, grid.key_block, key_count);
-        const dim_t full_qblk_count = nstl::min(qblk, full_qblks);
-        work_counts_t work;
-        work.keys = static_cast<double>(complete_groups) * n_qblk * key_count
-                + qblk * key_count + boundary;
-        work.row_keys
-                = static_cast<double>(complete_groups) * key_count * rows.sum
-                + static_cast<double>(key_count) * full_qblk_count * rows.full
-                + static_cast<double>(boundary)
-                        * (qblk == full_qblks ? rows.tail : rows.full);
-        work.mac_rows_keys = static_cast<double>(complete_groups) * key_count
-                        * mac_rows.sum
-                + static_cast<double>(key_count) * full_qblk_count
-                        * mac_rows.full
-                + static_cast<double>(boundary)
-                        * (qblk == full_qblks ? mac_rows.tail : mac_rows.full);
-        return work;
-    };
+    // Estimate AMX work in full tiles; count exact rows otherwise.
+    const dim_t row_padding_multiple
+            = is_amx ? blocking_hw_t::amx_tile_rows : 1;
+    const dim_t full_block_rows = utils::rnd_up(qb, row_padding_multiple);
+    const dim_t last_block_rows
+            = utils::rnd_up(seq_q - (q_blocks - 1) * qb, row_padding_multiple);
 
+    // Count padded rows per head in [0, end_item). Each batch/head group
+    // has one consecutive item per query block. Count all blocks as full,
+    // then adjust the last block of each completed group.
+    const auto prefix_rows = [&](dim_t end_item) {
+        return end_item * full_block_rows
+                - (end_item / q_blocks) * (full_block_rows - last_block_rows);
+    };
+    dim_t peak_rows = 0;
     for (int tid = 0; tid < nthr; ++tid) {
-        dim_t start = 0, end = 0;
-        balance211(work_amount, nthr, tid, start, end);
-        const auto before = prefix(start);
-        const auto after = prefix(end);
-        peak.keys = nstl::max(peak.keys, after.keys - before.keys);
-        peak.row_keys
-                = nstl::max(peak.row_keys, after.row_keys - before.row_keys);
-        peak.mac_rows_keys = nstl::max(
-                peak.mac_rows_keys, after.mac_rows_keys - before.mac_rows_keys);
+        dim_t start_item = 0, end_item = 0;
+        balance211(work_amount, nthr, tid, start_item, end_item);
+        // Subtract the rows before the worker's first item to isolate its
+        // assigned range [start_item, end_item).
+        const dim_t worker_rows
+                = prefix_rows(end_item) - prefix_rows(start_item);
+        peak_rows = nstl::max(peak_rows, worker_rows);
     }
-    return peak;
+    const dim_t peak_items
+            = utils::div_up(work_amount, static_cast<dim_t>(nthr));
+    return {peak_items, peak_rows};
 }
 
-struct cost_coefs_t {
-    double kv_byte, mac, score, total_kv_byte, merge_elem;
-};
-
-struct schedule_cost_inputs_t {
-    const sdpa_desc_t &desc;
-    dim_t mm1_n_block;
-    dim_t mm2_k_block;
-    data_type_t mm_dt;
-    int nthr;
-    dim_t mac_row_granule;
-    bool heads_may_stack;
-};
-
-double head_call_kv_reads(dim_t heads_per_item, bool heads_may_stack) {
-    // Without stacking, each additional head's K/V read costs half as much
-    // as the first in the model (empirical GNR fit).
-    return heads_may_stack ? 1.0 : 1.0 + 0.5 * (heads_per_item - 1);
-}
-
-// Estimate execution time in ns to rank schedule candidates (lower is better).
-// Weight peak per-thread read and compute work, then add whole-problem K/V
-// traffic and any split-KV merge cost.
-double schedule_cost(const schedule_cost_inputs_t &inputs,
-        const cost_coefs_t &coefs, dim_t heads_per_item, dim_t qb,
-        dim_t chunks) {
-    const auto &desc = inputs.desc;
+dim_t choose_q_block(const sdpa_desc_t &desc, const blocking_hw_t &hw,
+        size_t score_bytes_per_row, dim_t heads_per_item) {
     const dim_t seq_q = desc.queries();
-    const dim_t seq_kv = desc.keys();
-    const dim_t hs_qk = desc.head_size();
-    const dim_t hs_v = desc.values();
-    const dim_t hs = hs_qk + hs_v;
-    const dim_t mm_dt_sz
-            = static_cast<dim_t>(types::data_type_size(inputs.mm_dt));
-    const double kv_bytes_per_key = static_cast<double>(hs) * mm_dt_sz;
-    const dim_t groups = desc.batch() * desc.num_q_heads() / heads_per_item;
-    const double item_kv_reads
-            = head_call_kv_reads(heads_per_item, inputs.heads_may_stack);
-    const dim_t mac_row_granule = inputs.mac_row_granule;
-    const int nthr = inputs.nthr;
-    const auto peak_work_for
-            = [seq_q, mac_row_granule, nthr](const task_grid_t &grid) {
-        return estimate_peak_thread_work(grid, seq_q, mac_row_granule, nthr);
-    };
-    double t = 0;
-    if (chunks == 1) {
-        const auto work = peak_work_for(
-                {groups, heads_per_item, qb, seq_kv, seq_kv, 1});
-        t = coefs.kv_byte * work.keys * kv_bytes_per_key * item_kv_reads
-                + coefs.mac * work.mac_rows_keys * hs
-                + coefs.score * 2 * work.row_keys;
-    } else {
-        const dim_t mm1_block = inputs.mm1_n_block;
-        const dim_t mm2_block = inputs.mm2_k_block;
-        const dim_t mm1_chunks
-                = split_kv_partition::chunk_count(chunks, mm1_block, seq_kv);
-        const dim_t mm2_chunks
-                = split_kv_partition::chunk_count(chunks, mm2_block, seq_kv);
-        const auto mm1 = peak_work_for(
-                {groups, heads_per_item, qb, seq_kv, mm1_block, mm1_chunks});
-        const auto mm2 = peak_work_for(
-                {groups, heads_per_item, qb, seq_kv, mm2_block, mm2_chunks});
-        const dim_t query_heads = desc.batch() * desc.num_q_heads();
-        const auto softmax
-                = peak_work_for({query_heads, 1, qb, seq_kv, seq_kv, 1});
-        const auto merge = peak_work_for({query_heads, 1, qb, 1, 1, 1});
-        t = coefs.kv_byte * (mm1.keys * hs_qk + mm2.keys * hs_v) * mm_dt_sz
-                        * item_kv_reads
-                + coefs.mac
-                        * (mm1.mac_rows_keys * hs_qk + mm2.mac_rows_keys * hs_v)
-                + coefs.score * (mm1.row_keys + softmax.row_keys);
-        if (mm2_chunks > 1)
-            t += coefs.merge_elem * merge.row_keys * hs_v * (mm2_chunks - 1);
-    }
-    const dim_t kv_reads = heads_per_item == 1
-            ? desc.num_q_heads() / desc.num_kv_heads()
-            : 1;
-    const dim_t kv_heads_total = desc.batch() * desc.num_kv_heads();
-    t += coefs.total_kv_byte * kv_reads * kv_heads_total * seq_kv
-            * kv_bytes_per_key;
-    return t;
-}
+    const dim_t step = hw.q_block_step();
+    const dim_t qb_max = max_q_block(desc, hw, heads_per_item);
 
-// Pick the query block with the lowest modeled cost among granule multiples
-// from the minimum item rows up to the row target. Smaller blocks can balance
-// threads better, e.g. 197 rows as 96 + 96 + 5 leave some threads with twice
-// the average work, but they re-read K/V more often. The model has no per-item
-// overhead, so a smaller block must be estimated at least 2% faster.
-dim_t choose_q_block(const schedule_cost_inputs_t &inputs,
-        const cost_coefs_t &coefs, const query_blocking_t &blocking,
-        dim_t heads_per_item) {
-    const dim_t granule = blocking.granule;
-    const dim_t qb_max = max_q_block(inputs.desc, blocking, heads_per_item);
-    const dim_t qb_min = nstl::max(
-            granule, utils::div_up(blocking.min_item_rows, heads_per_item));
-    constexpr double min_gain = 1.02;
+    if (hw.nthr == 1 || qb_max <= step) return qb_max;
+    const dim_t min_rows = hw.is_amx ? 3 * step : step;
+    const dim_t min_rows_per_head = utils::div_up(min_rows, heads_per_item);
+    const dim_t groups = desc.batch() * desc.num_q_heads() / heads_per_item;
+    const auto work_for = [&](dim_t qb) {
+        return peak_query_work(groups, seq_q, qb, hw.is_amx, hw.nthr);
+    };
+    const auto scores_fit = [&](dim_t qb) {
+        return qb * heads_per_item * score_bytes_per_row <= hw.l2_bytes;
+    };
+
     dim_t best_qb = qb_max;
-    double best_t = schedule_cost(inputs, coefs, heads_per_item, qb_max, 1);
-    for (dim_t qb = utils::rnd_dn(qb_max - 1, granule); qb >= qb_min;
-            qb -= granule) {
-        const double t = schedule_cost(inputs, coefs, heads_per_item, qb, 1);
-        if (t * min_gain < best_t) {
-            best_t = t;
+    auto best = work_for(qb_max);
+    for (dim_t qb = utils::rnd_dn(qb_max - 1, step); qb >= step; qb -= step) {
+        const dim_t blocks = utils::div_up(seq_q, qb);
+        const dim_t best_blocks = utils::div_up(seq_q, best_qb);
+        // Use small AMX tiles only to fill idle workers without a second wave.
+        if (qb < min_rows_per_head
+                && (groups * best_blocks >= hw.nthr
+                        || groups * blocks > hw.nthr))
+            break;
+
+        const auto work = work_for(qb);
+        const dim_t saved_rows = best.rows - work.rows;
+        const dim_t extra_items = work.items - best.items;
+        // Save at least one step of row work for each extra K/V pass.
+        const bool better_balance
+                = saved_rows > 0 && saved_rows >= extra_items * step;
+        // Prefer keeping the scores in L2 at the softmax handoff if it
+        // costs neither another K/V pass nor more work on the busiest core.
+        const bool better_locality = blocks == best_blocks && saved_rows >= 0
+                && !scores_fit(best_qb) && scores_fit(qb);
+        if (better_balance || better_locality) {
+            best = work;
             best_qb = qb;
         }
     }
     return best_qb;
 }
 
-struct schedule_choice_t {
+dim_t prefill_split_chunks(const sdpa_desc_t &desc, data_type_t mm_dt,
+        const blocking_hw_t &hw, dim_t grouped_q_block, dim_t full_key_blocks) {
+    const dim_t seq_kv = desc.keys();
+
+    // Use per-core L2 as the combined K/V size floor per KV head. This
+    // heuristic does not test whether the working set fits in cache.
+    const dim_t kv_bytes_per_key = (desc.head_size() + desc.values())
+            * static_cast<dim_t>(types::data_type_size(mm_dt));
+    if (seq_kv < utils::div_up<dim_t>(hw.l2_bytes, kv_bytes_per_key)) return 0;
+
+    const dim_t grouped_tiles = desc.batch() * desc.num_kv_heads()
+            * utils::div_up(desc.queries(), grouped_q_block);
+    const dim_t ld_pv = scratch_row_ld(desc.values(), sizeof(float));
+    // At most one task per thread, at least two full blocks per chunk in
+    // both matmuls, and PV partials no larger than the shared f32 scores.
+    constexpr dim_t min_blocks_per_chunk = 2;
+    const dim_t chunks = nstl::min(hw.nthr / grouped_tiles,
+            nstl::min(full_key_blocks / min_blocks_per_chunk, seq_kv / ld_pv));
+
+    // Each chunk processes every query head in the group. Require at
+    // least 50% more chunks than heads to leave room for uneven chunks
+    // and the extra parallel phases.
+    const dim_t heads_per_group = desc.num_q_heads() / desc.num_kv_heads();
+    const dim_t min_chunks
+            = heads_per_group + utils::div_up(heads_per_group, 2);
+    return chunks >= min_chunks ? chunks : 0;
+}
+
+struct schedule_plan_t {
     schedule_t schedule;
     dim_t heads_per_item;
     dim_t q_block;
+    kv_blocking_t kv_blocking;
+    bool pack_v;
+    kv_packing_t kv_packing;
     dim_t mm1_chunks;
     dim_t mm2_chunks;
 };
 
-schedule_choice_t choose_schedule(const sdpa_desc_t &desc,
-        const blocking_hw_t &hw, data_type_t mm_dt,
-        const query_blocking_t &query_blocking,
-        const kv_blocking_t &kv_blocking,
-        const sdpa_full_softmax_knobs_t &knobs) {
-    const dim_t seq_q = desc.queries();
+struct split_kv_chunks_t {
+    dim_t mm1;
+    dim_t mm2;
+};
+
+split_kv_chunks_t choose_split_kv_chunks(const sdpa_desc_t &desc, int nthr,
+        const kv_blocking_t &blocks, dim_t q_block, dim_t requested_chunks,
+        dim_t full_key_blocks) {
     const dim_t seq_kv = desc.keys();
-    const dim_t group_head = desc.num_q_heads() / desc.num_kv_heads();
-    const dim_t kv_heads_total = desc.batch() * desc.num_kv_heads();
-    const int nthr = hw.nthr;
-    // Fitted weights for an estimate in ns, not hardware latencies.
-    // Refitting for this phase model did not reliably improve held-out hosts.
-    const cost_coefs_t coefs = hw.is_amx
-            ? cost_coefs_t {0.042, 0.00246, 1.26, 0.00152, 12.7}
-            : cost_coefs_t {0.0263, 0.0308, 0.0, 0.000402, 18.1};
-    // For seq_q == 1 the model assumes stacking when allowed; layout checks
-    // happen later.
-    const schedule_cost_inputs_t cost_inputs {desc, kv_blocking.mm1_n_block,
-            kv_blocking.mm2_k_block, mm_dt, nthr,
-            hw.is_amx ? query_blocking.granule : 1,
-            seq_q == 1 && knobs.allow_stack_heads};
-
-    // Cap automatic chunk candidates by thread count and full mm2 blocks.
-    // mm1 may use fewer chunks if its block is longer than mm2's.
-    const dim_t group_q_block
-            = choose_q_block(cost_inputs, coefs, query_blocking, group_head);
-    const dim_t group_items
-            = kv_heads_total * utils::div_up(seq_q, group_q_block);
-    dim_t split_chunks = knobs.split_kv_chunks;
-    if (split_chunks <= 0) {
-        split_chunks = 1;
-        double t_min = schedule_cost(
-                cost_inputs, coefs, group_head, group_q_block, 1);
-        const dim_t max_chunks
-                = nstl::min<dim_t>(nthr, seq_kv / kv_blocking.mm2_k_block);
-        for (dim_t c = 2; c <= max_chunks; ++c) {
-            const double t = schedule_cost(
-                    cost_inputs, coefs, group_head, group_q_block, c);
-            if (t < t_min) {
-                t_min = t;
-                split_chunks = c;
-            }
-        }
+    if (requested_chunks <= 0) {
+        const dim_t grouped_tiles = desc.batch() * desc.num_kv_heads()
+                * utils::div_up(desc.queries(), q_block);
+        const dim_t chunks_to_fill_threads
+                = utils::div_up<dim_t>(nthr, grouped_tiles);
+        requested_chunks = split_kv_partition::chunk_count(
+                chunks_to_fill_threads, blocks.mm2_k_block, seq_kv);
+        const dim_t tasks = grouped_tiles * requested_chunks;
+        // Add a chunk only if it fits in both matmuls and lets every
+        // thread process the same number of tasks.
+        if (requested_chunks > 1 && requested_chunks < full_key_blocks
+                && tasks % nthr != 0 && (tasks + grouped_tiles) % nthr == 0)
+            ++requested_chunks;
     }
 
-    auto schedule = knobs.schedule;
-    if (schedule == schedule_t::any) {
-        schedule = schedule_t::per_head;
-        double best = schedule_cost(cost_inputs, coefs, 1,
-                choose_q_block(cost_inputs, coefs, query_blocking, 1), 1);
-        if (group_head > 1) {
-            const double t = schedule_cost(
-                    cost_inputs, coefs, group_head, group_q_block, 1);
-            if (t < best) {
-                best = t;
-                schedule = schedule_t::kv_head_group;
-            }
-        }
-        // Consider split_kv only when grouped items cannot fill the team.
-        if (group_items < nthr && split_chunks > 1
-                && schedule_cost(cost_inputs, coefs, group_head, group_q_block,
-                           split_chunks)
-                        < best)
-            schedule = schedule_t::split_kv;
-    }
+    return {split_kv_partition::chunk_count(
+                    requested_chunks, blocks.mm1_n_block, seq_kv),
+            split_kv_partition::chunk_count(
+                    requested_chunks, blocks.mm2_k_block, seq_kv)};
+}
 
-    const dim_t heads_per_item
-            = schedule == schedule_t::per_head ? 1 : group_head;
-    const dim_t q_block = choose_q_block(
-            cost_inputs, coefs, query_blocking, heads_per_item);
-    schedule_choice_t choice {schedule, heads_per_item, q_block, 0, 0};
-    if (schedule == schedule_t::split_kv) {
-        choice.mm1_chunks = split_kv_partition::chunk_count(
-                split_chunks, kv_blocking.mm1_n_block, seq_kv);
-        // If the nominal mm2 block exceeds seq_kv, clamping it later still
-        // leaves one chunk.
-        choice.mm2_chunks = split_kv_partition::chunk_count(
-                split_chunks, kv_blocking.mm2_k_block, seq_kv);
-    }
-    return choice;
+kv_packing_t choose_kv_packing(const sdpa_desc_t &desc, int nthr,
+        schedule_t schedule, dim_t q_block, bool needs_kv_copy) {
+    const dim_t q_blocks = utils::div_up(desc.queries(), q_block);
+
+    // For a fixed batch index and KV head, count the work items processed by
+    // execute_fused:
+    // - per_head: one per query block for each query head sharing the KV head.
+    // - kv_head_group: one per query block for those heads together.
+    const dim_t work_items_per_kv_head = schedule == schedule_t::per_head
+            ? q_blocks * (desc.num_q_heads() / desc.num_kv_heads())
+            : q_blocks;
+
+    // One work item per batch index and KV head packs that K/V only once.
+    if (work_items_per_kv_head == 1) return kv_packing_t::per_tile;
+
+    // With one thread, pack ahead to avoid repacking the same KV head.
+    // If neither K nor V needs packing, the ahead path makes no copies.
+    if (nthr == 1 || !needs_kv_copy) return kv_packing_t::ahead;
+
+    // Allow up to three packing passes over the same KV head per thread.
+    constexpr dim_t max_packs_per_head_per_thread = 3;
+    if (work_items_per_kv_head <= max_packs_per_head_per_thread)
+        return kv_packing_t::per_tile;
+
+    // Even when a KV head has more work items, one thread may see only a few.
+    const dim_t work_items
+            = desc.batch() * desc.num_kv_heads() * work_items_per_kv_head;
+    const dim_t work_items_per_thread = utils::div_up(work_items, nthr);
+    return work_items_per_thread <= max_packs_per_head_per_thread
+            ? kv_packing_t::per_tile
+            : kv_packing_t::ahead;
 }
 
 bool can_stack_heads(const sdpa_desc_t &desc, bool allow_stack_heads,
-        dim_t query_heads_per_item, dim_t ld_scores,
-        const std::vector<sdpa_mm1_post_op_t> &post_ops,
-        const memory_desc_t *folded_select) {
+        dim_t query_heads_per_item, const sdpa_full_softmax_conf_t &conf) {
     if (!allow_stack_heads || desc.queries() != 1 || query_heads_per_item == 1)
         return false;
     constexpr int head_dim = sdpa_pd_t::mask_h_index;
@@ -1031,18 +904,384 @@ bool can_stack_heads(const sdpa_desc_t &desc, bool allow_stack_heads,
     if (q_mdw.strides()[head_dim] < desc.head_size()) return false;
     // A tensor RHS can broadcast over heads or match the score row stride.
     // Folded select requires one condition row per stacked head.
-    for (const auto &pop : post_ops) {
+    for (const auto &pop : conf.mm1_post_ops) {
         if (!pop.is_binary || pop.rhs_is_scalar) continue;
         if (pop.rhs_dims[head_dim] != 1
-                && pop.rhs_strides[head_dim] != ld_scores)
+                && pop.rhs_strides[head_dim] != conf.ld_scores)
             return false;
     }
-    if (folded_select) {
-        const memory_desc_wrapper cond(folded_select);
-        if (cond.dims()[head_dim] == 1 || cond.strides()[head_dim] != ld_scores)
+    if (conf.mm1_select_postop) {
+        const memory_desc_wrapper cond(desc.attn_mask_md());
+        if (cond.dims()[head_dim] == 1
+                || cond.strides()[head_dim] != conf.ld_scores)
             return false;
     }
     return true;
+}
+
+template <typename Fits>
+dim_t cap_key_block(dim_t block, dim_t step, const Fits &fits) {
+    if (block > step && !fits(block)) {
+        for (dim_t b = utils::rnd_dn(block - 1, step); b >= step; b -= step)
+            if (fits(b)) return b;
+    }
+    // Keep the original block if reducing it cannot make the call fit.
+    return block;
+}
+
+size_t packed_b_bytes(dim_t k, dim_t n, data_type_t dt) {
+    return static_cast<size_t>(b_packer_t::packed_k(k, dt))
+            * b_packer_t::packed_ld(n) * types::data_type_size(dt);
+}
+
+void fit_brgemm_blocks_to_l2(const sdpa_desc_t &desc, const blocking_hw_t &hw,
+        data_type_t mm_dt, dim_t m, bool pack_v, kv_blocking_t &blocks) {
+    const size_t budget = hw.brgemm_l2_budget();
+    const size_t workspace = hw.brgemm_workspace_bound();
+    const size_t dt_size = types::data_type_size(mm_dt);
+
+    const auto fits = [&](dim_t n, dim_t k, bool pack_b) {
+        // Reserve one f32 C tile and the BRGEMM workspace before A and B.
+        // Count only the active panel, including padding for packed B.
+        const size_t c = static_cast<size_t>(m) * n * sizeof(float);
+        const size_t a = static_cast<size_t>(m) * k * dt_size;
+        const size_t b = pack_b ? packed_b_bytes(k, n, mm_dt)
+                                : static_cast<size_t>(k) * n * dt_size;
+        return c + workspace + a + b <= budget;
+    };
+
+    constexpr dim_t panel_n = b_packer_t::panel_n;
+    constexpr dim_t key_step = 16;
+
+    blocks.mm1_n_block
+            = cap_key_block(blocks.mm1_n_block, key_step, [&](dim_t n) {
+        // With pack-ahead, a QK block must not cross a packed panel boundary.
+        return (!blocks.pack_k || n == desc.keys() || panel_n % n == 0)
+                && fits(n, desc.head_size(), blocks.pack_k);
+    });
+
+    const dim_t v_block
+            = pack_v ? nstl::min(desc.values(), panel_n) : desc.values();
+    const dim_t pv_step = pack_v ? b_packer_t::k_block(mm_dt) : key_step;
+
+    blocks.mm2_k_block = cap_key_block(blocks.mm2_k_block, pv_step,
+            [&](dim_t k) { return fits(v_block, k, pack_v); });
+}
+
+dim_t fit_fused_q_block_to_l2(const sdpa_desc_t &desc, const blocking_hw_t &hw,
+        dim_t q_block_step, size_t score_row_bytes, data_type_t mm_dt,
+        const memory_desc_wrapper &out, const schedule_plan_t &plan) {
+    const dim_t qb = plan.q_block;
+    const dim_t seq_q = desc.queries();
+    if (seq_q <= q_block_step || hw.l2_bytes == 0) return qb;
+
+    const dim_t n_blocks = utils::div_up(seq_q, qb);
+
+    const size_t dt_size = types::data_type_size(mm_dt);
+    const auto b_bytes = [&](dim_t k, dim_t n, bool pack) {
+        // Count the original size unless this operand is packed ahead.
+        return pack && plan.kv_packing == kv_packing_t::ahead
+                ? packed_b_bytes(k, n, mm_dt)
+                : static_cast<size_t>(k) * n * dt_size;
+    };
+    const dim_t seq_kv = desc.keys();
+    const dim_t d_qk = desc.head_size();
+    const dim_t d_v = desc.values();
+    const size_t fixed_bytes = b_bytes(d_qk, seq_kv, plan.kv_blocking.pack_k)
+            + b_bytes(seq_kv, d_v, plan.pack_v) + hw.brgemm_workspace_bound();
+    const size_t budget = hw.brgemm_l2_budget();
+    if (fixed_bytes >= budget) return qb;
+
+    const size_t pv_row_bytes = can_use_dst_as_pv_accumulator(out)
+            ? 0
+            : scratch_row_ld(d_v, sizeof(float)) * sizeof(float);
+    const size_t bytes_per_q
+            = (score_row_bytes + d_qk * dt_size + d_v * out.data_type_size()
+                      + pv_row_bytes)
+            * plan.heads_per_item;
+    const dim_t rows_that_fit = (budget - fixed_bytes) / bytes_per_q;
+    const dim_t cap = rows_that_fit >= seq_q
+            ? seq_q
+            : utils::rnd_dn(rows_that_fit, q_block_step);
+    const dim_t groups
+            = desc.batch() * desc.num_q_heads() / plan.heads_per_item;
+    const auto peak_rows = [&](dim_t q_block) {
+        return peak_query_work(groups, seq_q, q_block, hw.is_amx, hw.nthr).rows;
+    };
+    // If the current block fits the L2 budget, try a larger block that
+    // also fits to reduce K/V packing passes. Keep the current block if
+    // the larger one would use fewer workers or increase the busiest
+    // worker's estimated compute rows.
+    if (rows_that_fit >= qb) {
+        // Keep the current block if neither K nor V is packed per tile:
+        // growing it would not save any packing work.
+        if (plan.kv_packing != kv_packing_t::per_tile
+                || !(plan.kv_blocking.pack_k || plan.pack_v))
+            return qb;
+        if (cap <= qb) return qb;
+        const dim_t blocks = utils::div_up(seq_q, cap);
+        if (blocks >= n_blocks) return qb;
+
+        // Use the fewest traversals that fit; balance their query rows.
+        const dim_t candidate = blocks == 1
+                ? seq_q
+                : utils::rnd_up(utils::div_up(seq_q, blocks), q_block_step);
+        if (groups * blocks < nstl::min<dim_t>(hw.nthr, groups * n_blocks))
+            return qb;
+        return peak_rows(candidate) <= peak_rows(qb) ? candidate : qb;
+    }
+    // Shrinking must not add another K/V pass or increase peak worker rows.
+    if (cap < utils::div_up(seq_q, n_blocks)) return qb;
+    return peak_rows(cap) <= peak_rows(qb) ? cap : qb;
+}
+
+class schedule_plan_builder_t {
+public:
+    schedule_plan_builder_t(const sdpa_pd_t &pd,
+            const sdpa_full_softmax_conf_t &conf, const blocking_hw_t &hw,
+            data_type_t mm_dt, bool transpose_k, bool transpose_v,
+            const sdpa_full_softmax_knobs_t &knobs)
+        : pd_(pd)
+        , conf_(conf)
+        , hw_(hw)
+        , mm_dt_(mm_dt)
+        , knobs_(knobs)
+        , score_row_bytes_(score_and_prob_row_bytes(conf, mm_dt))
+        , nominal_kv_blocks_(choose_kv_blocking(
+                  *pd.desc(), hw, mm_dt, transpose_k, conf.mm1_needs_vnni_b))
+        , pack_v_(transpose_v || conf.mm2_needs_vnni_b) {}
+
+    dim_t initial_q_block(dim_t heads_per_item) const {
+        return choose_q_block(*pd_.desc(), hw_,
+                static_cast<size_t>(conf_.ld_scores) * sizeof(float),
+                heads_per_item);
+    }
+
+    dim_t q_block_step() const { return hw_.q_block_step(); }
+
+    dim_t full_key_blocks() const {
+        return pd_.desc()->keys()
+                / nstl::max(nominal_kv_blocks_.mm1_n_block,
+                        nominal_kv_blocks_.mm2_k_block);
+    }
+
+    dim_t heads_per_group() const {
+        return pd_.desc()->num_q_heads() / pd_.desc()->num_kv_heads();
+    }
+
+    schedule_plan_t make_fused_plan(schedule_t schedule, dim_t heads_per_item,
+            dim_t initial_q_block) const {
+        const auto &desc = *pd_.desc();
+        const dim_t seq_q = desc.queries();
+        const int nthr = hw_.nthr;
+        const auto packing = knobs_.kv_packing == kv_packing_t::any
+                ? choose_kv_packing(desc, nthr, schedule, initial_q_block,
+                          nominal_kv_blocks_.pack_k || pack_v_)
+                : knobs_.kv_packing;
+
+        schedule_plan_t plan {schedule, heads_per_item, initial_q_block,
+                nominal_kv_blocks_, pack_v_, packing, 0, 0};
+        plan.q_block = fit_fused_q_block_to_l2(desc, hw_, q_block_step(),
+                score_row_bytes_, mm_dt_, memory_desc_wrapper(pd_.dst_md()),
+                plan);
+        plan = fit_execution_blocks(plan);
+
+        const dim_t groups = desc.batch() * desc.num_q_heads() / heads_per_item;
+        if (hw_.is_amx && schedule == schedule_t::per_head) {
+            const dim_t q_blocks = utils::div_up(seq_q, plan.q_block);
+            const dim_t max_q_blocks = nthr / groups;
+            // Try a smaller query block to give idle workers a tile.
+            if (groups * q_blocks > 1 && q_blocks < max_q_blocks) {
+                const dim_t candidate
+                        = utils::rnd_dn((seq_q - 1) / q_blocks, q_block_step());
+                // Reject the smaller block if it creates more work items than threads.
+                if (candidate >= utils::div_up(seq_q, max_q_blocks))
+                    plan.q_block = candidate;
+            }
+        }
+
+        // Balance the chosen tiles without adding another K/V pass.
+        const dim_t q_blocks = utils::div_up(seq_q, plan.q_block);
+        if (q_blocks > 1) {
+            const dim_t candidate = utils::rnd_up(
+                    utils::div_up(seq_q, q_blocks), q_block_step());
+            if (candidate < plan.q_block
+                    && utils::div_up(seq_q, candidate) == q_blocks) {
+                const auto work = [&](dim_t qb) {
+                    return peak_query_work(groups, seq_q, qb, hw_.is_amx, nthr)
+                            .rows;
+                };
+                const dim_t candidate_rows = work(candidate);
+                const dim_t current_rows = work(plan.q_block);
+                if (candidate_rows < current_rows
+                        || (candidate_rows == current_rows
+                                && mask_fits_after_shrink(plan, candidate)))
+                    plan.q_block = candidate;
+            }
+        }
+        return plan;
+    }
+
+    schedule_plan_t make_split_kv_plan(dim_t q_block, dim_t requested) const {
+        // Count chunks with the nominal blocks, before capping execution blocks.
+        const auto chunks = choose_split_kv_chunks(*pd_.desc(), hw_.nthr,
+                nominal_kv_blocks_, q_block, requested, full_key_blocks());
+        const auto packing = knobs_.kv_packing == kv_packing_t::any
+                ? kv_packing_t::per_tile
+                : knobs_.kv_packing;
+        return fit_execution_blocks({schedule_t::split_kv, heads_per_group(),
+                q_block, nominal_kv_blocks_, pack_v_, packing, chunks.mm1,
+                chunks.mm2});
+    }
+
+private:
+    static size_t score_and_prob_row_bytes(
+            const sdpa_full_softmax_conf_t &conf, data_type_t mm_dt) {
+        const size_t prob_row_bytes = has_separate_prob_buffer(mm_dt)
+                ? static_cast<size_t>(conf.ld_prob)
+                        * types::data_type_size(mm_dt)
+                : 0;
+        return static_cast<size_t>(conf.ld_scores) * sizeof(float)
+                + prob_row_bytes;
+    }
+
+    bool mask_fits_after_shrink(
+            const schedule_plan_t &plan, dim_t candidate) const {
+        const bool mask_in_mm1
+                = pd_.with_buffer_mask() || conf_.mm1_select_postop;
+        if (!mask_in_mm1 && !pd_.with_select_mask()) return false;
+
+        const auto &desc = *pd_.desc();
+        const memory_desc_wrapper mask(desc.attn_mask_md());
+        const size_t dt_size = types::data_type_size(mm_dt_);
+        // Standalone Select visits one head at a time, after QK.
+        const dim_t heads = mask_in_mm1 ? plan.heads_per_item : 1;
+        const size_t scores_per_row = conf_.ld_scores * sizeof(float);
+        size_t fixed_bytes = 0;
+        size_t bytes_per_row = heads * scores_per_row;
+        if (mask_in_mm1) {
+            const bool packed_ahead = plan.kv_blocking.pack_k
+                    && plan.kv_packing == kv_packing_t::ahead;
+            fixed_bytes = packed_ahead
+                    ? packed_b_bytes(desc.head_size(), desc.keys(), mm_dt_)
+                    : static_cast<size_t>(desc.head_size()) * desc.keys()
+                            * dt_size;
+            fixed_bytes += hw_.brgemm_workspace_bound();
+            bytes_per_row += heads * desc.head_size() * dt_size;
+        }
+        const size_t mask_bytes_per_row
+                = static_cast<size_t>(nstl::min(
+                          heads, mask.dims()[sdpa_pd_t::mask_h_index]))
+                * mask.dims()[sdpa_pd_t::mask_k_index] * mask.data_type_size();
+        const auto phase_bytes = [&](dim_t rows) {
+            return fixed_bytes + rows * bytes_per_row
+                    + nstl::min(rows, mask.dims()[sdpa_pd_t::mask_q_index])
+                    * mask_bytes_per_row;
+        };
+        const size_t budget = hw_.brgemm_l2_budget();
+        // Only shrink for mask pressure when the original tile fits without it.
+        return fixed_bytes + plan.q_block * bytes_per_row <= budget
+                && phase_bytes(plan.q_block) > budget
+                && phase_bytes(candidate) <= budget;
+    }
+
+    schedule_plan_t fit_execution_blocks(schedule_plan_t plan) const {
+        const auto &desc = *pd_.desc();
+        auto &blocks = plan.kv_blocking;
+        blocks.mm2_k_block = nstl::min(desc.keys(), blocks.mm2_k_block);
+
+        const dim_t m = can_stack_heads(desc, knobs_.allow_stack_heads,
+                                plan.heads_per_item, conf_)
+                ? plan.heads_per_item
+                : plan.q_block;
+        fit_brgemm_blocks_to_l2(desc, hw_, mm_dt_, m, plan.pack_v, blocks);
+        return plan;
+    }
+
+    const sdpa_pd_t &pd_;
+    const sdpa_full_softmax_conf_t &conf_;
+    const blocking_hw_t &hw_;
+    const data_type_t mm_dt_;
+    const sdpa_full_softmax_knobs_t &knobs_;
+    const size_t score_row_bytes_;
+    const kv_blocking_t nominal_kv_blocks_;
+    const bool pack_v_;
+};
+
+schedule_plan_t choose_schedule(const sdpa_pd_t &pd,
+        const sdpa_full_softmax_conf_t &conf, const blocking_hw_t &hw,
+        data_type_t mm_dt, bool transpose_k, bool transpose_v,
+        const sdpa_full_softmax_knobs_t &knobs) {
+    const schedule_plan_builder_t builder(
+            pd, conf, hw, mm_dt, transpose_k, transpose_v, knobs);
+    const auto &desc = *pd.desc();
+    const dim_t seq_q = desc.queries();
+    const int nthr = hw.nthr;
+    const dim_t full_key_blocks = builder.full_key_blocks();
+    const dim_t requested_chunks = knobs.split_kv_chunks;
+    const dim_t heads_per_group = builder.heads_per_group();
+
+    // An explicit schedule bypasses the automatic decode and prefill rules.
+    if (knobs.schedule != schedule_t::any) {
+        const dim_t heads_per_item
+                = knobs.schedule == schedule_t::per_head ? 1 : heads_per_group;
+        const dim_t q_block = builder.initial_q_block(heads_per_item);
+        if (knobs.schedule == schedule_t::split_kv)
+            return builder.make_split_kv_plan(q_block, requested_chunks);
+        return builder.make_fused_plan(knobs.schedule, heads_per_item, q_block);
+    }
+
+    if (seq_q == 1) {
+        // Decode has one work item per (batch, KV head) before splitting.
+        // Split along keys if those items leave threads idle.
+        const dim_t kv_heads_total = desc.batch() * desc.num_kv_heads();
+        if (kv_heads_total < nthr && full_key_blocks > 1
+                && requested_chunks != 1)
+            return builder.make_split_kv_plan(1, requested_chunks);
+        // Otherwise reuse K/V across query heads where they share a KV head.
+        if (heads_per_group > 1)
+            return builder.make_fused_plan(
+                    schedule_t::kv_head_group, heads_per_group, 1);
+        return builder.make_fused_plan(schedule_t::per_head, 1, 1);
+    }
+
+    // Prefill defaults to per-head scheduling. Consider splitting keys only
+    // if the final fused Q blocks leave threads idle.
+    const auto per_head = builder.make_fused_plan(
+            schedule_t::per_head, 1, builder.initial_q_block(1));
+    const dim_t per_head_tiles = desc.batch() * desc.num_q_heads()
+            * utils::div_up(seq_q, per_head.q_block);
+    if (per_head_tiles >= nthr || full_key_blocks <= 1 || requested_chunks == 1)
+        return per_head;
+
+    // Key splitting does not parallelize softmax. Keep at least as many
+    // Q blocks per head as the fused plan.
+    dim_t grouped_q_block = nstl::min(
+            per_head.q_block, max_q_block(desc, hw, heads_per_group));
+
+    dim_t auto_chunks = prefill_split_chunks(
+            desc, mm_dt, hw, grouped_q_block, full_key_blocks);
+
+    // Merge a short Q tail to enable split-KV or avoid a second K/V pass.
+    // If both Q blocks already split along keys, use at least twice as
+    // many key chunks after merging to avoid losing parallel tasks.
+    const dim_t query_tail = seq_q - grouped_q_block;
+    const bool merge_amx_tail = hw.is_amx && requested_chunks == 0
+            && query_tail <= builder.q_block_step() / 2;
+    if ((auto_chunks == 0 || merge_amx_tail) && seq_q == per_head.q_block
+            && query_tail > 0 && query_tail < builder.q_block_step()) {
+        const dim_t merged_chunks
+                = prefill_split_chunks(desc, mm_dt, hw, seq_q, full_key_blocks);
+        if (merged_chunks >= 2 * auto_chunks) {
+            grouped_q_block = seq_q;
+            auto_chunks = merged_chunks;
+        }
+    }
+    // If neither grouped tiling supports a useful key split, stay per-head.
+    if (auto_chunks == 0) return per_head;
+    // The chunk override changes the count, not automatic eligibility.
+    return builder.make_split_kv_plan(grouped_q_block,
+            requested_chunks == 0 ? auto_chunks : requested_chunks);
 }
 
 void resolve_brgemm_layout(const sdpa_pd_t &pd, bool allow_stack_heads,
@@ -1061,7 +1300,7 @@ void resolve_brgemm_layout(const sdpa_pd_t &pd, bool allow_stack_heads,
     // the value axis and no partial-result merge.
     if (mm2_needs_merge) {
         conf.mm2_output = mm2_output_t::merge_partials;
-    } else if (out_strides[ndims - 1] == 1 && out_dt == data_type::f32) {
+    } else if (can_use_dst_as_pv_accumulator(out_mdw)) {
         conf.mm2_output = mm2_output_t::direct_f32;
     } else if (out_strides[ndims - 1] == 1
             && utils::one_of(out_dt, data_type::bf16, data_type::f16)) {
@@ -1072,11 +1311,8 @@ void resolve_brgemm_layout(const sdpa_pd_t &pd, bool allow_stack_heads,
     const dim_t hs_v = desc.values();
     conf.ld_pv = scratch_row_ld(hs_v, sizeof(float));
 
-    const auto *folded_select
-            = conf.mm1_select_postop ? desc.attn_mask_md() : nullptr;
-    conf.stack_heads = can_stack_heads(desc, allow_stack_heads,
-            conf.query_heads_per_item, conf.ld_scores, conf.mm1_post_ops,
-            folded_select);
+    conf.stack_heads = can_stack_heads(
+            desc, allow_stack_heads, conf.query_heads_per_item, conf);
     const int m_axis = conf.stack_heads ? head_dim : row_dim;
     conf.m_block = conf.stack_heads ? conf.query_heads_per_item : conf.q_block;
     conf.mm1_lda = memory_desc_wrapper(desc.qry_md()).strides()[m_axis];
@@ -1104,8 +1340,7 @@ tensor_copy_desc_t make_b_copy_desc(size_t scratch_offset, dim_t rows,
     copy_desc.scratch_offset = scratch_offset;
     copy_desc.padded_k = b_packer_t::packed_k(rows, mm_dt);
     copy_desc.vnni_factor = needs_vnni ? data_type_vnni_granularity(mm_dt) : 1;
-    copy_desc.head_stride = static_cast<size_t>(copy_desc.padded_k)
-            * b_packer_t::packed_ld(cols) * types::data_type_size(mm_dt);
+    copy_desc.head_stride = packed_b_bytes(rows, cols, mm_dt);
     copy_desc.batch_stride
             = static_cast<size_t>(num_head_kv) * copy_desc.head_stride;
     return copy_desc;
@@ -1202,6 +1437,79 @@ void layout_scratch(const sdpa_desc_t &desc, data_type_t mm_dt,
     conf.shared_scratch_bytes = shared_offset;
 }
 
+struct mask_footprint_t {
+    size_t bytes;
+    size_t cache_bytes_bound;
+};
+
+mask_footprint_t mask_region_footprint(const memory_desc_wrapper &mask,
+        dim_t heads, dim_t queries, dim_t keys) {
+    const auto dim = [&](int axis, dim_t extent) {
+        return std::make_pair(mask.strides()[axis] * mask.data_type_size(),
+                nstl::min(extent, mask.dims()[axis]));
+    };
+    // One batch entry. Count broadcast dimensions once, and work from the
+    // innermost physical axis outwards to bound the cache lines.
+    std::array<std::pair<size_t, dim_t>, 3> axes {{
+            dim(sdpa_pd_t::mask_h_index, heads),
+            dim(sdpa_pd_t::mask_q_index, queries),
+            dim(sdpa_pd_t::mask_k_index, keys),
+    }};
+    std::sort(axes.begin(), axes.end());
+    constexpr size_t line = platform::get_cache_line_size();
+    const auto max_lines = [=](size_t span) {
+        // The data handle and the tile start need not be cache-line aligned.
+        return utils::div_up(span + line - 1, line);
+    };
+    size_t bytes = mask.data_type_size();
+    size_t span = bytes;
+    size_t lines = max_lines(span);
+    for (const auto &axis : axes) {
+        const size_t extent = static_cast<size_t>(axis.second);
+        bytes *= extent;
+        span += (extent - 1) * axis.first;
+        // Bound by either the full span or the sum over separate slices,
+        // whichever counts fewer lines. A stride gap need not be read.
+        lines = nstl::min(max_lines(span), lines * extent);
+    }
+    return {bytes, lines * line};
+}
+
+void print_mask_footprint(
+        const sdpa_pd_t &pd, const sdpa_full_softmax_conf_t &conf) {
+    const auto &desc = *pd.desc();
+    const memory_desc_wrapper mask(desc.attn_mask_md());
+    mask_footprint_t mm1_call {}, mm1_item {}, select_pass {};
+    if (pd.with_buffer_mask() || conf.mm1_select_postop) {
+        mm1_call = mask_region_footprint(mask,
+                conf.stack_heads ? conf.query_heads_per_item : 1, conf.q_block,
+                conf.mm1_n_block);
+
+        dim_t chunk_keys = desc.keys();
+        if (conf.schedule == schedule_t::split_kv) {
+            chunk_keys = 0;
+            for (dim_t c = 0; c < conf.split_kv.mm1_chunks; ++c) {
+                const auto range = split_kv_partition::key_range(c,
+                        conf.split_kv.mm1_chunks, conf.mm1_n_block,
+                        desc.keys());
+                chunk_keys = nstl::max(chunk_keys, range.second - range.first);
+            }
+        }
+        mm1_item = mask_region_footprint(
+                mask, conf.query_heads_per_item, conf.q_block, chunk_keys);
+    } else if (pd.with_select_mask()) {
+        select_pass = mask_region_footprint(mask, 1, conf.q_block, desc.keys());
+    }
+
+    verbose_printf(verbose_t::debuginfo,
+            "sdpa_mask_footprint: mm1_call_bytes=%zu mm1_call_cache_bound=%zu "
+            "mm1_item_bytes=%zu mm1_item_cache_bound=%zu "
+            "select_pass_bytes=%zu select_pass_cache_bound=%zu\n",
+            mm1_call.bytes, mm1_call.cache_bytes_bound, mm1_item.bytes,
+            mm1_item.cache_bytes_bound, select_pass.bytes,
+            select_pass.cache_bytes_bound);
+}
+
 } // namespace
 
 sdpa_full_softmax_kernels_t::sdpa_full_softmax_kernels_t() = default;
@@ -1238,51 +1546,30 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
     conf.mm1_needs_vnni_b = brgemm_props.k_needs_vnni;
     conf.mm2_needs_vnni_b = brgemm_props.v_needs_vnni;
 
-    const bool need_copy_v = conf.mm2_needs_vnni_b || transpose_v;
-
     const unsigned l2_bytes = platform::get_per_core_cache_size(2);
     conf.nthr = dnnl_get_max_threads();
     const blocking_hw_t hw {conf.nthr, l2_bytes, brgemm_props.is_amx};
 
     init_score_and_prob_layout(pd, knobs, conf);
-    const size_t prob_row_bytes = has_separate_prob_buffer(mm_dt)
-            ? static_cast<size_t>(conf.ld_prob) * types::data_type_size(mm_dt)
-            : 0;
-    const size_t score_row_bytes
-            = static_cast<size_t>(conf.ld_scores) * sizeof(float)
-            + prob_row_bytes;
-    const auto query_blocking
-            = choose_query_blocking(desc, hw, score_row_bytes);
-    const auto kv_blocking = choose_kv_blocking(
-            desc, hw, mm_dt, mm1_transpose_k, conf.mm1_needs_vnni_b);
-    const auto choice = choose_schedule(
-            desc, hw, mm_dt, query_blocking, kv_blocking, knobs);
+    const auto plan = choose_schedule(
+            pd, conf, hw, mm_dt, mm1_transpose_k, transpose_v, knobs);
 
-    conf.schedule = choice.schedule;
-    conf.query_heads_per_item = choice.heads_per_item;
-    conf.q_block = choice.q_block;
+    conf.schedule = plan.schedule;
+    conf.query_heads_per_item = plan.heads_per_item;
+    conf.q_block = plan.q_block;
     conf.q_tail = seq_q % conf.q_block;
-    conf.split_kv.mm1_chunks = choice.mm1_chunks;
-    conf.split_kv.mm2_chunks = choice.mm2_chunks;
+    conf.split_kv.mm1_chunks = plan.mm1_chunks;
+    conf.split_kv.mm2_chunks = plan.mm2_chunks;
 
+    const auto &kv_blocking = plan.kv_blocking;
     conf.pack_k_for_aliasing = kv_blocking.pack_k_for_aliasing;
     conf.pack_k = kv_blocking.pack_k;
-    conf.pack_v = need_copy_v;
-
-    const bool split_kv = conf.schedule == schedule_t::split_kv;
-
-    // Per-tile packing avoids a separate pass but can repack tiles across
-    // work items. Prefer it when a work item covers all query rows or uses
-    // split_kv; chunks of a given query block pack disjoint key ranges.
-    conf.kv_packing = knobs.kv_packing;
-    if (conf.kv_packing == kv_packing_t::any)
-        conf.kv_packing = split_kv || conf.q_block == seq_q
-                ? kv_packing_t::per_tile
-                : kv_packing_t::ahead;
+    conf.pack_v = plan.pack_v;
+    conf.kv_packing = plan.kv_packing;
 
     conf.mm1_n_block = kv_blocking.mm1_n_block;
     conf.mm1_n_tail = seq_kv % conf.mm1_n_block;
-    conf.mm2_k_block = nstl::min(seq_kv, kv_blocking.mm2_k_block);
+    conf.mm2_k_block = kv_blocking.mm2_k_block;
     conf.mm2_k_tail = seq_kv % conf.mm2_k_block;
     // >1 block -> mm2 accumulates across blocks: the first block uses a beta = 0
     // kernel (fresh C) and the rest beta = 1, so no destination pre-zeroing is
@@ -1293,6 +1580,7 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
 
     size_t max_wsp = 0;
     CHECK(build_brgemm_descs(pd, conf, conf.brgemm, max_wsp));
+    assert(max_wsp <= static_cast<size_t>(hw.brgemm_workspace_bound()));
 
     layout_scratch(desc, mm_dt, max_wsp, conf);
 
@@ -1332,6 +1620,7 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
                 static_cast<int>(conf.pack_k), static_cast<int>(conf.pack_v),
                 static_cast<int>(conf.mm2_output), conf.scratch_per_thread,
                 conf.shared_scratch_bytes);
+        print_mask_footprint(pd, conf);
     }
 
     return status::success;
@@ -1811,8 +2100,8 @@ public:
     }
 
     // mm2: c[m, hs_v] = P[m, kv_begin:kv_end) * V[kv_begin:kv_end, hs_v], tiled
-    // over the reduction so each call's B panel [mm2_k_block, v_block] is
-    // L2-resident. kv_begin must start a full block. With more than one
+    // over the reduction to limit each BRGEMM call's working set.
+    // kv_begin must start a full block. With more than one
     // reduction block in seq_kv, the first block of the range uses a beta = 0
     // kernel (fresh C) and the rest beta = 1, so no destination pre-zeroing is
     // needed.

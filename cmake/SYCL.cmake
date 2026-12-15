@@ -67,7 +67,7 @@ include("cmake/dpcpp_driver_check.cmake")
 # directive for the SYCL library, and at link time the compiler driver selects
 # the release version of the library regardless of the C runtime library used.
 # In other cases, the compiler is able to automatically link it.
-if(WIN32 AND (CMAKE_BASE_NAME STREQUAL "clang++"
+if(WIN32 AND ((CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC)
         OR DPCPP_HOST_COMPILER_KIND STREQUAL "MSVC"))
     # TODO: we can drop this workaround once an open-source release
     # for Windows has a fix for the issue.

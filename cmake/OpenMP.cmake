@@ -43,7 +43,7 @@ if(DPCPP_HOST_COMPILER_KIND STREQUAL "DEFAULT")
     # in SYCL device code.
     # Setting OpenMP_*_FLAG forces FindOpenMP module to consider provided flags
     # instead of pre-defined list based on CMAKE_*_COMPILER_ID.
-    if(CMAKE_BASE_NAME STREQUAL "clang-cl")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MSVC)
         set(OpenMP_C_FLAG "-openmp")
         set(OpenMP_CXX_FLAG "-openmp")
     endif()

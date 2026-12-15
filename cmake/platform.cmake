@@ -128,7 +128,7 @@ if(DNNL_WITH_SYCL)
         # this is fixed we have to explicitly drop release C++ runtime for
         # debug build types.
         string(TOUPPER "${CMAKE_BUILD_TYPE}" UPPERCASE_CMAKE_BUILD_TYPE)
-        if(UPPERCASE_CMAKE_BUILD_TYPE MATCHES "(DEBUG|RELWITHMDD)" AND NOT CMAKE_BASE_NAME MATCHES "(icx|icpx)")
+        if(UPPERCASE_CMAKE_BUILD_TYPE MATCHES "(DEBUG|RELWITHMDD)" AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
             append(CMAKE_EXE_LINKER_FLAGS "-Xlinker /NODEFAULTLIB:msvcrt")
             append(CMAKE_SHARED_LINKER_FLAGS "-Xlinker /NODEFAULTLIB:msvcrt")
         endif()
@@ -211,12 +211,7 @@ if(MSVC)
 
     # Generating frame pointers for easier performance profiling
     if(DNNL_TARGET_ARCH STREQUAL "X64")
-        # clang-cl driver only supports MSVC flags
-        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT CMAKE_BASE_NAME STREQUAL "clang-cl")
-            append(CMAKE_CCXX_FLAGS "-fno-omit-frame-pointer -mno-omit-leaf-frame-pointer")
-        else()
-            append(CMAKE_CCXX_FLAGS "/Oy-")
-        endif()
+        append(CMAKE_CCXX_FLAGS "/Oy-")
     endif()
 
     if(${CMAKE_CXX_COMPILER_ID} STREQUAL MSVC)
@@ -234,8 +229,7 @@ if(MSVC)
         # We don't want to optimize jit gemm kernels to reduce compile time
         append(CMAKE_CCXX_FLAGS "-Wno-overriding-t-option")
     endif()
-    if(CMAKE_CXX_COMPILER_ID MATCHES "IntelLLVM" OR DNNL_WITH_SYCL OR
-            CMAKE_BASE_NAME STREQUAL "icx" OR CMAKE_BASE_NAME STREQUAL "icpx")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "IntelLLVM" OR DNNL_WITH_SYCL)
         # When using Debug build mode CMake adds '-debug' without any
         # optimization-level option causing the warning.
         # We disable the warning for debug build mode.
@@ -279,7 +273,7 @@ elseif(UNIX OR MINGW)
         append(CMAKE_CCXX_FLAGS "-D_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_EXTENSIVE")
     endif()
 
-    if(DNNL_WITH_SYCL OR CMAKE_BASE_NAME STREQUAL "icx" OR CMAKE_BASE_NAME STREQUAL "icpx")
+    if(DNNL_WITH_SYCL OR CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
         # When using Debug build mode CMake adds "-g" option without "-O0"
         # causing the warning. This probably happens because clang/gcc compilers
         # use "-O0" as the default therefore passing only "-g" is correct

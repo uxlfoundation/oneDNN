@@ -64,7 +64,7 @@ if(DNNL_WITH_SYCL)
     include("dpcpp_driver_check.cmake")
 endif()
 
-if(CMAKE_BASE_NAME MATCHES "^(icx|icpx)$")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
     # icx/icpx may issue a recommendation warning on using
     # -qopenmp over -fopenmp to enable some additional optimizations.
     # Suppress the warning to avoid breaking the build until we figure out
@@ -104,7 +104,7 @@ else()
 endif()
 
 if(UPPERCASE_CMAKE_BUILD_TYPE STREQUAL "DEBUG" AND NOT APPLE)
-    if(${CMAKE_CXX_COMPILER_ID} MATCHES "IntelLLVM" OR CMAKE_BASE_NAME MATCHES "(icx|icpx|dpcpp)" OR DNNL_WITH_SYCL)
+    if(${CMAKE_CXX_COMPILER_ID} MATCHES "IntelLLVM" OR DNNL_WITH_SYCL)
         # When using Debug build mode CMake adds '-debug' or '-g' without
         # any optimization-level option that will turn off most compiler
         # optimizations similar to use of '-Od' or '-O0'.
@@ -130,7 +130,7 @@ if(WIN32 AND DNNL_WITH_SYCL)
     # XXX: compiler always pulls in release C++ runtime by default, until
     # this is fixed we have to explicitly drop release C++ runtime for
     # debug build types.
-    if(UPPERCASE_CMAKE_BUILD_TYPE STREQUAL "DEBUG" AND NOT CMAKE_BASE_NAME MATCHES "(icx|dpcpp)")
+    if(UPPERCASE_CMAKE_BUILD_TYPE STREQUAL "DEBUG" AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
         set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Xlinker /NODEFAULTLIB:msvcrt")
     endif()
 endif()

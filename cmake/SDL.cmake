@@ -92,7 +92,7 @@ elseif(WIN32)
         if(NOT UPPERCASE_CMAKE_BUILD_TYPE STREQUAL "DEBUG")
             append(ONEDNN_SDL_LINKER_FLAGS "/LTCG /INCREMENTAL:NO")
         endif()
-    elseif(CMAKE_BASE_NAME STREQUAL "icx")
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
         append(ONEDNN_SDL_COMPILER_FLAGS "/EHs /GS /Gy /guard:cf /Wformat /Wformat-security")
         append(ONEDNN_SDL_LINKER_FLAGS "/Qoption,link,/NXCOMPAT")
     elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
@@ -117,7 +117,7 @@ elseif(WIN32)
         # Windows setting. The following cmake flags change the search order so that
         # DLLs are loaded from the current working directory only if it is under a path
         # in the Safe Load List.
-        if(CMAKE_BASE_NAME STREQUAL "icx")
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
             # add ICX-style linker flags
             append(ONEDNN_SDL_LINKER_FLAGS "/Qoption,link,/DEPENDENTLOADFLAG:0x2000")
         elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")

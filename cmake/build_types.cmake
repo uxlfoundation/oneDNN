@@ -47,7 +47,7 @@ mark_as_advanced(
 
 
 # Release build with linking to the Debug Runtime
-if(CMAKE_BASE_NAME STREQUAL "icx")
+if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
     string(REGEX REPLACE "\\/MD" "/MDd"
          _CMAKE_CXX_FLAGS_RELWITHMDD "${CMAKE_CXX_FLAGS_RELEASE}")
     string(REGEX REPLACE "\\/MD" "/MDd"

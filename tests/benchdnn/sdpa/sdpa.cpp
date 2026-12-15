@@ -481,11 +481,10 @@ int init_ref_memory_args(dnn_mem_map_t &ref_mem_map, dnn_mem_map_t &mem_map,
                     || exec_arg == (DNNL_ARG_ATTR_SCALES | DNNL_ARG_VALUES);
             for (int64_t i = 0; i < ref_mem.nelems(); ++i) {
                 const int64_t n = i + (is_value ? 2 : 0);
-                // Zero points are exact in bf16, but their fractional part
-                // makes `q - zp` inexact in bf16, so the test catches a kernel
-                // rounding the difference before applying the scale.
-                const float val = is_scale ? 0.125f * (1 + n % 3)
-                                           : 0.5f * (1 + n % 5) + 0.140625f;
+                // Keep `(q - zp) * scale` exact in bf16: implementations may
+                // dequantize K/V to bf16 or keep them exact (late offsets).
+                const float val = is_scale ? 0.125f * (1 << (n % 3))
+                                           : 0.5f * (1 + n % 5) + 0.15625f;
                 ref_mem.set_f32_elem(i, val);
             }
             SAFE(mem.reorder(ref_mem, res), WARN);

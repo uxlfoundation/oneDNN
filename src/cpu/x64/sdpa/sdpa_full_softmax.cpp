@@ -14,8 +14,6 @@
 * limitations under the License.
 *******************************************************************************/
 
-#include <algorithm>
-#include <array>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -303,58 +301,39 @@ void add_tile_and_cvt_to_xf16(const float *acc, const float *src, dim_t ld,
 
 status_t set_mm1_post_ops(brgemm_desc_t &brg, dim_t output_rows,
         dim_t full_output_width, dim_t output_row_stride,
-        const std::vector<sdpa_mm1_post_op_t> *post_ops, bool select_as_postop,
-        bool stack_heads) {
-    const bool has_post_ops = post_ops && !post_ops->empty();
-    if (!has_post_ops && !select_as_postop) return status::success;
+        const std::vector<sdpa_mm1_post_op_t> &post_ops, bool stack_heads) {
+    if (post_ops.empty()) return status::success;
 
     post_ops_t po;
-    if (has_post_ops) {
-        for (const auto &pop : *post_ops) {
-            if (!pop.is_binary) {
-                CHECK(po.append_eltwise(
-                        /*scale=*/1.0f, pop.alg, pop.alpha, pop.beta));
-                continue;
-            }
-
-            memory_desc_t rhs_md;
-            if (pop.rhs_is_scalar) {
-                dims_t rhs_dims = {1, 1};
-                CHECK(memory_desc_init_by_tag(
-                        rhs_md, 2, rhs_dims, pop.rhs_dt, format_tag::ab));
-            } else {
-                const int row_axis = stack_heads ? sdpa_pd_t::mask_h_index
-                                                 : sdpa_pd_t::mask_q_index;
-                const dim_t rows
-                        = pop.rhs_dims[row_axis] == 1 ? 1 : output_rows;
-
-                constexpr int key_axis = sdpa_pd_t::mask_k_index;
-                const dim_t cols
-                        = pop.rhs_dims[key_axis] == 1 ? 1 : full_output_width;
-
-                dims_t rhs_dims = {rows, cols};
-                dims_t rhs_str = {
-                        pop.rhs_strides[row_axis], pop.rhs_strides[key_axis]};
-
-                CHECK(memory_desc_init_by_strides(
-                        rhs_md, 2, rhs_dims, pop.rhs_dt, rhs_str));
-            }
-            CHECK(po.append_binary(pop.alg, &rhs_md));
+    for (const auto &pop : post_ops) {
+        if (!pop.is_binary) {
+            CHECK(po.append_eltwise(
+                    /*scale=*/1.0f, pop.alg, pop.alpha, pop.beta));
+            continue;
         }
-    }
 
-    if (select_as_postop) {
-        memory_desc_t fill_md;
-        dims_t fl_dims = {1, 1};
-        CHECK(memory_desc_init_by_tag(
-                fill_md, 2, fl_dims, data_type::f32, format_tag::ab));
+        memory_desc_t rhs_md;
+        if (pop.rhs_is_scalar) {
+            dims_t rhs_dims = {1, 1};
+            CHECK(memory_desc_init_by_tag(
+                    rhs_md, 2, rhs_dims, pop.rhs_dt, format_tag::ab));
+        } else {
+            const int row_axis = stack_heads ? sdpa_pd_t::mask_h_index
+                                             : sdpa_pd_t::mask_q_index;
+            const dim_t rows = pop.rhs_dims[row_axis] == 1 ? 1 : output_rows;
 
-        memory_desc_t cond_md;
-        dims_t cd_dims = {output_rows, full_output_width};
-        CHECK(memory_desc_init_by_tag(
-                cond_md, 2, cd_dims, data_type::s8, format_tag::ab));
+            constexpr int key_axis = sdpa_pd_t::mask_k_index;
+            const dim_t cols
+                    = pop.rhs_dims[key_axis] == 1 ? 1 : full_output_width;
 
-        CHECK(po.append_binary(alg_kind::binary_select, &fill_md, &cond_md));
+            dims_t rhs_dims = {rows, cols};
+            dims_t rhs_str
+                    = {pop.rhs_strides[row_axis], pop.rhs_strides[key_axis]};
+
+            CHECK(memory_desc_init_by_strides(
+                    rhs_md, 2, rhs_dims, pop.rhs_dt, rhs_str));
+        }
+        CHECK(po.append_binary(pop.alg, &rhs_md));
     }
 
     primitive_attr_t attr;
@@ -414,7 +393,7 @@ status_t build_mm1_brgemm_desc(brgemm_desc_t &brg, const sdpa_pd_t &pd,
     // their difference to recover each element's row and global column.
     // This handles per-element and broadcast masks.
     CHECK(set_mm1_post_ops(brg, M, desc.keys(), conf.ld_scores,
-            &conf.mm1_post_ops, conf.mm1_select_postop, conf.stack_heads));
+            conf.mm1_post_ops, conf.stack_heads));
 
     return finalize_brgemm_desc(brg, conf.mm1_needs_vnni_b);
 }
@@ -560,33 +539,12 @@ void init_mm1_post_ops(
     }
 }
 
-bool can_fold_select(
-        const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs) {
-    if (!knobs.fold_select || !pd.with_select_mask()) return false;
-    const auto &desc = *pd.desc();
-    const memory_desc_wrapper cond(desc.attn_mask_md());
-    // The select post-op accepts only an s8 condition.
-    if (cond.data_type() != data_type::s8) return false;
-    // The PD guarantees a contiguous key axis. For multiple query rows,
-    // folding requires one dense condition row per query (no broadcast).
-    const bool dense_query_axis = desc.queries() == 1
-            || (cond.dims()[sdpa_pd_t::mask_q_index] != 1
-                    && cond.strides()[sdpa_pd_t::mask_q_index] == desc.keys());
-    return !desc.invert_select && dense_query_axis;
-}
-
-void init_score_and_prob_layout(const sdpa_pd_t &pd,
-        const sdpa_full_softmax_knobs_t &knobs,
-        sdpa_full_softmax_conf_t &conf) {
-    conf.mm1_select_postop = can_fold_select(pd, knobs);
-    // Keep score rows dense for tensor RHS and folded select: the injector
-    // uses score-tile offsets to address these operands.
-    bool dense_scores_required = conf.mm1_select_postop;
-    for (const auto &pop : conf.mm1_post_ops)
-        if (pop.is_binary && !pop.rhs_is_scalar) dense_scores_required = true;
+void init_score_and_prob_layout(
+        const sdpa_pd_t &pd, sdpa_full_softmax_conf_t &conf) {
+    // The additive mask injector uses score-tile offsets to address the mask.
     const dim_t seq_kv = pd.desc()->keys();
     conf.ld_scores
-            = scratch_row_ld(seq_kv, sizeof(float), !dense_scores_required);
+            = scratch_row_ld(seq_kv, sizeof(float), !pd.with_buffer_mask());
     const data_type_t mm_dt = mm_data_type(pd);
     conf.ld_prob = has_separate_prob_buffer(mm_dt)
             ? scratch_row_ld(seq_kv, types::data_type_size(mm_dt))
@@ -836,29 +794,24 @@ struct split_kv_chunks_t {
     dim_t mm2;
 };
 
-split_kv_chunks_t choose_split_kv_chunks(const sdpa_desc_t &desc, int nthr,
-        const kv_blocking_t &blocks, dim_t q_block, dim_t requested_chunks,
-        dim_t full_key_blocks) {
+split_kv_chunks_t choose_split_decode_chunks(const sdpa_desc_t &desc, int nthr,
+        const kv_blocking_t &blocks, dim_t full_key_blocks) {
     const dim_t seq_kv = desc.keys();
-    if (requested_chunks <= 0) {
-        const dim_t grouped_tiles = desc.batch() * desc.num_kv_heads()
-                * utils::div_up(desc.queries(), q_block);
-        const dim_t chunks_to_fill_threads
-                = utils::div_up<dim_t>(nthr, grouped_tiles);
-        requested_chunks = split_kv_partition::chunk_count(
-                chunks_to_fill_threads, blocks.mm2_k_block, seq_kv);
-        const dim_t tasks = grouped_tiles * requested_chunks;
-        // Add a chunk only if it fits in both matmuls and lets every
-        // thread process the same number of tasks.
-        if (requested_chunks > 1 && requested_chunks < full_key_blocks
-                && tasks % nthr != 0 && (tasks + grouped_tiles) % nthr == 0)
-            ++requested_chunks;
-    }
+    const dim_t grouped_tiles = desc.batch() * desc.num_kv_heads();
+    const dim_t chunks_to_fill_threads
+            = utils::div_up<dim_t>(nthr, grouped_tiles);
+    dim_t chunks = split_kv_partition::chunk_count(
+            chunks_to_fill_threads, blocks.mm2_k_block, seq_kv);
+    const dim_t tasks = grouped_tiles * chunks;
+    // Add a chunk only if it fits in both matmuls and lets every thread
+    // process the same number of tasks.
+    if (chunks > 1 && chunks < full_key_blocks && tasks % nthr != 0
+            && (tasks + grouped_tiles) % nthr == 0)
+        ++chunks;
 
-    return {split_kv_partition::chunk_count(
-                    requested_chunks, blocks.mm1_n_block, seq_kv),
+    return {split_kv_partition::chunk_count(chunks, blocks.mm1_n_block, seq_kv),
             split_kv_partition::chunk_count(
-                    requested_chunks, blocks.mm2_k_block, seq_kv)};
+                    chunks, blocks.mm2_k_block, seq_kv)};
 }
 
 kv_packing_t choose_kv_packing(const sdpa_desc_t &desc, int nthr,
@@ -894,26 +847,18 @@ kv_packing_t choose_kv_packing(const sdpa_desc_t &desc, int nthr,
             : kv_packing_t::ahead;
 }
 
-bool can_stack_heads(const sdpa_desc_t &desc, bool allow_stack_heads,
-        dim_t query_heads_per_item, const sdpa_full_softmax_conf_t &conf) {
-    if (!allow_stack_heads || desc.queries() != 1 || query_heads_per_item == 1)
-        return false;
+bool can_stack_heads(const sdpa_desc_t &desc, dim_t query_heads_per_item,
+        const sdpa_full_softmax_conf_t &conf) {
+    if (desc.queries() != 1 || query_heads_per_item == 1) return false;
     constexpr int head_dim = sdpa_pd_t::mask_h_index;
     const memory_desc_wrapper q_mdw(desc.qry_md());
     // Stacked Q rows are consecutive heads and must not overlap.
     if (q_mdw.strides()[head_dim] < desc.head_size()) return false;
     // A tensor RHS can broadcast over heads or match the score row stride.
-    // Folded select requires one condition row per stacked head.
     for (const auto &pop : conf.mm1_post_ops) {
         if (!pop.is_binary || pop.rhs_is_scalar) continue;
         if (pop.rhs_dims[head_dim] != 1
                 && pop.rhs_strides[head_dim] != conf.ld_scores)
-            return false;
-    }
-    if (conf.mm1_select_postop) {
-        const memory_desc_wrapper cond(desc.attn_mask_md());
-        if (cond.dims()[head_dim] == 1
-                || cond.strides()[head_dim] != conf.ld_scores)
             return false;
     }
     return true;
@@ -1039,13 +984,11 @@ class schedule_plan_builder_t {
 public:
     schedule_plan_builder_t(const sdpa_pd_t &pd,
             const sdpa_full_softmax_conf_t &conf, const blocking_hw_t &hw,
-            data_type_t mm_dt, bool transpose_k, bool transpose_v,
-            const sdpa_full_softmax_knobs_t &knobs)
+            data_type_t mm_dt, bool transpose_k, bool transpose_v)
         : pd_(pd)
         , conf_(conf)
         , hw_(hw)
         , mm_dt_(mm_dt)
-        , knobs_(knobs)
         , score_row_bytes_(score_and_prob_row_bytes(conf, mm_dt))
         , nominal_kv_blocks_(choose_kv_blocking(
                   *pd.desc(), hw, mm_dt, transpose_k, conf.mm1_needs_vnni_b))
@@ -1074,10 +1017,8 @@ public:
         const auto &desc = *pd_.desc();
         const dim_t seq_q = desc.queries();
         const int nthr = hw_.nthr;
-        const auto packing = knobs_.kv_packing == kv_packing_t::any
-                ? choose_kv_packing(desc, nthr, schedule, initial_q_block,
-                          nominal_kv_blocks_.pack_k || pack_v_)
-                : knobs_.kv_packing;
+        const auto packing = choose_kv_packing(desc, nthr, schedule,
+                initial_q_block, nominal_kv_blocks_.pack_k || pack_v_);
 
         schedule_plan_t plan {schedule, heads_per_item, initial_q_block,
                 nominal_kv_blocks_, pack_v_, packing, 0, 0};
@@ -1122,16 +1063,17 @@ public:
         return plan;
     }
 
-    schedule_plan_t make_split_kv_plan(dim_t q_block, dim_t requested) const {
-        // Count chunks with the nominal blocks, before capping execution blocks.
-        const auto chunks = choose_split_kv_chunks(*pd_.desc(), hw_.nthr,
-                nominal_kv_blocks_, q_block, requested, full_key_blocks());
-        const auto packing = knobs_.kv_packing == kv_packing_t::any
-                ? kv_packing_t::per_tile
-                : knobs_.kv_packing;
+    schedule_plan_t make_split_decode_plan() const {
+        const auto chunks = choose_split_decode_chunks(
+                *pd_.desc(), hw_.nthr, nominal_kv_blocks_, full_key_blocks());
+        return make_split_kv_plan(1, chunks);
+    }
+
+    schedule_plan_t make_split_kv_plan(
+            dim_t q_block, const split_kv_chunks_t &chunks) const {
         return fit_execution_blocks({schedule_t::split_kv, heads_per_group(),
-                q_block, nominal_kv_blocks_, pack_v_, packing, chunks.mm1,
-                chunks.mm2});
+                q_block, nominal_kv_blocks_, pack_v_, kv_packing_t::per_tile,
+                chunks.mm1, chunks.mm2});
     }
 
 private:
@@ -1147,8 +1089,7 @@ private:
 
     bool mask_fits_after_shrink(
             const schedule_plan_t &plan, dim_t candidate) const {
-        const bool mask_in_mm1
-                = pd_.with_buffer_mask() || conf_.mm1_select_postop;
+        const bool mask_in_mm1 = pd_.with_buffer_mask();
         if (!mask_in_mm1 && !pd_.with_select_mask()) return false;
 
         const auto &desc = *pd_.desc();
@@ -1190,8 +1131,7 @@ private:
         auto &blocks = plan.kv_blocking;
         blocks.mm2_k_block = nstl::min(desc.keys(), blocks.mm2_k_block);
 
-        const dim_t m = can_stack_heads(desc, knobs_.allow_stack_heads,
-                                plan.heads_per_item, conf_)
+        const dim_t m = can_stack_heads(desc, plan.heads_per_item, conf_)
                 ? plan.heads_per_item
                 : plan.q_block;
         fit_brgemm_blocks_to_l2(desc, hw_, mm_dt_, m, plan.pack_v, blocks);
@@ -1202,7 +1142,6 @@ private:
     const sdpa_full_softmax_conf_t &conf_;
     const blocking_hw_t &hw_;
     const data_type_t mm_dt_;
-    const sdpa_full_softmax_knobs_t &knobs_;
     const size_t score_row_bytes_;
     const kv_blocking_t nominal_kv_blocks_;
     const bool pack_v_;
@@ -1210,34 +1149,21 @@ private:
 
 schedule_plan_t choose_schedule(const sdpa_pd_t &pd,
         const sdpa_full_softmax_conf_t &conf, const blocking_hw_t &hw,
-        data_type_t mm_dt, bool transpose_k, bool transpose_v,
-        const sdpa_full_softmax_knobs_t &knobs) {
+        data_type_t mm_dt, bool transpose_k, bool transpose_v) {
     const schedule_plan_builder_t builder(
-            pd, conf, hw, mm_dt, transpose_k, transpose_v, knobs);
+            pd, conf, hw, mm_dt, transpose_k, transpose_v);
     const auto &desc = *pd.desc();
     const dim_t seq_q = desc.queries();
     const int nthr = hw.nthr;
     const dim_t full_key_blocks = builder.full_key_blocks();
-    const dim_t requested_chunks = knobs.split_kv_chunks;
     const dim_t heads_per_group = builder.heads_per_group();
-
-    // An explicit schedule bypasses the automatic decode and prefill rules.
-    if (knobs.schedule != schedule_t::any) {
-        const dim_t heads_per_item
-                = knobs.schedule == schedule_t::per_head ? 1 : heads_per_group;
-        const dim_t q_block = builder.initial_q_block(heads_per_item);
-        if (knobs.schedule == schedule_t::split_kv)
-            return builder.make_split_kv_plan(q_block, requested_chunks);
-        return builder.make_fused_plan(knobs.schedule, heads_per_item, q_block);
-    }
 
     if (seq_q == 1) {
         // Decode has one work item per (batch, KV head) before splitting.
         // Split along keys if those items leave threads idle.
         const dim_t kv_heads_total = desc.batch() * desc.num_kv_heads();
-        if (kv_heads_total < nthr && full_key_blocks > 1
-                && requested_chunks != 1)
-            return builder.make_split_kv_plan(1, requested_chunks);
+        if (kv_heads_total < nthr && full_key_blocks > 1)
+            return builder.make_split_decode_plan();
         // Otherwise reuse K/V across query heads where they share a KV head.
         if (heads_per_group > 1)
             return builder.make_fused_plan(
@@ -1251,8 +1177,7 @@ schedule_plan_t choose_schedule(const sdpa_pd_t &pd,
             schedule_t::per_head, 1, builder.initial_q_block(1));
     const dim_t per_head_tiles = desc.batch() * desc.num_q_heads()
             * utils::div_up(seq_q, per_head.q_block);
-    if (per_head_tiles >= nthr || full_key_blocks <= 1 || requested_chunks == 1)
-        return per_head;
+    if (per_head_tiles >= nthr || full_key_blocks <= 1) return per_head;
 
     // Key splitting does not parallelize softmax. Keep at least as many
     // Q blocks per head as the fused plan.
@@ -1266,8 +1191,8 @@ schedule_plan_t choose_schedule(const sdpa_pd_t &pd,
     // If both Q blocks already split along keys, use at least twice as
     // many key chunks after merging to avoid losing parallel tasks.
     const dim_t query_tail = seq_q - grouped_q_block;
-    const bool merge_amx_tail = hw.is_amx && requested_chunks == 0
-            && query_tail <= builder.q_block_step() / 2;
+    const bool merge_amx_tail
+            = hw.is_amx && query_tail <= builder.q_block_step() / 2;
     if ((auto_chunks == 0 || merge_amx_tail) && seq_q == per_head.q_block
             && query_tail > 0 && query_tail < builder.q_block_step()) {
         const dim_t merged_chunks
@@ -1279,13 +1204,13 @@ schedule_plan_t choose_schedule(const sdpa_pd_t &pd,
     }
     // If neither grouped tiling supports a useful key split, stay per-head.
     if (auto_chunks == 0) return per_head;
-    // The chunk override changes the count, not automatic eligibility.
-    return builder.make_split_kv_plan(grouped_q_block,
-            requested_chunks == 0 ? auto_chunks : requested_chunks);
+    // Prefill eligibility already bounds the count for both matmuls.
+    return builder.make_split_kv_plan(
+            grouped_q_block, {auto_chunks, auto_chunks});
 }
 
-void resolve_brgemm_layout(const sdpa_pd_t &pd, bool allow_stack_heads,
-        sdpa_full_softmax_conf_t &conf) {
+void resolve_brgemm_layout(
+        const sdpa_pd_t &pd, sdpa_full_softmax_conf_t &conf) {
     constexpr int ndims = sdpa_pd_t::ndims;
     constexpr int row_dim = ndims - 2;
     constexpr int head_dim = sdpa_pd_t::mask_h_index;
@@ -1311,8 +1236,7 @@ void resolve_brgemm_layout(const sdpa_pd_t &pd, bool allow_stack_heads,
     const dim_t hs_v = desc.values();
     conf.ld_pv = scratch_row_ld(hs_v, sizeof(float));
 
-    conf.stack_heads = can_stack_heads(
-            desc, allow_stack_heads, conf.query_heads_per_item, conf);
+    conf.stack_heads = can_stack_heads(desc, conf.query_heads_per_item, conf);
     const int m_axis = conf.stack_heads ? head_dim : row_dim;
     conf.m_block = conf.stack_heads ? conf.query_heads_per_item : conf.q_block;
     conf.mm1_lda = memory_desc_wrapper(desc.qry_md()).strides()[m_axis];
@@ -1437,79 +1361,6 @@ void layout_scratch(const sdpa_desc_t &desc, data_type_t mm_dt,
     conf.shared_scratch_bytes = shared_offset;
 }
 
-struct mask_footprint_t {
-    size_t bytes;
-    size_t cache_bytes_bound;
-};
-
-mask_footprint_t mask_region_footprint(const memory_desc_wrapper &mask,
-        dim_t heads, dim_t queries, dim_t keys) {
-    const auto dim = [&](int axis, dim_t extent) {
-        return std::make_pair(mask.strides()[axis] * mask.data_type_size(),
-                nstl::min(extent, mask.dims()[axis]));
-    };
-    // One batch entry. Count broadcast dimensions once, and work from the
-    // innermost physical axis outwards to bound the cache lines.
-    std::array<std::pair<size_t, dim_t>, 3> axes {{
-            dim(sdpa_pd_t::mask_h_index, heads),
-            dim(sdpa_pd_t::mask_q_index, queries),
-            dim(sdpa_pd_t::mask_k_index, keys),
-    }};
-    std::sort(axes.begin(), axes.end());
-    constexpr size_t line = platform::get_cache_line_size();
-    const auto max_lines = [=](size_t span) {
-        // The data handle and the tile start need not be cache-line aligned.
-        return utils::div_up(span + line - 1, line);
-    };
-    size_t bytes = mask.data_type_size();
-    size_t span = bytes;
-    size_t lines = max_lines(span);
-    for (const auto &axis : axes) {
-        const size_t extent = static_cast<size_t>(axis.second);
-        bytes *= extent;
-        span += (extent - 1) * axis.first;
-        // Bound by either the full span or the sum over separate slices,
-        // whichever counts fewer lines. A stride gap need not be read.
-        lines = nstl::min(max_lines(span), lines * extent);
-    }
-    return {bytes, lines * line};
-}
-
-void print_mask_footprint(
-        const sdpa_pd_t &pd, const sdpa_full_softmax_conf_t &conf) {
-    const auto &desc = *pd.desc();
-    const memory_desc_wrapper mask(desc.attn_mask_md());
-    mask_footprint_t mm1_call {}, mm1_item {}, select_pass {};
-    if (pd.with_buffer_mask() || conf.mm1_select_postop) {
-        mm1_call = mask_region_footprint(mask,
-                conf.stack_heads ? conf.query_heads_per_item : 1, conf.q_block,
-                conf.mm1_n_block);
-
-        dim_t chunk_keys = desc.keys();
-        if (conf.schedule == schedule_t::split_kv) {
-            chunk_keys = 0;
-            for (dim_t c = 0; c < conf.split_kv.mm1_chunks; ++c) {
-                const auto range = split_kv_partition::key_range(c,
-                        conf.split_kv.mm1_chunks, conf.mm1_n_block,
-                        desc.keys());
-                chunk_keys = nstl::max(chunk_keys, range.second - range.first);
-            }
-        }
-        mm1_item = mask_region_footprint(
-                mask, conf.query_heads_per_item, conf.q_block, chunk_keys);
-    } else if (pd.with_select_mask()) {
-        select_pass = mask_region_footprint(mask, 1, conf.q_block, desc.keys());
-    }
-
-    verbose_printf(verbose_t::debuginfo,
-            "sdpa_mask_footprint: mm1_call_bytes=%zu mm1_call_cache_bound=%zu "
-            "mm1_item_bytes=%zu mm1_item_cache_bound=%zu "
-            "select_pass_bytes=%zu select_pass_cache_bound=%zu\n",
-            mm1_call.bytes, mm1_call.cache_bytes_bound, mm1_item.bytes,
-            mm1_item.cache_bytes_bound, select_pass.bytes,
-            select_pass.cache_bytes_bound);
-}
-
 } // namespace
 
 sdpa_full_softmax_kernels_t::sdpa_full_softmax_kernels_t() = default;
@@ -1517,8 +1368,7 @@ sdpa_full_softmax_kernels_t::~sdpa_full_softmax_kernels_t() = default;
 
 namespace sdpa_full_softmax {
 
-status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
-        sdpa_full_softmax_conf_t &conf) {
+status_t configure(const sdpa_pd_t &pd, sdpa_full_softmax_conf_t &conf) {
     conf = sdpa_full_softmax_conf_t();
 
     constexpr int ndims = sdpa_pd_t::ndims;
@@ -1550,9 +1400,9 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
     conf.nthr = dnnl_get_max_threads();
     const blocking_hw_t hw {conf.nthr, l2_bytes, brgemm_props.is_amx};
 
-    init_score_and_prob_layout(pd, knobs, conf);
+    init_score_and_prob_layout(pd, conf);
     const auto plan = choose_schedule(
-            pd, conf, hw, mm_dt, mm1_transpose_k, transpose_v, knobs);
+            pd, conf, hw, mm_dt, mm1_transpose_k, transpose_v);
 
     conf.schedule = plan.schedule;
     conf.query_heads_per_item = plan.heads_per_item;
@@ -1576,52 +1426,13 @@ status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
     // needed. A single block keeps the original fresh-C (beta = 0) path.
     conf.mm2_beta = conf.mm2_k_block < seq_kv ? 1.0f : 0.0f;
 
-    resolve_brgemm_layout(pd, knobs.allow_stack_heads, conf);
+    resolve_brgemm_layout(pd, conf);
 
     size_t max_wsp = 0;
     CHECK(build_brgemm_descs(pd, conf, conf.brgemm, max_wsp));
     assert(max_wsp <= static_cast<size_t>(hw.brgemm_workspace_bound()));
 
     layout_scratch(desc, mm_dt, max_wsp, conf);
-
-    if (get_verbose(verbose_t::debuginfo) > 0) {
-        verbose_printf(verbose_t::debuginfo,
-                "sdpa_config: seq_q=%lld seq_kv=%lld hq=%lld hkv=%lld "
-                "d_qk=%lld d_v=%lld dt_bytes=%lld q_block=%lld "
-                "mm1_block=%lld mm2_block=%lld nthr=%d schedule=%d "
-                "mm1_chunks=%lld mm2_chunks=%lld l2_per_core=%u "
-                "fold_select=%d "
-                "batch=%lld heads_per_item=%lld stack_heads=%d "
-                "m_block=%lld q_tail=%lld mm1_tail=%lld mm2_tail=%lld "
-                "requested_chunks=%lld kv_packing=%d pack_k=%d pack_v=%d "
-                "mm2_output=%d scratch_per_thread=%zu shared_scratch=%zu\n",
-                static_cast<long long>(seq_q), static_cast<long long>(seq_kv),
-                static_cast<long long>(desc.num_q_heads()),
-                static_cast<long long>(desc.num_kv_heads()),
-                static_cast<long long>(desc.head_size()),
-                static_cast<long long>(desc.values()),
-                static_cast<long long>(types::data_type_size(mm_dt)),
-                static_cast<long long>(conf.q_block),
-                static_cast<long long>(conf.mm1_n_block),
-                static_cast<long long>(conf.mm2_k_block), conf.nthr,
-                static_cast<int>(conf.schedule),
-                static_cast<long long>(conf.split_kv.mm1_chunks),
-                static_cast<long long>(conf.split_kv.mm2_chunks), hw.l2_bytes,
-                static_cast<int>(conf.mm1_select_postop),
-                static_cast<long long>(desc.batch()),
-                static_cast<long long>(conf.query_heads_per_item),
-                static_cast<int>(conf.stack_heads),
-                static_cast<long long>(conf.m_block),
-                static_cast<long long>(conf.q_tail),
-                static_cast<long long>(conf.mm1_n_tail),
-                static_cast<long long>(conf.mm2_k_tail),
-                static_cast<long long>(knobs.split_kv_chunks),
-                static_cast<int>(conf.kv_packing),
-                static_cast<int>(conf.pack_k), static_cast<int>(conf.pack_v),
-                static_cast<int>(conf.mm2_output), conf.scratch_per_thread,
-                conf.shared_scratch_bytes);
-        print_mask_footprint(pd, conf);
-    }
 
     return status::success;
 }
@@ -1743,13 +1554,12 @@ status_t create_kernels(cpu_isa_t isa_for_ir, const sdpa_pd_t &pd,
         kernels.softmax_kernel.reset(k);
     }
 
-    // Build the standalone select-mask pre-pass kernel when a select mask is
-    // present and is not already folded into mm1. Polarity, the seq_kv width,
+    // Build the pre-softmax select-mask kernel. Polarity, the seq_kv width,
     // and the score/condition row strides are baked in; the row count is a
     // runtime argument, so one instance serves both the full and query-tail
     // tiles. The condition is dense along seq_kv (cond_col == 1) because the
     // pd requires the key axis to be full and plain.
-    if (pd.with_select_mask() && !conf.mm1_select_postop) {
+    if (pd.with_select_mask()) {
         const memory_desc_wrapper cond_mdw(desc.attn_mask_md());
         const dim_t cond_row = cond_mdw.dims()[sdpa_pd_t::mask_q_index] == 1
                 ? 0
@@ -1819,15 +1629,11 @@ struct exec_state_t {
     }
 
     void append_mm1_rhs(std::vector<const void *> &rhs, dim_t batch_idx,
-            dim_t head, dim_t q0, const uint8_t *cond) const {
+            dim_t head, dim_t q0) const {
         // Match the BRGEMM post-op order. The injector supplies the key
         // column offset relative to the full score tile.
         if (pd.with_attn_scale()) rhs.push_back(&args.scale);
         if (pd.with_buffer_mask()) rhs.push_back(mask(batch_idx, head, q0));
-        if (conf.mm1_select_postop) {
-            rhs.push_back(&args.fill);
-            rhs.push_back(cond);
-        }
     }
 
     const sdpa_pd_t &pd;
@@ -1933,13 +1739,13 @@ struct item_tiles_t {
 // Full-axis softmax: scores[n_rows, seq_kv] -> P[n_rows, seq_kv], normalized
 // over all keys independently for each query row. The jit softmax kernel does
 // the max/exp/normalize; for xf16 it writes the normalized result directly to
-// P while using scores for its f32 interim. A select not folded into mm1 is
-// applied in an IR pre-pass first; its condition is dense along seq_kv, and
+// P while using scores for its f32 interim. A select mask is applied in
+// an IR pre-pass first; its condition is dense along seq_kv, and
 // both polarities and the broadcast-over-rows case are baked in at build time.
 void softmax_rows(const exec_state_t &st, float *scores, char *prob,
         const uint8_t *cond, dim_t n_rows) {
     const auto &conf = st.conf;
-    if (cond && !conf.mm1_select_postop) {
+    if (cond) {
         sdpa_full_softmax_select_ir::select_row_args_t sa;
         sa.scores = scores;
         sa.cond = cond;
@@ -1977,9 +1783,7 @@ public:
                           ? scratch + st.conf.thread_scratch.brg_wsp
                           : nullptr) {
         heads.reserve(st.conf.query_heads_per_item);
-        // Upper bound: one rhs per mm1 post-op, plus fill and condition.
-        rhs.reserve(st.conf.query_heads_per_item
-                * (st.conf.mm1_post_ops.size() + 2));
+        rhs.reserve(st.conf.query_heads_per_item * st.conf.mm1_post_ops.size());
     }
 
     ~thread_state_t() {
@@ -2025,8 +1829,7 @@ public:
         // Stacked heads: one BRGEMM call covers all heads of the work item,
         // with head 0's pointers and the head stride as the row stride.
         , brgemm_calls_(conf_.stack_heads ? 1 : conf_.query_heads_per_item)
-        , has_mm1_postops_(
-                  !st.conf.mm1_post_ops.empty() || conf_.mm1_select_postop) {
+        , has_mm1_postops_(!conf_.mm1_post_ops.empty()) {
         const dim_t head0 = item_head_idx * conf_.query_heads_per_item;
         const dim_t q0 = q_block_idx * conf_.q_block;
         auto &heads = thread_state_.heads;
@@ -2039,8 +1842,7 @@ public:
             hp.q = st.q(batch_idx, head, q0);
             hp.out = st.out(batch_idx, head, q0);
             hp.cond = st.cond(batch_idx, head, q0);
-            if (has_mm1_postops_)
-                st.append_mm1_rhs(rhs, batch_idx, head, q0, hp.cond);
+            if (has_mm1_postops_) st.append_mm1_rhs(rhs, batch_idx, head, q0);
         }
         rhs_per_head_ = rhs.size() / conf_.query_heads_per_item;
     }

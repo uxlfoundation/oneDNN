@@ -78,10 +78,8 @@ struct sdpa_mm1_post_op_t {
 // work items alone cannot keep all threads busy. mm1, softmax and mm2 then run
 // as separate parallel phases: mm1 and mm2 split seq_kv into chunks, the
 // softmax processes complete score rows, and the mm2 results of the chunks are
-// summed. any: configure() selects a schedule using separate rules for
-// single-query and multi-query cases.
+// summed. configure() selects the schedule.
 enum class sdpa_full_softmax_schedule_t {
-    any,
     per_head,
     kv_head_group,
     split_kv
@@ -90,25 +88,7 @@ enum class sdpa_full_softmax_schedule_t {
 // Where K and V are packed when BRGEMM needs them packed. ahead: whole tensors
 // are packed into shared scratch before the main loop. per_tile: a work item
 // packs each tile into its own scratch right before using it.
-enum class sdpa_full_softmax_kv_packing_t { any, ahead, per_tile };
-
-// Debugging / performance overrides of the strategy choices made by
-// configure(). The defaults let configure() choose everything.
-struct sdpa_full_softmax_knobs_t {
-    sdpa_full_softmax_schedule_t schedule = sdpa_full_softmax_schedule_t::any;
-    sdpa_full_softmax_kv_packing_t kv_packing
-            = sdpa_full_softmax_kv_packing_t::any;
-    // Requested key chunks per split-KV work item. Zero selects the count
-    // automatically. One disables automatic split-KV. A chunk count does
-    // not force split-KV.
-    dim_t split_kv_chunks = 0;
-    // Allow stacking the query from each head of a work item into the
-    // BRGEMM rows when seq_q == 1 (see sdpa_full_softmax_conf_t::stack_heads).
-    bool allow_stack_heads = true;
-    // Fold a non-inverted s8 select into the mm1 post-ops instead of the
-    // pre-pass. Negative s8 conditions then select the fill value.
-    bool fold_select = false;
-};
+enum class sdpa_full_softmax_kv_packing_t { ahead, per_tile };
 
 // Runtime pointers / scalars, resolved per execute call. The buffers are laid
 // out as described by the pd's memory descriptors.
@@ -185,7 +165,6 @@ struct sdpa_full_softmax_conf_t {
     // mask. Select is handled separately. These ops are sliced to the query-tile
     // shape and folded into the BRGEMM store. Empty when mm1 has no post-ops.
     std::vector<sdpa_mm1_post_op_t> mm1_post_ops;
-    // Resolved strategies (never `any`).
     sdpa_full_softmax_schedule_t schedule
             = sdpa_full_softmax_schedule_t::per_head;
     sdpa_full_softmax_kv_packing_t kv_packing
@@ -223,9 +202,6 @@ struct sdpa_full_softmax_conf_t {
     dim_t ld_scores = 0, ld_prob = 0, ld_pv = 0;
     dim_t v_block = 0, v_tail = 0;
     bool pack_k_for_aliasing = false;
-    // Fold a non-inverted s8 select into mm1 for dense condition rows or a
-    // single query row; enabled only by knobs.fold_select.
-    bool mm1_select_postop = false;
     size_t brg_wsp_bytes = 0;
     sdpa_full_softmax_thread_scratch_t thread_scratch;
     // The scratchpad holds one block per thread followed by a shared area.
@@ -274,9 +250,7 @@ struct sdpa_full_softmax_kernels_t {
     std::shared_ptr<primitive_desc_t> softmax_pd;
     std::shared_ptr<softmax_impl::jit_softmax_kernel_base_t> softmax_kernel;
 
-    // Standalone JIT select-mask pre-pass kernel (null unless a select mask is
-    // present and not folded into mm1); the condition is dense along seq_kv
-    // (cond_col == 1, guaranteed by the pd).
+    // JIT select-mask pre-pass kernel, present only for select masks.
     std::shared_ptr<jit_generator_t> select_kernel;
 };
 
@@ -289,8 +263,7 @@ namespace sdpa_full_softmax {
 // scratch layout) and build the finalized BRGEMM descriptors from the pd's
 // shapes, data types and strides. JIT-free, so a primitive_desc can size its
 // scratchpad without compiling kernels.
-status_t configure(const sdpa_pd_t &pd, const sdpa_full_softmax_knobs_t &knobs,
-        sdpa_full_softmax_conf_t &conf);
+status_t configure(const sdpa_pd_t &pd, sdpa_full_softmax_conf_t &conf);
 
 // JIT-compile the BRGEMM + softmax kernels from the configuration produced by
 // configure(), into `kernels`. The engine instantiates the reused jit softmax

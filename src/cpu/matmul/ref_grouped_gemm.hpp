@@ -66,6 +66,7 @@ struct ref_grouped_t : public primitive_t {
             using namespace data_type;
             const auto src_type = src_md(0)->data_type;
             const auto wei_type = weights_md(0)->data_type;
+            const auto bia_type = weights_md(1)->data_type;
             const auto dst_type = dst_md(0)->data_type;
 
             memory_desc_wrapper wei_d(weights_md(0));
@@ -101,6 +102,11 @@ struct ref_grouped_t : public primitive_t {
                     VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_MATMUL(platform::has_data_type_support(dst_type),
                     VERBOSE_UNSUPPORTED_DT);
+            VDISPATCH_MATMUL(IMPLICATION(with_bias(),
+                                     platform::has_data_type_support(bia_type)),
+                    VERBOSE_UNSUPPORTED_DT);
+            VDISPATCH_MATMUL(ref_post_ops_t::post_ops_ok(attr()->post_ops_),
+                    VERBOSE_UNSUPPORTED_POSTOP);
 
             // Resolve format_any for dense binary post-ops
             const auto &po = attr()->post_ops_;

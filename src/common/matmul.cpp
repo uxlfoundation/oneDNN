@@ -195,6 +195,9 @@ status_t grouped_matmul_desc_init(matmul_desc_t *matmul_desc,
             const dim_t N = wei_d.dims()[wei_d.ndims() - 1];
 
             VCHECK_MATMUL_UNIMPL(
+                    utils::one_of(bia_d.data_type(), f32, bf16, f16),
+                    VERBOSE_UNSUPPORTED_BIAS_CFG);
+            VCHECK_MATMUL_UNIMPL(
                     !bia_d.is_sparse_desc() && !bia_d.is_grouped_desc(),
                     VERBOSE_UNSUPPORTED_BIAS_CFG);
             VCHECK_MATMUL_UNIMPL(

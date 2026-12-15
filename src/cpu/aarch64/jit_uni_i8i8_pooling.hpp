@@ -75,6 +75,7 @@ struct jit_uni_i8i8_pooling_fwd_t : public primitive_t {
         }
 
         jit_pool_conf_t jpp_;
+        bool enough_work_to_parallelize_ = false;
 
     protected:
         status_t jit_conf();

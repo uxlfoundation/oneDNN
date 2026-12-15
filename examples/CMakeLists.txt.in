@@ -25,6 +25,26 @@ string(TOUPPER "${CMAKE_BUILD_TYPE}" UPPERCASE_CMAKE_BUILD_TYPE)
 
 project (DNNL_EXAMPLES)
 
+# Proper support for Intel oneAPI DPC++/C++ Compiler was added in CMake 3.20.
+# Older CMake identifies it as Clang instead of IntelLLVM.
+if(CMAKE_VERSION VERSION_LESS "3.20" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    include(CheckCXXSourceCompiles)
+    set(CHECK_COMPILER_DRIVER_SOURCE
+    "
+        int main() {
+        #ifdef __INTEL_LLVM_COMPILER
+          return 0;
+        #else
+          breaks_on_purpose
+        #endif
+        }
+    ")
+    CHECK_CXX_SOURCE_COMPILES("${CHECK_COMPILER_DRIVER_SOURCE}" INTEL_LLVM_COMPILER_DETECTED)
+    if(INTEL_LLVM_COMPILER_DETECTED)
+        message(FATAL_ERROR "Intel oneAPI DPC++/C++ Compiler requires CMake 3.20 or later")
+    endif()
+endif()
+
 set(DNNL_CPU_RUNTIME "@DNNL_CPU_RUNTIME@")
 set(DNNL_GPU_RUNTIME "@DNNL_GPU_RUNTIME@")
 

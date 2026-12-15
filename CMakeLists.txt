@@ -82,6 +82,26 @@ if(NOT DNNL_TARGET_ARCH)
 endif()
 message(STATUS "DNNL_TARGET_ARCH: ${DNNL_TARGET_ARCH}")
 
+# Proper support for Intel oneAPI DPC++/C++ Compiler was added in CMake 3.20.
+# Older CMake identifies it as Clang instead of IntelLLVM.
+if(CMAKE_VERSION VERSION_LESS "3.20" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    include(CheckCXXSourceCompiles)
+    set(CHECK_COMPILER_DRIVER_SOURCE
+    "
+        int main() {
+        #ifdef __INTEL_LLVM_COMPILER
+          return 0;
+        #else
+          breaks_on_purpose
+        #endif
+        }
+    ")
+    CHECK_CXX_SOURCE_COMPILES("${CHECK_COMPILER_DRIVER_SOURCE}" INTEL_LLVM_COMPILER_DETECTED)
+    if(INTEL_LLVM_COMPILER_DETECTED)
+        message(FATAL_ERROR "Intel oneAPI DPC++/C++ Compiler requires CMake 3.20 or later")
+    endif()
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
 set(CMAKE_SRC_CCXX_FLAGS)       # SRC specifics

@@ -1073,10 +1073,16 @@ dnnl_status_t DNNL_API dnnl_memory_desc_clone(dnnl_memory_desc_t *memory_desc,
 
 /// Retrieves a binary blob associated with the given memory descriptor
 ///
+/// @note
+///     The blob is valid only for the same oneDNN version and build
+///     configuration that created it.
+///
 /// @param blob Output pointer to binary blob.
-///     If not nullptr, size bytes of the memory descriptor blob are written.
-/// @param size Output pointer to the size of the binary blob in bytes.
-///     Size is written if blob is nullptr.
+///     If not nullptr, the memory descriptor blob is written.
+/// @param size Pointer to the size of the binary blob in bytes.
+///     Size is written if blob is nullptr. Otherwise, it is the size of the
+///     buffer pointed by blob, which must be at least the size queried with
+///     blob being nullptr.
 /// @param memory_desc input memory descriptor to serialize
 /// @returns #dnnl_success on success and a status describing the error
 ///     otherwise.
@@ -1084,6 +1090,13 @@ dnnl_status_t DNNL_API dnnl_memory_desc_get_blob(
         uint8_t *blob, size_t *size, const_dnnl_memory_desc_t memory_desc);
 
 /// Creates a memory descriptor from a memory descriptor binary blob.
+///
+/// @note
+///     The blob must come from a trusted source. A blob created by a
+///     different oneDNN version or build configuration is rejected with
+///     #dnnl_invalid_arguments. The buffer must hold at least the number
+///     of bytes reported by #dnnl_memory_desc_get_blob, since the blob size
+///     is not passed and can't be verified.
 ///
 /// @param memory_desc Output pointer to a newly allocated memory descriptor.
 /// @param blob Pointer to a memory descriptor binary blob.

@@ -245,7 +245,7 @@ status_t grouped_matmul_attr_check(
     // Reject 2Dx2D as no support so far
     const memory_desc_wrapper src_d(&desc.src_desc);
     const memory_desc_wrapper wei_d(&desc.weights_desc);
-    const bool is_2dby2d = src_d.is_grouped_desc() && wei_d.is_grouped_desc();
+    const bool is_2dby2d = wei_d.is_grouped_desc();
     VCHECK_MATMUL_UNIMPL(!is_2dby2d, VERBOSE_UNSUPPORTED_ATTR);
 
     // Grouped matmul supports scales, zero points, woq, and post-ops

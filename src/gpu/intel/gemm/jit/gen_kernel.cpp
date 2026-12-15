@@ -767,8 +767,19 @@ gen_nocopy_desc_t::select_kernel(const compute::device_info_t &dev_info,
     auto append = [&](const std::vector<const kcatalog::Entry *> &v) {
         entries.insert(entries.end(), v.begin(), v.end());
     };
-    auto *lut = lut_catalog(eval_params_.deviceId);
-    if (lut && gpu_utils::dev_getenv("GEMM_LUT", true)) {
+    if (gpu_utils::dev_getenv("GEMM_LUT", true)) {
+        auto fallback_ids = [&]() -> std::vector<uint32_t> {
+            if (product_.family == ngen::ProductFamily::CRI) {
+                switch (eval_params_.deviceId) {
+                    case 0x6751:
+                    case 0x6752:
+                    case 0x6753: return {0x674f};
+                    default: return {};
+                }
+            }
+            return {};
+        };
+
         // LUT entries require a direct precision match: f32 -> SSS, tf32 -> TTS.
         MatchParams lut_match = base;
         if (fpmath_tf32 && problem.Ta_ext == Type::f32
@@ -776,8 +787,17 @@ gen_nocopy_desc_t::select_kernel(const compute::device_info_t &dev_info,
             lut_match.selector.precisions[0] = "T";
             lut_match.selector.precisions[1] = "T";
         }
-        append(select(
-                *lut, 1, &lut_match, eval_params_, aux_params_, &observer));
+        auto append_lut = [&](uint32_t id) {
+            auto *lut = lut_catalog(id);
+            if (!lut) return;
+            auto eval_params = eval_params_;
+            eval_params.deviceId = id;
+            append(select(
+                    *lut, 1, &lut_match, eval_params, aux_params_, &observer));
+        };
+        append_lut(eval_params_.deviceId);
+        for (auto id : fallback_ids())
+            append_lut(id);
     }
 
     if (gpu_utils::dev_getenv("GEMM_GBR", true)) {

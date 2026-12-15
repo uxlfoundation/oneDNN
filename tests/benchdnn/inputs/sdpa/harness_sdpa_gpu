@@ -106,6 +106,24 @@
 --batch=shapes_f16_acc
 
 ########################################
+# Mask layouts and strided tensors     #
+########################################
+
+# Masks that are not dense along the keys (abdc) are not supported yet.
+--reset
+--dt=f16
+--mask=buffer,buffer_2d
+--mdt=f16
+--mtag=abx,abdc
+1x12x384x64:1x12x64x384:1x12x384x64
+
+# A bf16 Q with an odd head stride, e.g. a slice of a fused QKV buffer.
+--reset
+--dt=bf16
+--strides=28620x45x540x1:::
+1x12x49x32:1x12x32x49:1x12x49x32
+
+########################################
 # Attention scale data type and memory #
 ########################################
 

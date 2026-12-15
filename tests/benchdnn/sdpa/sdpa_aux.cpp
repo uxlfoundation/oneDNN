@@ -136,44 +136,32 @@ benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> prb_t::get_md(int arg) const {
     benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> md;
     switch (arg) {
         case DNNL_ARG_QUERIES:
-            DNN_SAFE_V(dnn_mem_t::init_md(
-                    md, ndims, q_dims().data(), q_dt(), qtag));
+        case DNNL_ARG_DIFF_QUERIES:
+            DNN_SAFE_V(dnn_mem_t::init_md(md, ndims, q_dims().data(), q_dt(),
+                    qtag, strides[Q_STRIDES]));
             return md;
         case DNNL_ARG_KEYS:
-            DNN_SAFE_V(dnn_mem_t::init_md(
-                    md, ndims, k_dims().data(), k_dt(), ktag));
+        case DNNL_ARG_DIFF_KEYS:
+            DNN_SAFE_V(dnn_mem_t::init_md(md, ndims, k_dims().data(), k_dt(),
+                    ktag, strides[K_STRIDES]));
             return md;
         case DNNL_ARG_VALUES:
-            DNN_SAFE_V(dnn_mem_t::init_md(
-                    md, ndims, v_dims().data(), v_dt(), vtag));
+        case DNNL_ARG_DIFF_VALUES:
+            DNN_SAFE_V(dnn_mem_t::init_md(md, ndims, v_dims().data(), v_dt(),
+                    vtag, strides[V_STRIDES]));
             return md;
         case DNNL_ARG_DST:
-            DNN_SAFE_V(dnn_mem_t::init_md(
-                    md, ndims, dst_dims.data(), dst_dt(), dtag));
+        case DNNL_ARG_DIFF_DST:
+            DNN_SAFE_V(dnn_mem_t::init_md(md, ndims, dst_dims.data(), dst_dt(),
+                    dtag, strides[DST_STRIDES]));
             return md;
         case DNNL_ARG_ATTN_MASK:
             if (with_mask()) {
-                DNN_SAFE_V(dnn_mem_t::init_md(
-                        md, ndims, msk_dims.data(), mdt, tag::abx));
+                DNN_SAFE_V(dnn_mem_t::init_md(md, ndims, msk_dims.data(), mdt,
+                        mtag, strides[MSK_STRIDES]));
                 return md;
             }
             DNN_SAFE_V(dnn_mem_t::init_md(md));
-            return md;
-        case DNNL_ARG_DIFF_QUERIES:
-            DNN_SAFE_V(dnn_mem_t::init_md(
-                    md, ndims, q_dims().data(), q_dt(), qtag));
-            return md;
-        case DNNL_ARG_DIFF_KEYS:
-            DNN_SAFE_V(dnn_mem_t::init_md(
-                    md, ndims, k_dims().data(), k_dt(), ktag));
-            return md;
-        case DNNL_ARG_DIFF_VALUES:
-            DNN_SAFE_V(dnn_mem_t::init_md(
-                    md, ndims, v_dims().data(), v_dt(), vtag));
-            return md;
-        case DNNL_ARG_DIFF_DST:
-            DNN_SAFE_V(dnn_mem_t::init_md(
-                    md, ndims, dst_dims.data(), dst_dt(), dtag));
             return md;
         case DNNL_ARG_DS:
             DNN_SAFE_V(dnn_mem_t::init_md(
@@ -206,6 +194,9 @@ std::string prb_t::set_repro_line() {
     if (canonical || ktag != def.ktag[0]) s << "--ktag=" << ktag << " ";
     if (canonical || vtag != def.vtag[0]) s << "--vtag=" << vtag << " ";
     if (canonical || dtag != def.dtag[0]) s << "--dtag=" << dtag << " ";
+    if (canonical || mtag != def.mtag[0]) s << "--mtag=" << mtag << " ";
+    if (canonical || strides != def.strides[0])
+        s << "--strides=" << vdims2str(strides) << " ";
     if (canonical || mask_type != def.mask_type[0])
         s << "--mask=" << mask_type2str(mask_type) << " ";
     if (canonical || mdt != def.mdt[0]) s << "--mdt=" << mdt << " ";

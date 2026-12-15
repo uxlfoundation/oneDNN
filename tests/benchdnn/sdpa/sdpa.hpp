@@ -103,6 +103,9 @@ struct quant_arg_t {
 extern const std::vector<quant_arg_t> quant_args;
 const quant_arg_t *find_quant_arg(int arg, quant_kind_t kind);
 
+// Order of the `--strides` entries; the mask one is optional.
+enum { Q_STRIDES, K_STRIDES, V_STRIDES, DST_STRIDES, MSK_STRIDES, N_STRIDES };
+
 struct settings_t : public base_settings_t {
     settings_t(const char *perf_template = perf_template_def)
         : base_settings_t(perf_template) {
@@ -114,7 +117,8 @@ struct settings_t : public base_settings_t {
     std::vector<dir_t> dir {FWD_I};
     std::vector<std::vector<dnnl_data_type_t>> dt {{dnnl_f32}};
     std::vector<std::string> qtag {tag::abx}, ktag {tag::abx}, vtag {tag::abx},
-            dtag {tag::abx};
+            dtag {tag::abx}, mtag {tag::abx};
+    std::vector<vdims_t> strides {vdims_t(N_STRIDES)};
     std::vector<dnnl_data_type_t> mdt {dnnl_f32};
     std::vector<mask_type_t> mask_type {MASK_NONE};
     std::vector<scale_type_t> scale_type {SCALE_LIBRARY};
@@ -135,6 +139,7 @@ struct settings_t : public base_settings_t {
     bool has_single_setup() const override {
         return dir.size() == 1 && dt.size() == 1 && qtag.size() == 1
                 && ktag.size() == 1 && vtag.size() == 1 && dtag.size() == 1
+                && mtag.size() == 1 && strides.size() == 1
                 && mdt.size() == 1 && mask_type.size() == 1
                 && scale_type.size() == 1 && scale_dt.size() == 1
                 && scale_mem.size() == 1 && kq_acc_mode.size() == 1
@@ -147,17 +152,18 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
     // A ctor with common interface across all drivers.
     prb_t(const settings_t &s)
         : prb_t(s.prb_vdims, s.dir[0], s.dt[0], s.qtag[0], s.ktag[0], s.vtag[0],
-                  s.dtag[0], s.mdt[0], s.mask_type[0], s.scale_type[0],
-                  s.scale_dt[0], s.scale_mem[0], s.kq_acc_mode[0],
-                  s.vs_acc_mode[0], s.attributes.front(), s.ctx_init[0],
-                  s.ctx_exe[0], s.impl_filter) {
+                  s.dtag[0], s.mtag[0], s.strides[0], s.mdt[0], s.mask_type[0],
+                  s.scale_type[0], s.scale_dt[0], s.scale_mem[0],
+                  s.kq_acc_mode[0], s.vs_acc_mode[0], s.attributes.front(),
+                  s.ctx_init[0], s.ctx_exe[0], s.impl_filter) {
         SAFE_V(s.has_single_setup() ? OK : FAIL);
     }
 
     prb_t(const prb_vdims_t &prb_vdims, dir_t dir,
             const std::vector<dnnl_data_type_t> &dt, const std::string &qtag,
             const std::string &ktag, const std::string &vtag,
-            const std::string &dtag, dnnl_data_type_t mdt,
+            const std::string &dtag, const std::string &mtag,
+            const vdims_t &strides, dnnl_data_type_t mdt,
             mask_type_t mask_type, scale_type_t scale_type,
             dnnl_data_type_t scale_dt, scale_mem_t scale_mem,
             dnnl_accumulation_mode_t kq_acc_mode,
@@ -171,6 +177,8 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
         , ktag(ktag)
         , vtag(vtag)
         , dtag(dtag)
+        , mtag(mtag)
+        , strides(strides)
         , mdt(mdt)
         , mask_type(mask_type)
         , scale_type(scale_type)
@@ -181,6 +189,7 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
 
         // Broadcast data types if needed: Q,K,V,DST
         broadcast_vector(this->dt, dt[0], 4);
+        this->strides.resize(N_STRIDES);
 
         const auto &qdims = q_dims();
         const auto &kdims = k_dims();
@@ -234,7 +243,8 @@ struct prb_t : public prb_vdims_t, public base_prb_t {
 
     int64_t n_queries, head_size, n_keys, n_values, mb;
     std::vector<dnnl_data_type_t> dt;
-    std::string qtag, ktag, vtag, dtag;
+    std::string qtag, ktag, vtag, dtag, mtag;
+    vdims_t strides;
     dnnl_data_type_t mdt;
     mask_type_t mask_type;
     scale_type_t scale_type;

@@ -32,6 +32,8 @@ void check_correctness(const settings_t &s, task_executor_t &task_executor) {
     for_(const auto &i_ktag : s.ktag)
     for_(const auto &i_vtag : s.vtag)
     for_(const auto &i_dtag : s.dtag)
+    for_(const auto &i_mtag : s.mtag)
+    for_(const auto &i_strides : s.strides)
     for_(const auto &i_mdt : s.mdt)
     for_(const auto &i_mask_type : s.mask_type)
     for_(const auto &i_scale_type : s.scale_type)
@@ -43,9 +45,9 @@ void check_correctness(const settings_t &s, task_executor_t &task_executor) {
     for_(const auto &i_ctx_init : s.ctx_init)
     for (const auto &i_ctx_exe : s.ctx_exe) {
         auto prb = std::make_shared<prb_t>(s.prb_vdims, i_dir, i_dt, i_qtag,
-                i_ktag, i_vtag, i_dtag, i_mdt, i_mask_type, i_scale_type,
-                i_scale_dt, i_scale_mem, i_kq_acc_mode, i_vs_acc_mode, i_attr,
-                i_ctx_init, i_ctx_exe, s.impl_filter);
+                i_ktag, i_vtag, i_dtag, i_mtag, i_strides, i_mdt, i_mask_type,
+                i_scale_type, i_scale_dt, i_scale_mem, i_kq_acc_mode,
+                i_vs_acc_mode, i_attr, i_ctx_init, i_ctx_exe, s.impl_filter);
         if (s.pattern && !match_regex(prb->str(), s.pattern)) return;
 
         task_executor.submit(prb, s.perf_template, createit, checkit, doit);
@@ -73,6 +75,38 @@ int verify_input(const settings_t &s) {
                 "`%d`.\n",
                 n_vdims_inputs, s.prb_vdims.n_inputs());
         SAFE_V(FAIL);
+    }
+
+    for (const auto &i_strides : s.strides) {
+        if (i_strides.size() != N_STRIDES - 1
+                && i_strides.size() != N_STRIDES) {
+            BENCHDNN_PRINT(0, "%s\n",
+                    "ERROR: sdpa driver: `strides` option expects "
+                    "`Q:K:V:DST[:MASK]` (at least three colons must be "
+                    "present).");
+            SAFE_V(FAIL);
+        }
+    }
+
+    // Strides replace the tag, so a tensor takes one or the other.
+    const std::pair<const std::vector<std::string> *, int> tensor_tags[] = {
+            {&s.qtag, Q_STRIDES},
+            {&s.ktag, K_STRIDES},
+            {&s.vtag, V_STRIDES},
+            {&s.dtag, DST_STRIDES},
+            {&s.mtag, MSK_STRIDES},
+    };
+    for_(const auto &i_strides : s.strides)
+    for_(const auto &tt : tensor_tags)
+    for (const auto &i_tag : *tt.first) {
+        const bool with_strides = tt.second < (int)i_strides.size()
+                && !i_strides[tt.second].empty();
+        if (with_strides && i_tag != tag::abx) {
+            BENCHDNN_PRINT(0, "%s\n",
+                    "ERROR: sdpa driver: `strides` and a non-default tag "
+                    "can not be set for the same tensor.");
+            SAFE_V(FAIL);
+        }
     }
     return OK;
 }
@@ -119,6 +153,8 @@ int bench(int argc, char **argv) {
                 || parse_tag(s.ktag, def.ktag, argv[0], "ktag")
                 || parse_tag(s.vtag, def.vtag, argv[0], "vtag")
                 || parse_tag(s.dtag, def.dtag, argv[0], "dtag")
+                || parse_tag(s.mtag, def.mtag, argv[0], "mtag")
+                || parse_strides(s.strides, def.strides, argv[0], "strides")
                 || parse_dt(s.mdt, def.mdt, argv[0], "mdt")
                 || parse_vector_option(s.mask_type, def.mask_type,
                         str2mask_type, argv[0], "mask", help_mask)

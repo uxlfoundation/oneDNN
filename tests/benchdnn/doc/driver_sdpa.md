@@ -27,6 +27,16 @@ where *sdpa-knobs* are:
             Refer to [tags](knobs_tag.md) for details.
  - `--dtag={abx [default], ...}` -- memory format of the destination tensor.
             Refer to [tags](knobs_tag.md) for details.
+ - `--mtag={abx [default], ...}` -- memory format of the attention mask
+            buffer, e.g. `abdc` for a mask that is not dense along the keys.
+            Refer to [tags](knobs_tag.md) for details.
+ - `--strides=Q_STRIDES:K_STRIDES:V_STRIDES:DST_STRIDES[:MASK_STRIDES]` --
+            physical memory layout of the tensors as explicit strides, e.g.
+            a Q slice of a fused QKV buffer or heads padded to an odd stride.
+            An empty entry keeps the tensor's tag; a tensor takes either a
+            non-default tag or strides. Gradients use the strides of their
+            forward tensors. Refer to [option documentation](knob_strides.md)
+            for details.
  - `--mask={none [default], buffer, buffer_1d, buffer_2d, causal_top_left, causal_bottom_right}`
             -- specifies the attention mask type.
             `none` uses no mask, `buffer` provides an explicit mask tensor

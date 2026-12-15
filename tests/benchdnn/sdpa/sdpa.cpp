@@ -42,8 +42,8 @@ namespace sdpa {
 
 dnnl_status_t create_md(benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> &md,
         int ndims, const dims_t &dims, dnnl_data_type_t dt,
-        const std::string &tag) {
-    return dnn_mem_t::init_md(md, ndims, dims.data(), dt, tag);
+        const std::string &tag, const dims_t &strides = {}) {
+    return dnn_mem_t::init_md(md, ndims, dims.data(), dt, tag, strides);
 }
 
 // The attention scale is a single value in a host scalar or a device buffer.
@@ -85,21 +85,25 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
     auto v_dt = force_f32_dt ? dnnl_f32 : prb->v_dt();
     auto dst_dt = force_f32_dt ? dnnl_f32 : prb->dst_dt();
 
+    const auto &st = prb->strides;
     benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> q_d;
-    DNN_SAFE_STATUS(create_md(q_d, prb->ndims, prb->q_dims(), q_dt, prb->qtag));
+    DNN_SAFE_STATUS(create_md(
+            q_d, prb->ndims, prb->q_dims(), q_dt, prb->qtag, st[Q_STRIDES]));
     benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> k_d;
-    DNN_SAFE_STATUS(create_md(k_d, prb->ndims, prb->k_dims(), k_dt, prb->ktag));
+    DNN_SAFE_STATUS(create_md(
+            k_d, prb->ndims, prb->k_dims(), k_dt, prb->ktag, st[K_STRIDES]));
     benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> v_d;
-    DNN_SAFE_STATUS(create_md(v_d, prb->ndims, prb->v_dims(), v_dt, prb->vtag));
+    DNN_SAFE_STATUS(create_md(
+            v_d, prb->ndims, prb->v_dims(), v_dt, prb->vtag, st[V_STRIDES]));
     benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> dst_d;
-    DNN_SAFE_STATUS(
-            create_md(dst_d, prb->ndims, prb->dst_dims, dst_dt, prb->dtag));
+    DNN_SAFE_STATUS(create_md(dst_d, prb->ndims, prb->dst_dims, dst_dt,
+            prb->dtag, st[DST_STRIDES]));
 
     // Attention mask (optional).
     benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> mask_d {};
     if (prb->with_mask()) {
-        DNN_SAFE_STATUS(create_md(
-                mask_d, prb->ndims, prb->msk_dims, prb->mdt, tag::abx));
+        DNN_SAFE_STATUS(create_md(mask_d, prb->ndims, prb->msk_dims, prb->mdt,
+                prb->mtag, st[MSK_STRIDES]));
     }
 
     // Always pass a valid md — the API unconditionally dereferences it.
@@ -169,18 +173,19 @@ dnnl_status_t init_pd(init_pd_args_t &init_pd_args) {
                 invert, kv_hn, attn_mask_type_val, softmax_alg, prop, dnnl_attr,
                 kq_attr, vs_attr)));
     } else {
+        // Gradients share the layout of their forward tensors.
         benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> diff_q_d;
-        DNN_SAFE_STATUS(create_md(
-                diff_q_d, prb->ndims, prb->q_dims(), q_dt, prb->qtag));
+        DNN_SAFE_STATUS(create_md(diff_q_d, prb->ndims, prb->q_dims(), q_dt,
+                prb->qtag, st[Q_STRIDES]));
         benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> diff_k_d;
-        DNN_SAFE_STATUS(create_md(
-                diff_k_d, prb->ndims, prb->k_dims(), k_dt, prb->ktag));
+        DNN_SAFE_STATUS(create_md(diff_k_d, prb->ndims, prb->k_dims(), k_dt,
+                prb->ktag, st[K_STRIDES]));
         benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> diff_v_d;
-        DNN_SAFE_STATUS(create_md(
-                diff_v_d, prb->ndims, prb->v_dims(), v_dt, prb->vtag));
+        DNN_SAFE_STATUS(create_md(diff_v_d, prb->ndims, prb->v_dims(), v_dt,
+                prb->vtag, st[V_STRIDES]));
         benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> diff_dst_d;
-        DNN_SAFE_STATUS(create_md(
-                diff_dst_d, prb->ndims, prb->dst_dims, dst_dt, prb->dtag));
+        DNN_SAFE_STATUS(create_md(diff_dst_d, prb->ndims, prb->dst_dims,
+                dst_dt, prb->dtag, st[DST_STRIDES]));
 
         TIME_C_PD(DNN_SAFE_STATUS(sdpa_primitive_desc_create(&init_pd_args.pd,
                 init_pd_args.engine, q_d, k_d, v_d, dst_d, mask_ptr, scale_d,
@@ -323,6 +328,14 @@ void prb_t::skip_invalid(res_t *res) const {
         res->state = SKIPPED;
         res->reason = reason_t::invalid;
         return;
+    }
+
+    for (const auto &st : prb->strides) {
+        if (!st.empty() && static_cast<int>(st.size()) != nd) {
+            res->state = SKIPPED;
+            res->reason = reason_t::invalid;
+            return;
+        }
     }
 
     // Anything outside `quant_args` would never reach the primitive.

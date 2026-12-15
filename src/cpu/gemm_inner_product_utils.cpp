@@ -224,16 +224,18 @@ bool post_ops_ok(const post_ops_t &post_ops, const memory_desc_wrapper *dst_d,
         static constexpr bool sum_requires_same_params = true;
         const auto ndims = dst_d->ndims();
 
-        bool is_binary_po_channel_bcast {};
-        bool is_binary_po_per_mb_w_bcast {};
-        bool is_binary_po_per_w_bcast {};
-        std::tie(is_binary_po_channel_bcast, is_binary_po_per_mb_w_bcast,
-                is_binary_po_per_w_bcast)
-                = binary_injector_utils::bcast_strategies_present_tup(
-                        post_ops.entry_, *dst_d,
-                        broadcasting_strategy_t::per_mb_spatial,
-                        broadcasting_strategy_t::per_mb_w,
-                        broadcasting_strategy_t::per_w);
+        using namespace binary_injector_utils;
+        // The kernel's own strategies decide the classification: with
+        // `per_mb` disabled, a 2D dst with a per-row RHS falls back to
+        // `per_mb_spatial`, which the kernel loads as a full vector.
+        const auto post_ops_bcasts = extract_bcast_strategies(
+                post_ops.entry_, *dst_d, enabled_bcast_strategy);
+        const bool is_binary_po_channel_bcast = bcast_strategy_present(
+                post_ops_bcasts, broadcasting_strategy_t::per_mb_spatial);
+        const bool is_binary_po_per_mb_w_bcast = bcast_strategy_present(
+                post_ops_bcasts, broadcasting_strategy_t::per_mb_w);
+        const bool is_binary_po_per_w_bcast = bcast_strategy_present(
+                post_ops_bcasts, broadcasting_strategy_t::per_w);
         const bool supported_binary_bcast
                 = IMPLICATION(is_binary_po_channel_bcast,
                           utils::one_of(ndims, 3, 4))

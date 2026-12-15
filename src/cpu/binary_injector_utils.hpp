@@ -68,6 +68,11 @@ std::vector<broadcasting_strategy_t> extract_bcast_strategies(
         const std::vector<dnnl_post_ops::entry_t> &post_ops,
         const memory_desc_wrapper &dst_md);
 
+std::vector<broadcasting_strategy_t> extract_bcast_strategies(
+        const std::vector<dnnl_post_ops::entry_t> &post_ops,
+        const memory_desc_wrapper &dst_md,
+        const bcast_set_t &supported_strategy_set);
+
 memory_desc_t get_src1_desc(
         const post_ops_t::entry_t &post_op, const memory_desc_wrapper &dst_d);
 

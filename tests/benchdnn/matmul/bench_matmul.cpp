@@ -236,6 +236,18 @@ int verify_grouped_input(const settings_t &s) {
     for (const auto &i_sparse_options : s.sparse_options) {
         if (!i_sparse_options.is_grouped(DNNL_ARG_SRC)) continue;
 
+        // Grouped memory takes no empty dims, the total included
+        for (const auto &dims : s.prb_vdims.vdims) {
+            for (const auto d : dims) {
+                if (d > 0) continue;
+                BENCHDNN_PRINT(0,
+                        "ERROR: grouped shapes must have positive dims, got "
+                        "\"%s\"\n",
+                        vdims2str(s.prb_vdims.vdims).c_str());
+                SAFE_V(FAIL);
+            }
+        }
+
         const int variable_dim_idx
                 = i_sparse_options.get_variable_dim_idx(DNNL_ARG_SRC);
 
@@ -254,6 +266,12 @@ int verify_grouped_input(const settings_t &s) {
                         "ERROR: 2Dx2D variant wei dim 0 (%lld) must match "
                         "src dim 1 (%lld)\n",
                         (long long)wei_dims[0], (long long)src_dims[1]);
+                SAFE_V(FAIL);
+            }
+            for (const auto &i_bia_dt : s.bia_dt) {
+                if (i_bia_dt == dnnl_data_type_undef) continue;
+                BENCHDNN_PRINT(
+                        0, "%s\n", "ERROR: 2Dx2D grouped matmul takes no bias");
                 SAFE_V(FAIL);
             }
         }
@@ -295,7 +313,8 @@ static const std::string help_bia_mask
           "which bias dimensions coincide with C matrix dimensions, when `1` "
           "is on a correspondent dimension.\n    Note: for grouped matmul "
           "(--grouped) only `bia_mask=2` (N-only) is supported; the bias "
-          "shape becomes `[G, N]` (one value per column per expert).\n";
+          "shape becomes `[G, N]` (one value per column per expert). The "
+          "2Dx2D variant takes no bias.\n";
 
 static const std::string help_runtime_dims_masks
         = "UINT:UINT    (Default: `0:0`)\n    Specifies a bit-mask for "

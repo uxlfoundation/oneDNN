@@ -26,12 +26,10 @@ set(APP_NAME "gtest")
 set(MAIN_SRC_GTEST ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp)
 list(APPEND MAIN_SRC_GTEST ${TEST_THREAD})
 
-# Windows does not support weak/strong symbols and no guarrantees by the linker
-# for out_of_memory testing to work. Not tested on macOS
+# Memory protection of debug buffers is implemented only with `mprotect`.
 if(UNIX)
     if(DNNL_ENABLE_MEM_DEBUG)
         add_definitions_with_host_compiler(-DDNNL_ENABLE_MEM_DEBUG)
-        list(APPEND MAIN_SRC_GTEST ${CMAKE_CURRENT_SOURCE_DIR}/test_malloc.cpp)
     endif()
 endif()
 
@@ -44,8 +42,6 @@ include_directories_with_host_compiler(${CMAKE_CURRENT_SOURCE_DIR}
 # TODO: enable me!
 file(GLOB PRIM_TEST_CASES_SRC
                               test_persistent_cache_api.cpp
-                              test_primitive_cache_mt.cpp
-                              test_iface_primitive_cache.cpp
                               test_iface_pd.cpp
                               test_iface_pd_iter.cpp
                               test_iface_attr.cpp
@@ -88,6 +84,7 @@ file(GLOB PRIM_TEST_CASES_SRC
                               test_lrn.cpp
                               test_prelu.cpp
                               test_group_normalization.cpp
+                              test_isa_compat.cpp
                               )
 
 # Add grouped tests if experimental grouped memory is enabled
@@ -127,26 +124,11 @@ if(NOT DNNL_USE_CLANG_SANITIZER)
     if(DNNL_TEST_SET_COVERAGE GREATER DNNL_TEST_SET_CI)
         file(GLOB LARGE_PRIM_TEST_CASES_SRC
             test_ip_formats.cpp
-            test_reorder_formats.cpp
             )
         foreach(TEST_FILE ${LARGE_PRIM_TEST_CASES_SRC})
             list(APPEND PRIM_TEST_CASES_SRC "${TEST_FILE}")
         endforeach()
     endif()
-endif()
-
-
-# Add X64-specific tests
-if(DNNL_TARGET_ARCH STREQUAL "X64" AND NOT DNNL_CPU_RUNTIME STREQUAL "NONE")
-    file(GLOB X64_PRIM_TEST_CASES_SRC
-        test_isa_mask.cpp
-        test_isa_hints.cpp
-        test_isa_iface.cpp
-        )
-    foreach(TEST_FILE ${X64_PRIM_TEST_CASES_SRC})
-        list(APPEND PRIM_TEST_CASES_SRC "${TEST_FILE}")
-        set_source_files_properties(${TEST_FILE} PROPERTIES NO_ENGINE_PARAM true)
-    endforeach()
 endif()
 
 # Higher optimization levels cause access violation in _CxxThrowException.
@@ -159,7 +141,7 @@ endif()
 # Tests that don't support '--engine' parameter
 set_source_files_properties(
             test_cross_engine_reorder.cpp
-            test_comparison_operators.cpp
+            test_isa_compat.cpp
             PROPERTIES NO_ENGINE_PARAM true)
 
 function(register_gtest exe src)
@@ -239,7 +221,7 @@ endforeach()
 
 if(NOT DNNL_ENABLE_STACK_CHECKER)
     add_subdirectory(api)
-    add_subdirectory(internals)
+    add_subdirectory(unit)
 
     if(NOT DNNL_CPU_RUNTIME STREQUAL "NONE")
         add_subdirectory(regression)

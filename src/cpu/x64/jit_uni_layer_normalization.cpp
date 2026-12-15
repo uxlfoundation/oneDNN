@@ -732,13 +732,7 @@ struct jit_diff_ss_kernel_t : diff_ss_kernel_t, public jit_generator_t {
         args.diff_shift = diff_shift;
         args.mean = mean;
         for (size_t i = 0; i < block_size; i++) {
-#ifdef __INTEL_COMPILER
-            //Without volatile ICC with -O2 & -O3 optimizes out denominator from
-            //inv_sqrtvar and computes 1/denom with lower precision
-            const volatile float denom = sqrtf(var[i] + eps_);
-#else
             const float denom = sqrtf(var[i] + eps_);
-#endif
             inv_sqrtvar[i] = 1.f / denom;
         }
         args.inv_sqrtvar = inv_sqrtvar;

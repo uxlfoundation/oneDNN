@@ -108,7 +108,7 @@ struct postops_config_t {
 // Each register is an operand of every `inject_postops` operation that reads
 // it. An operation needs all its operands in registers at once, so the caller
 // sets `max_regs` to the registers those operations leave.
-DNNL_API std::vector<vreg_t> preload_inject_postops_rhs(
+std::vector<vreg_t> preload_inject_postops_rhs(
         ir_t &ir, const postops_config_t &cfg, int max_regs);
 
 // Returns the data type of each right-hand-side argument of the post-ops of
@@ -121,8 +121,7 @@ std::vector<data_type_t> preloaded_rhs_dts(
 // Returns the number of workspace vecs an `inject_postops` operation with
 // `use_workspace` needs for `post_ops` on `isa`, the count to create `ir_t`
 // with.
-DNNL_API int n_inject_postops_workspace_vecs(
-        cpu_isa_t isa, const post_ops_t &post_ops);
+int n_inject_postops_workspace_vecs(cpu_isa_t isa, const post_ops_t &post_ops);
 
 // Returns true if an `inject_postops` operation for `post_ops` needs its
 // `base_ptr`: a sum post-op reads the previous destination value through it,
@@ -132,7 +131,6 @@ DNNL_API int n_inject_postops_workspace_vecs(
 bool inject_postops_needs_base_ptr(
         const post_ops_t &post_ops, const memory_desc_t &dst_md);
 
-// Interfaces marked with DNNL_API are exported for testing purposes only.
 struct postops_injector_t {
     // gen                - generator the injected post-op code is emitted into
     // isa                - kernel ISA
@@ -155,7 +153,7 @@ struct postops_injector_t {
     // eltwise_opmask     - AVX-512 opmask the eltwise injector uses as scratch
     // binary_tail_opmask - AVX-512 opmask holding the `tail_elems` pattern for
     //                      the binary injector
-    DNNL_API postops_injector_t(jit_generator_t &gen, cpu_isa_t isa,
+    postops_injector_t(jit_generator_t &gen, cpu_isa_t isa,
             const post_ops_t &post_ops, const memory_desc_t &dst_md,
             const bcast_set_t &bcast_set, const Xbyak::Reg64 &param_reg,
             int rhs_arg_offset, dim_t dst_orig_off, int tail_elems,
@@ -167,7 +165,7 @@ struct postops_injector_t {
     // Set up the fixed registers `inject()` reads. Call once, ahead of the
     // first `inject()`, on the generator the object was created for. A no-op
     // unless the ISA and the chain need the tail opmask.
-    void DNNL_API init(jit_generator_t &gen) const;
+    void init(jit_generator_t &gen) const;
 
     // Apply the post-ops to the accumulators in `acc_phys` (physical vec
     // register indices). For binary and sum post-ops, `base_phys` and
@@ -184,14 +182,14 @@ struct postops_injector_t {
     // `workspace_phys` holds the physical vec registers of the workspace, which
     // the post-ops may overwrite. It is empty or has as many registers as
     // `n_inject_postops_workspace_vecs()` returns.
-    void DNNL_API inject(const std::vector<int> &acc_phys, int base_phys,
+    void inject(const std::vector<int> &acc_phys, int base_phys,
             const std::vector<dim_t> &out_byte_off, int n_elems,
             const std::vector<int> &preloaded_rhs_phys,
             const std::vector<int> &workspace_phys);
 
     // Emit the post-ops constant table. Call once, after the postamble. Only
     // eltwise and sum post-ops have a table, so this is a no-op without one.
-    void DNNL_API maybe_prepare_table();
+    void maybe_prepare_table();
 
 private:
     // Type-erased `jit_uni_postops_injector_t<Vmm>`. Cast to the target

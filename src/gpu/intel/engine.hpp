@@ -217,8 +217,4 @@ private:
 } // namespace impl
 } // namespace dnnl
 
-// Exported for testing purposes only.
-extern "C" DNNL_API const char *dnnl_impl_gpu_intel_get_isa_name(
-        dnnl::impl::engine_t *engine);
-
 #endif

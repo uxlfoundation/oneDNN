@@ -2273,7 +2273,9 @@ TEST(test_subgraph_pass, FuseNCXConvolutionBinaryAddNC11PostSrc) {
     float scale_src = 1 / 255.f; // map to 0~255
     int64_t zp_src = 110;
 
-    size_t scales_wei_sizes = dst_shape.back();
+    // the weights are quantized along axis 0 of an OIX weight, so there is
+    // one scale and zp per output channel
+    size_t scales_wei_sizes = out_channel;
     std::vector<float> scale_wei(scales_wei_sizes, 1 / 127.f);
     std::vector<int64_t> zp_wei(scales_wei_sizes, 0);
 

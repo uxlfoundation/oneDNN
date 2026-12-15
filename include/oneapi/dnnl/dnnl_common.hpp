@@ -47,7 +47,7 @@
 
 #if defined(__GNUC__) || defined(__clang__)
 #define DNNL_TRAP() __builtin_trap()
-#elif defined(__INTEL_COMPILER) || defined(_MSC_VER)
+#elif defined(_MSC_VER)
 #define DNNL_TRAP() __debugbreak()
 #else
 #error "unknown compiler"

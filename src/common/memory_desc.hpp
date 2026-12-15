@@ -21,6 +21,8 @@
 #include "common/c_types_map.hpp"
 #include "common/nstl.hpp"
 
+#include <cstring>
+
 namespace dnnl {
 namespace impl {
 
@@ -342,15 +344,14 @@ status_t memory_desc_permute_axes(memory_desc_t &out_memory_desc,
 // format. Additionally, contains format-specific descriptions of the data
 // layout.
 struct dnnl_memory_desc {
-    dnnl_memory_desc()
-        : ndims(0)
-        , dims {}
-        , data_type(dnnl::impl::data_type::undef)
-        , padded_dims {}
-        , padded_offsets {}
-        , offset0(0)
-        , format_kind(dnnl::impl::format_kind::undef)
-        , format_desc {} {}
+    // Member initializers leave padding bytes and inactive union bytes
+    // indeterminate, while the blob API copies the object byte-wise. Zeroing
+    // the whole object makes blobs of equal descriptors identical and keeps
+    // stale stack bytes out of them. All-zero bytes are also the expected
+    // initial values: `undef` for data type and format kind.
+    dnnl_memory_desc() {
+        std::memset(static_cast<void *>(this), 0, sizeof(*this));
+    }
     // Number of dimensions
     int ndims;
     // Dimensions in the following order:

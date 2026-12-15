@@ -335,4 +335,38 @@ HANDLE_EXCEPTIONS_FOR_TEST(
 }
 #endif
 
+void fill_stack(uint8_t pattern) {
+    volatile uint8_t buf[4096];
+    for (auto &b : buf)
+        b = pattern;
+}
+
+HANDLE_EXCEPTIONS_FOR_TEST(persistent_cache_api_test_t,
+        TestPersistentCacheAPIMemoryDescBlobIsDeterministic) {
+    // Only MemorySanitizer reliably reports uninitialized bytes in a blob.
+    // Elsewhere the checks below are best effort, since the stack and heap
+    // contents they rely on aren't controlled by the test.
+    //
+    // A call through a volatile pointer can't be inlined, so the pattern lands
+    // in the stack area used by the descriptor creation that follows it.
+    void (*volatile fill)(uint8_t) = fill_stack;
+    const auto make_desc = [&](uint8_t pattern) {
+        fill(pattern);
+        return memory::desc({2, 16, 7, 7}, memory::data_type::f32,
+                memory::format_tag::nchw);
+    };
+
+    // Padding bytes inside a memory descriptor are part of its blob, so they
+    // must not depend on the stack contents left by earlier calls.
+    auto md = make_desc(0xAB);
+    EXPECT_EQ(md.get_blob(), make_desc(0xCD).get_blob());
+
+    // The clone is created by the copy constructor, which must carry the
+    // padding bytes over as well.
+    dnnl_memory_desc_t c_cloned_md = nullptr;
+    ASSERT_EQ(dnnl_memory_desc_clone(&c_cloned_md, md.get()), dnnl_success);
+    memory::desc cloned_md(c_cloned_md);
+    EXPECT_EQ(md.get_blob(), cloned_md.get_blob());
+}
+
 } // namespace dnnl

@@ -17,6 +17,10 @@
 
 #include "graph/backend/dnnl/platform.hpp"
 
+#if DNNL_X64 && DNNL_CPU_RUNTIME != DNNL_RUNTIME_NONE
+#include "cpu/x64/cpu_isa_traits.hpp"
+#endif
+
 namespace dnnl {
 namespace impl {
 namespace graph {
@@ -99,6 +103,19 @@ bool has_cpu_training_support(data_type_t data_type) {
 #else
     return false;
 #endif
+}
+
+bool can_shift_u8_weights_to_s8(engine_kind_t eng) {
+    MAYBE_UNUSED(eng);
+#if DNNL_X64 && DNNL_CPU_RUNTIME != DNNL_RUNTIME_NONE
+    // Without VNNI, s8 src is shifted to u8 by the kernel and the u8*s8 pairs
+    // are summed in s16 with saturation (vpmaddubsw).
+    if (is_cpu(eng)) {
+        using namespace dnnl::impl::cpu::x64;
+        return mayiuse(avx512_core_vnni) || mayiuse(avx2_vnni);
+    }
+#endif
+    return true;
 }
 
 } // namespace platform

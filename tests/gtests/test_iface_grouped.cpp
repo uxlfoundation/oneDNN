@@ -430,6 +430,25 @@ TEST(iface_grouped_test_t, TestGroupedMatmulRuntimeStrides) {
             dnnl::error);
 }
 
+TEST(iface_grouped_test_t, TestGroupedMatmulBiasDataType) {
+    engine eng = get_test_engine();
+
+    const int ngroups = 3;
+    const int M = 12, K = 8, N = 4;
+
+    // Bias is f32, bf16 or f16
+    auto src_md = memory::desc::grouped({M, K}, dt::f32, 0, ngroups);
+    auto wei_md
+            = memory::desc({ngroups, K, N}, dt::f32, memory::format_tag::abc);
+    auto dst_md = memory::desc::grouped({M, N}, dt::f32, 0, ngroups);
+    auto bia_md = memory::desc({ngroups, N}, dt::f32, memory::format_tag::ab);
+    EXPECT_NO_THROW(
+            matmul::primitive_desc(eng, src_md, wei_md, bia_md, dst_md));
+    auto bia_f64 = memory::desc({ngroups, N}, dt::f64, memory::format_tag::ab);
+    EXPECT_THROW(matmul::primitive_desc(eng, src_md, wei_md, bia_f64, dst_md),
+            dnnl::error);
+}
+
 TEST(iface_grouped_test_t, TestGroupedMatmulPatterns) {
     engine eng = get_test_engine();
 

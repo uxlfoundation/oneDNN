@@ -220,17 +220,41 @@ TEST(persistent_cache_api_test_t, TestPersistentCacheAPIMemoryDesc) {
 
         // serialization
         size_t size;
-        dnnl_memory_desc_get_blob(nullptr, &size, c_wei_desc);
+        ASSERT_EQ(dnnl_memory_desc_get_blob(nullptr, &size, c_wei_desc),
+                dnnl_success);
         std::vector<uint8_t> serialized_wei_desc(size);
-        dnnl_memory_desc_get_blob(
-                serialized_wei_desc.data(), &size, c_wei_desc);
+        size_t small_size = size - 1;
+        ASSERT_EQ(dnnl_memory_desc_get_blob(
+                          serialized_wei_desc.data(), &small_size, c_wei_desc),
+                dnnl_invalid_arguments);
+        ASSERT_EQ(dnnl_memory_desc_get_blob(
+                          serialized_wei_desc.data(), &size, c_wei_desc),
+                dnnl_success);
 
         // deserialization
         dnnl_memory_desc_t deserialized_wei_desc;
-        dnnl_memory_desc_create_with_blob(
-                &deserialized_wei_desc, serialized_wei_desc.data());
+        ASSERT_EQ(dnnl_memory_desc_create_with_blob(
+                          &deserialized_wei_desc, serialized_wei_desc.data()),
+                dnnl_success);
 
-        ASSERT_EQ(pd.weights_desc(), deserialized_wei_desc);
+        // A comparison with `memory::desc` would wrap the C handle into a
+        // temporary that takes its ownership and destroys it.
+        ASSERT_EQ(dnnl_memory_desc_equal(c_wei_desc, deserialized_wei_desc), 1);
+        dnnl_memory_desc_destroy(deserialized_wei_desc);
+
+        // The header holds a 4-byte magic value, the oneDNN version, and the
+        // memory descriptor size.
+        const size_t version_end = sizeof(uint32_t) + serialized_version_size();
+        const size_t header_size = version_end + sizeof(size_t);
+        for (size_t offset : {size_t(0), sizeof(uint32_t), version_end - 1,
+                     header_size - 1}) {
+            auto corrupted_blob = serialized_wei_desc;
+            corrupted_blob.at(offset) ^= 0xFF;
+            dnnl_memory_desc_t corrupted_desc = nullptr;
+            EXPECT_EQ(dnnl_memory_desc_create_with_blob(
+                              &corrupted_desc, corrupted_blob.data()),
+                    dnnl_invalid_arguments);
+        }
     }
 
     // C++ API check
@@ -242,6 +266,10 @@ TEST(persistent_cache_api_test_t, TestPersistentCacheAPIMemoryDesc) {
         auto deserialized_desc = memory::desc(serialized_wei_desc);
 
         ASSERT_EQ(pd.weights_desc(), deserialized_desc);
+
+        auto corrupted_blob = serialized_wei_desc;
+        corrupted_blob[0] ^= 0xFF;
+        EXPECT_ANY_THROW(memory::desc {corrupted_blob});
     }
 }
 

@@ -3130,6 +3130,12 @@ struct memory : public handle<dnnl_memory_t> {
 
         /// Construct a memory descriptor from a binary blob.
         ///
+        /// @note
+        ///     The blob must come from a trusted source. A blob created by a
+        ///     different oneDNN version is rejected. The blob must be at least
+        ///     as large as the one returned by #get_blob(), since its size is
+        ///     not verified.
+        ///
         /// @param blob A binary blob previously queried from a memory descriptor.
         desc(const std::vector<uint8_t> &blob) {
             dnnl_memory_desc_t md = nullptr;

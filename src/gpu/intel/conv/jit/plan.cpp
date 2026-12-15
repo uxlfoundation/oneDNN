@@ -828,6 +828,16 @@ bool x2r_plan_t::can_split(abc_kind_t abc, int factor) const {
     auto &idx = layout.blocks().back().idx;
     if (reorder && !has_outer_block(reorder.src, factor, idx)) return false;
     if (!load.can_split(factor)) return false;
+    if (reorder) {
+        // Load and reorder are split independently by their outer blocks, so
+        // the two must match. They may not when the reorder source is a
+        // transformed (e.g. direct-view) layout rather than the load layout.
+        auto &load_blocks = load.reg_layout().blocks();
+        if (load_blocks.empty()) return false;
+        auto &lb = load_blocks.back();
+        auto &rb = reorder.src.blocks().back();
+        if (lb.size != rb.size || lb.stride != rb.stride) return false;
+    }
     if (!x_reduce.can_split(factor)) return false;
     return true;
 }

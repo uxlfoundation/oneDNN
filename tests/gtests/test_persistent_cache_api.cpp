@@ -296,9 +296,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(
 
     // Re-create from blob (forces nested creation over existing cached entry),
     // then destroy the temporary primitive before evicting the cached entry.
-    {
-        auto p2 = matmul(pd, blob);
-    }
+    { auto p2 = matmul(pd, blob); }
     for (int i = 2; i <= 6; ++i)
         fill(i);
 

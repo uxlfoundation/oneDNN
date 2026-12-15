@@ -434,12 +434,12 @@ status_t brgemm_desc_set_postops(brgemm_desc_t *brg,
     brg->dt_d = dt_d;
     brg->typesize_D = static_cast<int>(types::data_type_size(brg->dt_d));
 
-    if (!IMPLICATION(brg->is_int8 && brg->dt_d == bf16,
+    if (!IMPLICATION((brg->is_f32 || brg->is_int8) && brg->dt_d == bf16,
                 is_superset(brg->isa_impl, avx512_core)
                         || brg->isa_impl == avx2_vnni_2))
         return status::unimplemented;
 
-    if (brg->is_int8 && brg->dt_d == bf16)
+    if ((brg->is_f32 || brg->is_int8) && brg->dt_d == bf16)
         brg->is_bf16_emu
                 = !(mayiuse(avx512_core_bf16) || brg->isa_impl == avx2_vnni_2);
 

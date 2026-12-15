@@ -393,6 +393,43 @@ TEST(iface_grouped_test_t, TestGroupedMatmulValidation) {
             dnnl::error);
 }
 
+TEST(iface_grouped_test_t, TestGroupedMatmulRuntimeStrides) {
+    engine eng = get_test_engine();
+
+    const int ngroups = 3;
+    const int M = 12, K = 8, N = 4;
+    const memory::dim rt = DNNL_RUNTIME_DIM_VAL;
+
+    // The dense tensors of a grouped matmul take no runtime dims or strides
+    auto src_md = memory::desc::grouped({M, K}, dt::f32, 0, ngroups);
+    auto wei_md
+            = memory::desc({ngroups, K, N}, dt::f32, memory::format_tag::abc);
+    auto dst_md = memory::desc::grouped({M, N}, dt::f32, 0, ngroups);
+    auto bia_rt = memory::desc({ngroups, N}, dt::f32, {rt, 1});
+    EXPECT_THROW(matmul::primitive_desc(eng, src_md, wei_md, bia_rt, dst_md),
+            dnnl::error);
+    auto bia_rtd = memory::desc({ngroups, rt}, dt::f32, memory::format_tag::ab);
+    EXPECT_THROW(matmul::primitive_desc(eng, src_md, wei_md, bia_rtd, dst_md),
+            dnnl::error);
+    auto wei_rt = memory::desc({ngroups, K, N}, dt::f32, {rt, N, 1});
+    EXPECT_THROW(
+            matmul::primitive_desc(eng, src_md, wei_rt, dst_md), dnnl::error);
+
+    post_ops po;
+    po.append_binary(algorithm::binary_mul,
+            memory::desc({ngroups, 1}, dt::f32, {rt, 1}));
+    primitive_attr attr;
+    attr.set_post_ops(po);
+    EXPECT_THROW(matmul::primitive_desc(eng, src_md, wei_md, dst_md, attr),
+            dnnl::error);
+
+    auto src_2dby2d = memory::desc::grouped({M, K}, dt::f32, 1, ngroups);
+    auto wei_2dby2d = memory::desc::grouped({K, N}, dt::f32, 0, ngroups);
+    auto dst_rt = memory::desc({ngroups, M, N}, dt::f32, {rt, N, 1});
+    EXPECT_THROW(matmul::primitive_desc(eng, src_2dby2d, wei_2dby2d, dst_rt),
+            dnnl::error);
+}
+
 TEST(iface_grouped_test_t, TestGroupedMatmulPatterns) {
     engine eng = get_test_engine();
 

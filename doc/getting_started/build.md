@@ -132,6 +132,8 @@ You can build the library on Linux, macOS, or Windows using the compiler of your
             -DONEDNN_GPU_RUNTIME=SYCL
    ~~~
 
+   @warning Intel oneAPI DPC++/C++ Compiler requires CMake v3.20 or later.
+
    @note Open-source version of oneAPI DPC++ Compiler does not have the icx driver,
    use clang/clang++ instead. Open-source version of oneAPI DPC++ Compiler may not
    contain OpenCL runtime. In this case, you can use `OPENCLROOT` CMake option or
@@ -318,7 +320,7 @@ Microsoft Visual Studio IDE.
          -DONEDNN_GPU_RUNTIME=SYCL
    ~~~
 
-   @warning Intel oneAPI DPC++/C++ Compiler on Windows requires CMake v3.23 or later.
+   @warning Intel oneAPI DPC++/C++ Compiler requires CMake v3.20 or later.
 
    @warning Intel oneAPI DPC++/C++ Compiler does not support CMake's Microsoft Visual
    Studio generator.

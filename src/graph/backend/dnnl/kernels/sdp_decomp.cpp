@@ -30,6 +30,7 @@
 #include "graph/backend/dnnl/passes/utils.hpp"
 
 #include "graph/backend/dnnl/op_executable.hpp"
+#include "graph/backend/dnnl/platform.hpp"
 
 #define VCHECK_SDP_PRIMITIVE(cond, status, msg, ...) \
     VCONDCHECK(graph, create, check, sdp_decomp_kernel_t, (cond), status, msg, \
@@ -58,9 +59,11 @@ status_t sdp_decomp_kernel_t<quantized, dt>::compile_impl(
 
     p_engine_ = make_dnnl_engine(*eng);
 
-    // get subgraph from the deep copied partition
-    subgraph_ = std::make_shared<subgraph_t>(
-            part->get_ops(), p_engine_, part->get_attr(), false, true);
+    // Deep copy the ops since the passes may fail after modifying them, and
+    // the fallback kernels compile from the same partition ops.
+    subgraph_
+            = std::make_shared<subgraph_t>(graph_t::deep_copy(part->get_ops()),
+                    p_engine_, part->get_attr(), false, true);
     BACKEND_DNNL_CHECK(set_given_inputs_outputs(subgraph_, inputs, outputs));
 
     // Check if it's supported by decomposition kernel
@@ -105,6 +108,12 @@ status_t sdp_decomp_kernel_t<quantized, dt>::compile_impl(
 
     // Run the added passes
     BACKEND_DNNL_CHECK(pipeline.run(subgraph_));
+
+    // The decomposed kernel only takes s8 weights.
+    VCHECK_SDP_PRIMITIVE(!quantized
+                    || platform::can_shift_u8_weights_to_s8(eng->kind())
+                    || !has_int8_matmul_with_u8_wei(subgraph_),
+            status::unimplemented, "u8 weights require VNNI");
 
     // fill information for inputs logical tensors
     for (size_t i = 0; i < inputs.size(); i++) {

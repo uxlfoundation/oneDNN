@@ -665,6 +665,13 @@ bool is_int8_matmul_with_u8_wei(const op_t *op) {
             == graph::data_type::u8;
 }
 
+bool has_int8_matmul_with_u8_wei(const std::shared_ptr<subgraph_t> &sg) {
+    for (const auto &op : sg->get_ops()) {
+        if (is_int8_matmul_with_u8_wei(op.get())) return true;
+    }
+    return false;
+}
+
 std::shared_ptr<op_t> clone_mul_scales(const std::shared_ptr<op_t> &scale_op) {
     VCHECK_UTILS(scale_op->num_inputs() <= 1
                     && !scale_op->has_attr(op_attr::with_runtime_scales),

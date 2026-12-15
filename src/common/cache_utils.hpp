@@ -104,8 +104,11 @@ struct cache_t {
 
                 // The key_t may contains pointers that should reside within the
                 // stored object. Therefore the pointers in the key may need
-                // updated.
-                update_entry(key, cv.get_value());
+                // updated. Only do it when this call inserted the entry: a
+                // forced creation over an existing entry returns an object the
+                // cache does not own, and repointing the stored key to it
+                // leaves the key dangling once the caller releases the object.
+                if (!p_future.valid()) update_entry(key, cv.get_value());
                 return cv;
             }
         }

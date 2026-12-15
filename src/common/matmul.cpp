@@ -166,6 +166,13 @@ status_t grouped_matmul_desc_init(matmul_desc_t *matmul_desc,
     VCHECK_MATMUL_UNIMPL(ndims_dst == expected_ndims_dst, VERBOSE_BAD_NDIMS,
             "dst", ndims_dst);
 
+    // In grouped matmul, dense ones take no runtime dims or strides
+    VCHECK_MATMUL_UNIMPL(!wei_d.has_runtime_dims_or_strides()
+                    && !dst_d.has_runtime_dims_or_strides()
+                    && !memory_desc_wrapper(op_d.bias_desc)
+                                .has_runtime_dims_or_strides(),
+            VERBOSE_RUNTIMEDIM_UNSUPPORTED);
+
     // Check dims for consistency
     const dim_t group_dim = is_2dby3d ? wei_d.dims()[0] : dst_d.dims()[0];
     VCHECK_MATMUL_UNIMPL(group_dim == group_count, VERBOSE_INCONSISTENT_DIM,
@@ -389,6 +396,8 @@ status_t grouped_matmul_attr_check(
                 const dim_t bin_N = src1_d.dims()[src1_d.ndims() - 1];
                 const dim_t total_M = dst_d.dims()[0];
                 const dim_t gc = dst_d.sparse_desc().grouped_desc.group_count;
+                VCHECK_MATMUL_UNIMPL(!src1_d.has_runtime_strides(),
+                        VERBOSE_RUNTIMEDIM_UNSUPPORTED);
                 VCHECK_MATMUL_UNIMPL(
                         bin_N == 1 || src1_d.matches_one_of_tag(format_tag::ab),
                         VERBOSE_UNSUPPORTED_TENSOR_LAYOUT, "binary post-op");

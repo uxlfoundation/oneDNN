@@ -201,4 +201,62 @@ HANDLE_EXCEPTIONS_FOR_TEST(
     }
 }
 
+#ifndef DNNL_DISABLE_PRIMITIVE_CACHE
+HANDLE_EXCEPTIONS_FOR_TEST(
+        persistent_cache_api_test_t, TestPersistentCacheNestedEviction) {
+    SKIP_IF(get_test_engine_kind() != engine::kind::gpu
+                    || (DNNL_GPU_RUNTIME != DNNL_RUNTIME_OCL
+                            && DNNL_GPU_RUNTIME != DNNL_RUNTIME_ZE),
+            "Cache blob API is only supported on OCL and ZE GPU runtimes.");
+
+    using dt = memory::data_type;
+    using tag = memory::format_tag;
+
+    engine eng = get_test_engine();
+    const int saved_capacity = get_primitive_cache_capacity();
+
+    set_primitive_cache_capacity(0);
+    set_primitive_cache_capacity(2);
+
+    memory::desc src({4, 64, 128}, dt::f16, tag::abc);
+    memory::desc wei({4, 128, 64}, dt::f16, tag::abc);
+    memory::desc dst({4, 64, 64}, dt::f16, tag::abc);
+    primitive_attr attr;
+    post_ops po;
+    po.append_eltwise(algorithm::eltwise_relu, 0.f, 0.f);
+    attr.set_post_ops(po);
+
+    auto pd = matmul::primitive_desc(eng, src, wei, dst, attr);
+    std::vector<uint8_t> blob;
+    {
+        auto p1 = matmul(pd);
+        blob = p1.get_cache_blob();
+        ASSERT_FALSE(blob.empty());
+    }
+
+    auto fill = [&](int n) {
+        memory::desc md({n, 1, 1, 1}, dt::f32, tag::nchw);
+        auto epd = eltwise_forward::primitive_desc(eng,
+                prop_kind::forward_inference, algorithm::eltwise_relu, md, md,
+                0.f, 0.f);
+        auto e = eltwise_forward(epd);
+    };
+
+    // Evict outer matmul while keeping its nested primitive cached.
+    fill(1);
+    set_primitive_cache_capacity(3);
+
+    // Re-create from blob (forces nested creation over existing cached entry),
+    // then destroy the temporary primitive before evicting the cached entry.
+    {
+        auto p2 = matmul(pd, blob);
+    }
+    for (int i = 2; i <= 6; ++i)
+        fill(i);
+
+    set_primitive_cache_capacity(0);
+    set_primitive_cache_capacity(saved_capacity);
+}
+#endif
+
 } // namespace dnnl

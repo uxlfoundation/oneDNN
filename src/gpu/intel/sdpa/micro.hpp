@@ -220,6 +220,8 @@ struct micro_fwd_t : public primitive_t {
                 VDISPATCH_SDPA(desc()->attn_mask_md()->dims[mask_k_index]
                                 == desc()->keys(),
                         VERBOSE_INVALID_BROADCAST, "attn_mask", mask_k_index);
+                VDISPATCH_SDPA(mask_dense_along_keys(),
+                        "attn_mask must be dense along the keys");
                 if (desc()->qry_md()->data_type == f8_e4m3) {
                     // an fp8 query still takes an xf16 mask, so the mask is
                     // not required to match it
@@ -612,6 +614,8 @@ struct micro_bwd_t : public primitive_t {
                 VDISPATCH_SDPA(desc()->attn_mask_md()->dims[mask_k_index]
                                 == desc()->keys(),
                         VERBOSE_INVALID_BROADCAST, "attn_mask", mask_k_index);
+                VDISPATCH_SDPA(mask_dense_along_keys(),
+                        "attn_mask must be dense along the keys");
                 VDISPATCH_SDPA(desc()->attn_mask_md()->data_type
                                 == desc()->qry_md()->data_type,
                         "Mask data type should match Qry/Dst data type.");

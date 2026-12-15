@@ -69,6 +69,14 @@ struct sdpa_pd_t : public primitive_desc_t {
         return (desc()->attn_mask_md()->data_type != data_type::undef);
     }
 
+    /// If true, the attention mask is plain and contiguous along the keys
+    bool mask_dense_along_keys() const {
+        const memory_desc_wrapper mdw(desc()->attn_mask_md());
+        return mdw.is_plain()
+                && (mdw.dims()[mask_k_index] == 1
+                        || mdw.blocking_desc().strides[mask_k_index] == 1);
+    }
+
     /// Returns the accumulation data type of the KQ matmul
     data_type_t kq_acc_dt() const { return desc()->kq_acc_dt; }
 

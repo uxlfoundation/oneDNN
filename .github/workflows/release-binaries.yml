@@ -181,7 +181,7 @@ jobs:
           image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           platforms: riscv64
 
-      # Keep the snapshot's binutils packages isolated from runner image updates.
+      # Build in a pinned container so runner image updates cannot affect the toolchain.
       - name: Build and test
         run: |
           docker run --rm \

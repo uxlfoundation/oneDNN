@@ -14150,7 +14150,11 @@ inline status set_verbose(verbose_severity severity) {
             static_cast<dnnl_verbose_severity_t>(severity)));
 }
 
-/// @copydoc dnnl_get_verbose_v2()
+/// Returns the highest verbose severity implied by the enabled flags.
+///
+/// @note This API is preview support in oneDNN v3 and may change.
+///
+/// @returns The highest enabled verbose severity.
 inline verbose_severity get_verbose_severity() {
     dnnl_verbose_severity_t severity;
     error::wrap_c_api(

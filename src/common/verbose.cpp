@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <map>
 #include <regex>
 #include <sstream>
 #include <vector>
@@ -92,7 +91,7 @@ namespace impl {
 // Versioning is used to communicate breaking verbose lines changes to
 // verbose_converter tool for maintaining compatibility smoother.
 // Numeration uses integers only and goes linearly from 0 to infinity.
-static constexpr char verbose_version[] = "v1";
+static constexpr char verbose_version[] = "v2";
 
 static setting_t<uint32_t> verbose {0};
 
@@ -141,6 +140,46 @@ static verbose_severity_t verbose_severity_from_flags(uint32_t flags) {
     }
     return verbose_severity::off;
 }
+
+static const char *verbose_severity_name(verbose_severity_t severity) {
+    for (const auto &level : severity_levels)
+        if (level.severity == severity) return level.name;
+    assert(!"unknown verbose severity");
+    return "unknown";
+}
+
+static verbose_severity_t verbose_severity_from_kind(
+        verbose_t::flag_kind kind) {
+    if (kind == verbose_t::none) return verbose_severity::info;
+    if (kind == verbose_t::debuginfo) return verbose_severity::debug;
+    return verbose_severity_from_flags(kind);
+}
+
+#ifdef DNNL_EXPERIMENTAL_LOGGING
+static log_manager_t::log_level_t severity_to_log_level(
+        verbose_severity_t severity) {
+    switch (severity) {
+        case verbose_severity::off: return log_manager_t::off;
+        case verbose_severity::error: return log_manager_t::error;
+        case verbose_severity::warn: return log_manager_t::warn;
+        case verbose_severity::info: return log_manager_t::info;
+        case verbose_severity::debug: return log_manager_t::debug;
+        case verbose_severity::trace: return log_manager_t::trace;
+        default: assert(!"unknown verbose severity"); return log_manager_t::off;
+    }
+}
+
+static void set_verbose_log_level(uint32_t flags) {
+    const auto &log_manager = log_manager_t::get_log_manager();
+    if (!log_manager.is_logger_enabled()) return;
+
+    auto severity = verbose_severity_from_flags(flags);
+    if (is_dev_mode() && verbose_t::get_debuginfo(flags) > 0
+            && severity != verbose_severity::trace)
+        severity = verbose_severity::debug;
+    log_manager.set_log_level(severity_to_log_level(severity));
+}
+#endif
 
 // Component filters help manage verbose output by parsing and printing for
 // matching components. The filter status is tracked from verbose initializaton,
@@ -354,13 +393,7 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
         verbose.set(val);
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
-        const log_manager_t &log_manager = log_manager_t::get_log_manager();
-        if (log_manager.is_logger_enabled()) {
-            if (!user_opt.empty())
-                log_manager.set_log_level(user_opt);
-            else if (valid_severity)
-                log_manager.set_log_level(severity_opt);
-        }
+        set_verbose_log_level(val);
 #endif
     }
 
@@ -1933,12 +1966,12 @@ std::string rt_mds2str(primitive_kind_t prim_kind, const memory_desc_t *src_md,
     return s;
 }
 
-// Designated function to prepend a verbose marker and correspondent version.
-// Note: intended to be called inside `verbose_printf_impl` only!
-std::string prepend_identifier_and_version(const char *fmt_str) {
+std::string prepend_identifier_and_version(
+        const char *fmt_str, verbose_t::flag_kind kind) {
     assert(std::string(fmt_str).find("onednn_verbose") == std::string::npos);
-    std::string s
-            = "onednn_verbose," + std::string(verbose_version) + "," + fmt_str;
+    std::string s = "onednn_verbose," + std::string(verbose_version) + ","
+            + verbose_severity_name(verbose_severity_from_kind(kind)) + ","
+            + fmt_str;
     return s;
 }
 
@@ -1947,33 +1980,18 @@ void verbose_printf_impl(const char *raw_fmt_str, verbose_t::flag_kind kind) {
     return;
 #endif
 
-    if (get_verbose(kind)) print_header();
+    const auto header_kind
+            = kind == verbose_t::none ? verbose_t::create_check : kind;
+    if (get_verbose(header_kind)) print_header();
 
-    const auto &fmt_str = prepend_identifier_and_version(raw_fmt_str);
+    const auto &fmt_str = prepend_identifier_and_version(raw_fmt_str, kind);
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
     const log_manager_t &log_manager = log_manager_t::get_log_manager();
 
     if (log_manager.is_logger_enabled()) {
-        static const std::map<verbose_t::flag_kind, log_manager_t::log_level_t>
-                verbose_to_log_map {
-                        {verbose_t::all, log_manager_t::trace},
-                        {verbose_t::debuginfo, log_manager_t::debug},
-                        {verbose_t::level1, log_manager_t::info},
-                        {verbose_t::level2, log_manager_t::info},
-                        {verbose_t::create_dispatch, log_manager_t::debug},
-                        {verbose_t::create_check, log_manager_t::debug},
-                        {verbose_t::create_profile, log_manager_t::info},
-                        {verbose_t::profile_externals, log_manager_t::info},
-                        {verbose_t::exec_profile, log_manager_t::info},
-                        {verbose_t::trace, log_manager_t::trace},
-                        {verbose_t::exec_check, log_manager_t::error},
-                        {verbose_t::error, log_manager_t::critical},
-                        {verbose_t::warn, log_manager_t::warn},
-                        {verbose_t::none, log_manager_t::off},
-                };
-
-        log_manager.log(fmt_str.c_str(), verbose_to_log_map.at(kind));
+        log_manager.log(fmt_str.c_str(),
+                severity_to_log_level(verbose_severity_from_kind(kind)));
     }
     if (log_manager.is_console_enabled()) {
         printf("%s", fmt_str.c_str());
@@ -2086,10 +2104,7 @@ dnnl_status_t dnnl_set_verbose(int level) {
     verbose.set(verbose_level);
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
-    // if logging is enabled, this also updates the logging level for the outputs
-    const log_manager_t &log_manager = log_manager_t::get_log_manager();
-    if (log_manager.is_logger_enabled())
-        log_manager.set_log_level(std::to_string(level));
+    set_verbose_log_level(verbose_level);
 #endif
 
     return success;
@@ -2101,15 +2116,11 @@ dnnl_status_t dnnl_set_verbose_v2(dnnl_verbose_severity_t severity) {
     if (severity < verbose_severity::off || severity > verbose_severity::trace)
         return invalid_arguments;
 
-    verbose.set(verbose_flags_from_severity(severity));
+    const uint32_t verbose_level = verbose_flags_from_severity(severity);
+    verbose.set(verbose_level);
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
-    const log_manager_t &log_manager = log_manager_t::get_log_manager();
-    if (log_manager.is_logger_enabled()) {
-        static const char *severity_names[]
-                = {"off", "error", "warn", "info", "debug", "trace"};
-        log_manager.set_log_level(severity_names[severity]);
-    }
+    set_verbose_log_level(verbose_level);
 #endif
 
     return success;

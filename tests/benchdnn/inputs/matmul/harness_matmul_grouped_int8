@@ -1,0 +1,127 @@
+# Symmetric int8 / W4A8 grouped GEMM harness (nightly)
+# s8 src, s8 or s4 wei, no zero points; f32/bf16 dst
+# Temporary: to be replaced by the generated harness.
+
+########################################
+# int8, W4A8: grouped GEMM             #
+########################################
+
+# s8/s8: per-token src, per-column wei scales, no zero points.
+--reset
+--wtag=any,abc,acb
+--grouped=0:4:8+8+8+8,0:4:8+0+16+8,0:4:1+1+1+29
+--dt=s8:s8:f32
+--attr-scales=src:1+wei:5:f32
+32x64:4x64x96
+--wtag=any,abc
+--dt=s8:s8:bf16
+--attr-scales=src:1:bf16+wei:5:bf16
+32x80:4x80x112
+
+# s8/s8: K-blocked scales, src and wei K group must match (multiple of 4).
+--reset
+--wtag=abc,acb
+--grouped=0:4:8+8+8+8,0:4:8+0+16+8
+--dt=s8:s8:f32
+--attr-scales=src:3:f32:1x128+wei:7:f32:128x1
+32x512:4x512x80
+--dt=s8:s8:bf16
+--attr-scales=src:3:bf16:1x32+wei:7:bf16:32x1
+32x384:4x384x96
+--grouped=0:4:8+8+8+8
+--dt=s8:s8:f32
+--attr-scales=src:3:f32:1x12+wei:7:f32:12x1
+32x192:4x192x112
+--dt=s8:s8:bf16
+--attr-scales=src:3:bf16:1x48+wei:7:bf16:48x1
+32x240:4x240x128
+
+# s8/s8: per-token src with K-blocked wei.
+--reset
+--wtag=any,abc,acb
+--grouped=0:4:8+8+8+8,0:4:1+1+1+29
+--dt=s8:s8:f32
+--attr-scales=src:1+wei:7:f32:128x1
+32x512:4x512x144
+--grouped=0:4:8+0+16+8
+--dt=s8:s8:bf16
+--attr-scales=src:1:bf16+wei:7:bf16:32x1
+32x416:4x416x160
+--dt=s8:s8:f32
+--attr-scales=src:1+wei:7:f32:48x1
+32x336:4x336x176
+
+# Symmetric static int8 with per-expert bias and post-ops
+--reset
+--dt=s8:s8:bf16
+--wtag=any
+--grouped=0:4:8+8+8+8
+--bia-dt=f32
+--bia_mask=2
+--attr-scales=src:1+wei:5:f32
+--attr-post-ops=,eltwise_relu,eltwise_relu:0.25,eltwise_swish:1.0,eltwise_gelu_tanh,eltwise_clip:-1.0:2.0,eltwise_clip_v2:-0.5:0.5,mul:f32:3:grouped,mul:bf16:3:grouped,eltwise_swish:1.0+mul:f32:3:grouped,eltwise_relu:0.1+eltwise_clip:-2.0:2.0,eltwise_gelu_erf,eltwise_tanh,eltwise_logistic,eltwise_mish,mul:f32:3:ab,mul:bf16:3:ab
+32x128:4x128x208
+--wtag=abc
+--bia-dt=bf16
+--attr-post-ops=,eltwise_relu,mul:f32:3:grouped
+32x144:4x144x224
+
+# s8/s4 (W4A8): same scale pairs as s8, no zero points; plain wei abc only.
+--reset
+--wtag=any,abc
+--grouped=0:4:8+8+8+8,0:4:8+0+16+8,0:4:1+1+1+29
+--dt=s8:s4:f32
+--attr-scales=src:1+wei:5:f32
+32x64:4x64x240
+--grouped=0:4:8+8+8+8
+--dt=s8:s4:bf16
+--attr-scales=src:1:bf16+wei:5:bf16
+32x80:4x80x256
+
+# s8/s4: K-blocked wei scales, src K group or per-token src.
+--reset
+--wtag=any,abc
+--grouped=0:4:8+8+8+8,0:4:8+0+16+8
+--dt=s8:s4:f32
+--attr-scales=src:3:f32:1x128+wei:7:f32:128x1
+32x512:4x512x272
+--dt=s8:s4:bf16
+--attr-scales=src:3:bf16:1x32+wei:7:bf16:32x1
+32x416:4x416x288
+--dt=s8:s4:f32
+--attr-scales=src:1+wei:7:f32:128x1
+32x384:4x384x304
+--grouped=0:4:1+1+1+29
+--dt=s8:s4:bf16
+--attr-scales=src:1:bf16+wei:7:bf16:48x1
+32x336:4x336x320
+# K group 12 is not a multiple of 8, so only plain weights (abc) run on Zen.
+--wtag=abc
+--grouped=0:4:8+8+8+8,0:4:1+1+1+29
+--dt=s8:s4:f32
+--attr-scales=src:3:f32:1x12+wei:7:f32:12x1
+32x192:4x192x336
+
+# Symmetric static W4A8 with per-expert bias and post-ops
+--reset
+--dt=s8:s4:f32
+--wtag=any
+--grouped=0:4:8+8+8+8
+--bia-dt=f32
+--bia_mask=2
+--attr-scales=src:1+wei:5:f32
+--attr-post-ops=,eltwise_relu,eltwise_relu:0.25,eltwise_swish:1.0,eltwise_gelu_tanh,eltwise_clip:-1.0:2.0,eltwise_clip_v2:-0.5:0.5,mul:f32:3:grouped,mul:bf16:3:grouped,eltwise_swish:1.0+mul:f32:3:grouped,eltwise_relu:0.1+eltwise_clip:-2.0:2.0,eltwise_gelu_erf,eltwise_tanh,eltwise_logistic,mul:f32:3:ab,mul:bf16:3:ab
+32x160:4x160x352
+--dt=s8:s4:bf16
+--wtag=abc
+--bia-dt=bf16
+--attr-post-ops=,eltwise_relu,mul:f32:3:grouped,eltwise_swish:1.0+mul:f32:3:grouped
+32x176:4x176x368
+
+# s8/s4: acb wei with N == 1.
+--reset
+--dt=s8:s4:f32,s8:s4:bf16
+--wtag=acb
+--grouped=0:4:8+8+8+8,0:4:2+0+1+29
+--attr-scales=src:1+wei:5:f32
+32x64:4x64x1

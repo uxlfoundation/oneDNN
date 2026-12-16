@@ -104,6 +104,17 @@ private:
     int max_batch_size();
     int phase_count(alg_kind_t alg);
 
+    // gelu_erf constants kept in the leading scratch registers.
+    static constexpr int gelu_erf_nconsts = 13;
+    int gelu_erf_const_regs() const {
+        return utils::div_up(
+                gelu_erf_nconsts * (int)sizeof(float), ngen::GRF::bytes(hw()));
+    }
+    ngen::Subregister gelu_erf_const(int idx) const {
+        int per_reg = ngen::GRF::bytes(hw()) / (int)sizeof(float);
+        return scratch_[idx / per_reg].f(idx % per_reg);
+    }
+
     void relu_zero_ns_prepare_fwd();
     void relu_prepare_bwd();
     void abs_prepare_bwd();

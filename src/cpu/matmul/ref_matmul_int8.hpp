@@ -49,6 +49,9 @@ struct ref_matmul_int8_t : public primitive_t {
             const auto bia_type = weights_md(1)->data_type;
             const auto dst_type = dst_md(0)->data_type;
 
+            VDISPATCH_MATMUL(utils::one_of(weights_md(0)->format_kind,
+                                     format_kind::any, format_kind::blocked),
+                    VERBOSE_UNSUPPORTED_FORMAT_KIND);
             VDISPATCH_MATMUL(
                     is_dense_format_kind(), VERBOSE_UNSUPPORTED_SPARSE_CFG);
             VDISPATCH_MATMUL(

@@ -180,6 +180,19 @@ bool zen_fuses_post_op(
 #endif
 
 status_t zen_matmul_t::pd_t::init(const engine_t *engine) {
+    if (!zen::is_zen_packed(*weights_md(0))) return init_zen(engine);
+
+    // Grouped zen_packed weights belong to the grouped Zen matmuls.
+    VDISPATCH_MATMUL(is_dense_format_kind(), VERBOSE_UNSUPPORTED_SPARSE_CFG);
+
+    // Integer zen_packed weights belong to zen_lowp_matmul_t.
+    VDISPATCH_MATMUL(utils::one_of(weights_md(0)->data_type, f32, bf16, f16),
+            VERBOSE_UNSUPPORTED_DT_CFG);
+
+    return init_zen(engine);
+}
+
+status_t zen_matmul_t::pd_t::init_zen(const engine_t *engine) {
     using smask_t = primitive_attr_t::skip_mask_t;
 
 #if !DNNL_X64_USE_ZEN

@@ -470,7 +470,7 @@ class HashableEntry(FormattedMapping):
         return ",".join(parts)
 
     def __str__(self):
-        return f"onednn_verbose,v1,primitive,{super().__str__()},0"
+        return f"onednn_verbose,v2,info,primitive,{super().__str__()},0"
 
 
 class Entry(HashableEntry):

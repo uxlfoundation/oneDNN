@@ -242,6 +242,17 @@ struct verbose_t {
         level1 = error | exec_profile | warn,
         level2 = error | exec_profile | warn | create_profile,
 
+        // Cumulative masks translate severity levels into existing verbose
+        // flags without enabling developer-only debuginfo.
+        severity_off = none,
+        severity_error = error,
+        severity_warn = severity_error | warn,
+        severity_info
+        = severity_warn | create_profile | exec_profile | profile_externals,
+        severity_debug
+        = severity_info | create_check | exec_check | create_dispatch,
+        severity_trace = severity_debug | create_trace | exec_trace,
+
         all = (uint32_t)-1,
     };
 
@@ -342,11 +353,8 @@ inline std::string format_verbose_string(
 
 // processes fixed strings for logging and printing
 inline void verbose_printf(const char *fmt_str) {
-    // by default, verbose_t::create_check is passed to the logger
-    // so that it prints at spdlog log_level_t::info when no verbose flag
-    // is specified. This is useful for printing headers, format fields, etc.
-    // which do not correspond to a specific verbose kind.
-    verbose_printf_impl(fmt_str, verbose_t::create_check);
+    // Messages without a specific verbose kind use the info severity.
+    verbose_printf_impl(fmt_str, verbose_t::none);
 }
 
 // When logging is enabled, a verbose flag can be specified which allows the
@@ -360,11 +368,8 @@ inline void verbose_printf(verbose_t::flag_kind kind, const char *fmt_str) {
 template <typename... str_args>
 inline void verbose_printf(const char *fmt_str, str_args... args) {
     std::string msg = format_verbose_string(fmt_str, args...);
-    // by default, verbose_t::create_check is passed to the logger
-    // so that it prints at spdlog log_level_t::info when no verbose flag
-    // is specified. This is useful for printing headers, format fields, etc.
-    // which do not correspond to a specific verbose kind.
-    verbose_printf_impl(msg.c_str(), verbose_t::create_check);
+    // Messages without a specific verbose kind use the info severity.
+    verbose_printf_impl(msg.c_str(), verbose_t::none);
 }
 
 template <typename... str_args>

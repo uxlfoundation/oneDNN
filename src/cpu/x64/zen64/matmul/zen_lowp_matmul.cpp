@@ -152,13 +152,19 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
 
     // ---- Datatype validation ----
     // Two low-precision configurations are handled by this impl:
-    //  1. int8 static quant: u8/s8 src, s8 wei, u8/s8/s32/f32/bf16 dst; s32
-    //     accum.
+    //  1. int8 static quant: u8/s8 src, s8 wei, u8/s8/s32/f32/bf16 dst (and
+    //     f16 with Zen packed weights); s32 accum.
     //  2. WOQ (weight decompression): bf16 src, s4/u4 wei, bf16/f32 dst; f32
     //     accum; weights dequantized via weight scales (+ a u4 weight zp,
     //     which is required for u4 and rejected for s4).
-    const bool is_int8 = utils::one_of(src_dt, u8, s8) && wei_dt == s8
-            && utils::one_of(dst_dt, u8, s8, s32, f32, bf16);
+    const bool int8_operands = utils::one_of(src_dt, u8, s8) && wei_dt == s8;
+    // A single Zen packed weight supports additional int8 forms.
+    const bool zen_packed_wei = int8_operands && !is_batched
+            && (zen::is_zen_packed(*weights_md(0))
+                    || memory_desc_wrapper(weights_md(0)).format_any());
+    const bool is_int8 = int8_operands
+            && (utils::one_of(dst_dt, u8, s8, s32, f32, bf16)
+                    || (zen_packed_wei && dst_dt == f16));
     const bool is_woq = src_dt == bf16 && utils::one_of(wei_dt, s4, u4)
             && utils::one_of(dst_dt, bf16, f32);
     VDISPATCH_MATMUL(
@@ -180,10 +186,13 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
             IMPLICATION(is_woq, woq_fpmath_ok), VERBOSE_UNSUPPORTED_ATTR);
 
     // ---- Bias validation ----
-    // Bias, when present, must be f32 or bf16 and follow the 1xN broadcast.
+    // Bias, when present, must be f32 or bf16 (or f16 with Zen packed weights)
+    // and follow the 1xN broadcast.
     if (with_bias()) {
         const auto bia_dt = weights_md(1)->data_type;
-        VDISPATCH_MATMUL(utils::one_of(bia_dt, f32, bf16) && is_bias_1xN(),
+        VDISPATCH_MATMUL((utils::one_of(bia_dt, f32, bf16)
+                                 || (zen_packed_wei && bia_dt == f16))
+                        && is_bias_1xN(),
                 VERBOSE_UNSUPPORTED_BIAS_CFG);
     }
 
@@ -312,22 +321,21 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
                 VERBOSE_UNSUPPORTED_POSTOP);
 
         // Zero-points: a per-tensor source zero-point with a u8 source, and a
-        // per-tensor destination zero-point with a u8 destination (ZenDNN's
-        // AOCL-DLP static-quant zero-point compensation is u8-only). Weight
-        // zero-points, s8 src/dst zero-points, and any non-per-tensor / grouped
-        // zero-point are rejected.
+        // per-tensor destination zero-point with a u8 destination; with Zen
+        // packed weights, also an s8 source and destination. Weight zero-points
+        // and non-per-tensor/grouped zero-points are rejected.
         const auto &zero_points = attr()->zero_points_;
         VDISPATCH_MATMUL(zero_points.has_default_values(DNNL_ARG_WEIGHTS),
                 VERBOSE_UNSUPPORTED_ZP_CFG);
         if (!zero_points.has_default_values(DNNL_ARG_SRC)) {
-            VDISPATCH_MATMUL(src_dt == u8
+            VDISPATCH_MATMUL((src_dt == u8 || zen_packed_wei)
                             && zero_points.get_mask(DNNL_ARG_SRC) == 0
                             && zero_points.get(DNNL_ARG_SRC)
                                        .has_default_groups(),
                     VERBOSE_UNSUPPORTED_ZP_CFG);
         }
         if (!zero_points.has_default_values(DNNL_ARG_DST)) {
-            VDISPATCH_MATMUL(dst_dt == u8
+            VDISPATCH_MATMUL((dst_dt == u8 || (zen_packed_wei && dst_dt == s8))
                             && zero_points.get_mask(DNNL_ARG_DST) == 0
                             && zero_points.get(DNNL_ARG_DST)
                                        .has_default_groups(),
@@ -354,22 +362,43 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
     VDISPATCH_MATMUL(
             !has_runtime_dims_or_strides(), VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
-    // Quantized weights must be passed in a plain ab/ba layout (abc/acb with a
-    // batch). Prepacked (zen_packed) weights are disabled: when this
-    // implementation declines, the next one cannot read the opaque layout.
-    // format_any is declined as well, so the implementation that runs picks
-    // the weights layout. WOQ consumes only prepacked s4/u4 weights, so it
-    // declines.
-    VDISPATCH_MATMUL(!zen::is_zen_packed(*weights_md(0)),
-            VERBOSE_UNSUPPORTED_FORMAT_KIND);
-    VDISPATCH_MATMUL(!memory_desc_wrapper(weights_md(0)).format_any(),
-            VERBOSE_UNSUPPORTED_TAG_S, "weights");
+    // WOQ consumes only prepacked s4/u4 weights, which this implementation
+    // does not take, so it declines.
     VDISPATCH_MATMUL(!is_woq, VERBOSE_UNSUPPORTED_FEATURE,
             "weight-only quantization requires prepacked weights");
 
+    // Prepack path: an open weights layout (format_any) is answered with the
+    // opaque zen_packed format. ZenDNN defines and consumes its bytes.
+    const bool wei_format_any = memory_desc_wrapper(weights_md(0)).format_any();
+    const bool wei_already_packed = zen::is_zen_packed(*weights_md(0));
+    // A prepack records one source type for u8 and s8 sources.
+    VDISPATCH_MATMUL(!wei_already_packed
+                    || weights_md(0)->format_desc.zen_packed_desc.gemm_src_dt
+                            == zen::zen_packed_src_dt(wei_dt),
+            VERBOSE_UNSUPPORTED_FORMAT_KIND);
+
+    // This symmetric-quantization form requires Zen packed weights.
+    const bool one_row_sym_quant = src_dt == s8
+            && src_md(0)->dims[ndims() - 2] == 1
+            && utils::one_of(dst_dt, f32, bf16)
+            && !attr()->scales_.has_default_values(DNNL_ARG_SRC)
+            && attr()->scales_.get_mask(DNNL_ARG_WEIGHTS) == wei_qmask_N();
+    VDISPATCH_MATMUL(zen_packed_wei || !one_row_sym_quant
+                    || !(wei_already_packed || wei_format_any),
+            VERBOSE_UNSUPPORTED_SCALES_CFG);
+
     VDISPATCH_MATMUL(set_default_formats(), VERBOSE_UNSUPPORTED_TAG);
 
-    VDISPATCH_MATMUL(gemm_based::check_gemm_compatible_formats(*this),
+    // One prepack serves u8 and s8 sources.
+    if (wei_format_any)
+        VDISPATCH_MATMUL_SC(zen::init_zen_packed_md(weights_md_,
+                                    zen::zen_packed_src_dt(wei_dt), K(), N(),
+                                    is_batched ? wei_batch : 1),
+                VERBOSE_UNSUPPORTED_TAG);
+    const bool wei_zen_packed = wei_already_packed || wei_format_any;
+
+    VDISPATCH_MATMUL(
+            wei_zen_packed || gemm_based::check_gemm_compatible_formats(*this),
             VERBOSE_INCOMPATIBLE_GEMM_FMT);
 
     // Source and destination may have padded inner leading dimensions, but
@@ -396,8 +425,9 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
                 batch_is_outermost(src_md(0)), VERBOSE_UNSUPPORTED_TAG);
         VDISPATCH_MATMUL(
                 batch_is_outermost(dst_md(0)), VERBOSE_UNSUPPORTED_TAG);
-        VDISPATCH_MATMUL(
-                batch_is_outermost(weights_md(0)), VERBOSE_UNSUPPORTED_TAG);
+        if (!wei_zen_packed)
+            VDISPATCH_MATMUL(
+                    batch_is_outermost(weights_md(0)), VERBOSE_UNSUPPORTED_TAG);
     }
 
     VDISPATCH_MATMUL(!::dnnl::impl::cpu::x64::binary_injector::
@@ -455,18 +485,30 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
     const matmul_helper_t helper(memory_desc_wrapper(src_md(0)),
             memory_desc_wrapper(weights_md(0)), memory_desc_wrapper(dst_md(0)));
     const dim_t int_max = std::numeric_limits<int>::max();
+    // Packed weights have no blocking_desc; the backend uses ldb = N.
+    const dim_t wei_ldb = wei_zen_packed ? N() : helper.ldb();
     const dim_t batch_count = src_batch > wei_batch ? src_batch : wei_batch;
     bool fits_zen_int_api = helper.M() <= int_max && helper.N() <= int_max
             && helper.K() <= int_max && helper.lda() <= int_max
-            && helper.ldb() <= int_max && helper.ldc() <= int_max
+            && wei_ldb <= int_max && helper.ldc() <= int_max
             && src_batch <= int_max && wei_batch <= int_max
             && batch_count <= int_max;
 
+    // The per-batch weight stride is per_slice_size / element size, so the
+    // division must be exact.
+    if (is_batched && wei_zen_packed) {
+        const memory_desc_wrapper wei_d(weights_md(0));
+        const size_t wei_storage_size = wei_d.data_type_size();
+        const size_t per_slice = wei_d.zen_packed_desc().per_slice_size;
+        VDISPATCH_MATMUL(
+                wei_storage_size > 0 && per_slice % wei_storage_size == 0,
+                VERBOSE_INCONSISTENT_MDS, "weights", "packed-slice-size");
+    }
+
     if (is_batched && fits_zen_int_api) {
-        const auto bmm
-                = compute_zen_lowp_bmm_params(memory_desc_wrapper(src_md(0)),
-                        memory_desc_wrapper(weights_md(0)), helper,
-                        /*wei_is_zen_packed=*/false);
+        const auto bmm = compute_zen_lowp_bmm_params(
+                memory_desc_wrapper(src_md(0)),
+                memory_desc_wrapper(weights_md(0)), helper, wei_zen_packed);
         const size_t int_max_sz = static_cast<size_t>(int_max);
         fits_zen_int_api = bmm.stride_src <= int_max_sz
                 && bmm.stride_wei <= int_max_sz && bmm.stride_dst <= int_max_sz;
@@ -817,7 +859,8 @@ status_t zen_lowp_matmul_t::execute_body(const exec_ctx_t &ctx) const {
 
     const bool wei_is_zen_packed = is_zen_packed(*pd()->weights_md(0));
     assert(!wei_is_zen_packed
-            || weights_d.zen_packed_desc().gemm_src_dt == src_d.data_type());
+            || weights_d.zen_packed_desc().gemm_src_dt
+                    == zen_packed_src_dt(weights_d.data_type()));
     char mem_format_b = 'n';
     char transB;
     dim_t ldb;

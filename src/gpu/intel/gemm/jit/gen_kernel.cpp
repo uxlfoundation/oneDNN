@@ -15,6 +15,8 @@
 *******************************************************************************/
 
 #include <cstdio>
+#include <cstdlib>
+#include <execinfo.h>
 #include <functional>
 #include <stdexcept>
 
@@ -372,6 +374,48 @@ status_t gen_desc_t::finalize(
 
     auto bare = make_bare_entry(catalog_hw_);
     const auto *base = entry_ ? entry_ : &bare;
+
+    auto loopName = [](LoopType loop) -> const char * {
+    if (loop == LoopM) return "M";
+    if (loop == LoopN) return "N";
+    if (loop == LoopK) return "K";
+    return "?";
+};
+
+auto walkName = [](WalkOrder order) -> const char * {
+    if (order == WalkOrder::HW2D) return "HW2D";
+    if (order == WalkOrder::SimpleLinear) return "LI";
+    if (order == WalkOrder::Boustrophedon) return "BO";
+    if (order == WalkOrder::Hilbertlike) return "HI";
+    if (order == WalkOrder::NestedLinear) return "NL";
+    return "UNKNOWN";
+};
+
+auto logStrategy = [&](const char *stage) {
+    gpu_debug()
+        << "[GEMM-WALK] " << stage
+        << " shape=" << m_ << "x" << n_ << "x" << k_
+        << " loopOrder="
+        << loopName(strategy_.loopOrder[0])
+        << loopName(strategy_.loopOrder[1])
+        << loopName(strategy_.loopOrder[2])
+        << " cWalkOrder=" << walkName(strategy_.cWalkOrder)
+        << " wg="
+        << strategy_.wg[LoopM] << "x"
+        << strategy_.wg[LoopN] << "x"
+        << strategy_.wg[LoopK]
+        << " unroll="
+        << strategy_.unroll[LoopM] << "x"
+        << strategy_.unroll[LoopN] << "x"
+        << strategy_.unroll[LoopK]
+        << " blocking="
+        << strategy_.blocking[LoopM] << "x"
+        << strategy_.blocking[LoopN]
+        << " persistent=" << strategy_.persistent
+        << " kParallel=" << strategy_.kParallel
+        << " GRF=" << strategy_.GRFs;
+};
+
     std::string str = kernel_override_;
     GEMMStrategy launch;
     try {
@@ -413,11 +457,16 @@ status_t gen_desc_t::finalize(
         }
         resolved_str_ = str;
         apply_strategy(str);
-        if (enable_generator_dsl()) fixup_dsl_strategy(strategy_);
+        logStrategy("AFTER apply_strategy");
+        if (enable_generator_dsl()) {
+            fixup_dsl_strategy(strategy_);
+            logStrategy("AFTER fixup_dsl_strategy");
+        }
         auto resolved = resolve_launch(strategy_, *base, tags, eval_params);
         if (resolved.variable_beta) problem_.beta = Scalar();
         launch = std::move(resolved.strategy);
         aux_params_ = resolved.aux;
+        logStrategy("AFTER resolve_launch");
     } catch (const std::exception &e) { return reject(e.what()); }
     // Preflight may drop decisions (e.g. kv when batched); compare against that.
     auto want = decisions_of(launch);
@@ -426,7 +475,18 @@ status_t gen_desc_t::finalize(
         strategy_.barrierFreq = 0;
 
     // Disable linear ordering and persistent threads if the GEMM doesn't fill the GPU.
-    if (m_ >= 0 && n_ >= 0 && eu_count_ >= 0) {
+    logStrategy("BEFORE auto tile adjustment");
+
+    const char *autoWalkDecision = "not evaluated";
+
+    // Experimental option: preserve explicitly supplied GEMM strategy.
+    const bool skipAutoWalk =
+            !kernel_override_.empty()
+            && std::getenv("ONEDNN_GEMM_WALK_SKIP_AUTO") != nullptr;
+
+    if (skipAutoWalk) {
+        autoWalkDecision = "skip: explicit GEMM kernel override";
+    } else if (m_ >= 0 && n_ >= 0 && eu_count_ >= 0) {
         int wg_tile_m = strategy_.wg[LoopM] * strategy_.unroll[LoopM];
         int wg_tile_n = strategy_.wg[LoopN] * strategy_.unroll[LoopN];
         if (wg_tile_m > 0 && wg_tile_n > 0) {
@@ -453,14 +513,37 @@ status_t gen_desc_t::finalize(
                     && m_tiles > 1 && n_tiles > 1)
                 use_linear_m = use_linear_n = false;
 
+            // Print geometry and decision conditions.
+            gpu_debug()
+                    << "[GEMM-WALK] AUTO GEOMETRY"
+                    << " m=" << m_
+                    << " n=" << n_
+                    << " k=" << k_
+                    << " eu_count=" << eu_count_
+                    << " GRF=" << launch.GRFs
+                    << " wg_tile_m=" << wg_tile_m
+                    << " wg_tile_n=" << wg_tile_n
+                    << " m_tiles=" << m_tiles
+                    << " n_tiles=" << n_tiles
+                    << " thread_per_tg=" << thread_per_tg
+                    << " thread_gpu=" << thread_gpu
+                    << " tiles_gpu=" << tiles_gpu
+                    << " use_linear=" << use_linear
+                    << " use_linear_m=" << use_linear_m
+                    << " use_linear_n=" << use_linear_n
+                    << " fused=" << strategy_.fused;
+
             if (use_linear) {
-                if (strategy_.kParallelVariable)
+                if (strategy_.kParallelVariable) {
+                    autoWalkDecision = "LI: kParallelVariable";
                     strategy_.cWalkOrder = WalkOrder::SimpleLinear;
-                else if (strategy_.kParallel
+                } else if (strategy_.kParallel
                         && (strategy_.fuseBeta || strategy_.fusePostOps)) {
+                    autoWalkDecision = "LI: kParallel fused";
                     strategy_.persistent = false;
                     strategy_.cWalkOrder = WalkOrder::SimpleLinear;
                 } else {
+                    autoWalkDecision = "HW2D: full grid";
                     strategy_.persistent = false;
                     strategy_.cWalkOrder = WalkOrder::HW2D;
                     strategy_.blocking[LoopM] = 16777216;
@@ -468,21 +551,47 @@ status_t gen_desc_t::finalize(
                 }
             } else if (use_linear_m || use_linear_n) {
                 if (use_linear_n && !use_linear_m) {
+                    autoWalkDecision = "LI + NMK";
                     strategy_.loopOrder[0] = LoopN;
                     strategy_.loopOrder[1] = LoopM;
                 } else if (use_linear_m && !use_linear_n) {
+                    autoWalkDecision = "LI + MNK";
                     strategy_.loopOrder[0] = LoopM;
                     strategy_.loopOrder[1] = LoopN;
+                } else {
+                    autoWalkDecision = "LI + keep loopOrder";
                 }
                 strategy_.cWalkOrder = WalkOrder::SimpleLinear;
+            } else {
+                autoWalkDecision = "keep original strategy";
             }
+
+            gpu_debug()
+                    << "[GEMM-WALK] AUTO DECISION = "
+                    << autoWalkDecision;
+        } else {
+            autoWalkDecision = "invalid wg_tile";
         }
+    } else {
+        autoWalkDecision = "skipped: invalid geometry";
     }
 
+    gpu_debug()
+            << "[GEMM-WALK] FINAL AUTO DECISION = "
+            << autoWalkDecision;
+
+    logStrategy("AFTER auto tile adjustment");
+
     prepare(strategy_, problem_, tags);
+    logStrategy("AFTER prepare / adjustStrategy");
+
     try {
         strategy_.preflight(hw_, problem_);
+	logStrategy("AFTER preflight");
+
     } catch (const std::exception &e) { return reject(e.what()); } catch (...) {
+	    logStrategy("PREFLIGHT FAILED");
+
         return reject("preflight failed");
     }
     auto have = launch_decisions(strategy_, k_, aux_params_);
@@ -493,6 +602,13 @@ status_t gen_desc_t::finalize(
             || strategy_.barrierFreq == launch.barrierFreq);
     if ((have.kb || have.kv) && !strategy_.C.atomic)
         return reject("k-parallel without C atomics");
+
+    // cinfba's A source is a tile-major stream of 12 B records, one per 4 rows x 1 k-pair,
+    // and the k loop always loads/decodes whole 16-k windows.  A partial trailing window
+    // would decode records past k, so require K to cover whole windows.
+    if (strategy_.cinfba && k_ > 0 && strategy_.ka_load > 0
+            && k_ % strategy_.ka_load)
+        return reject("cinfba: K is not a multiple of the A load window");
 
     // Check for legal 2D quantization group size.
     if (problem_.aOffset2D() || problem_.aScale2D())
@@ -1282,6 +1398,15 @@ status_t gen_kernel_t::get_kernel(
             default: assert(!"Unsupported architecture"); break;
         }
     } catch (const std::runtime_error &err) {
+        // Research hook: JIT reject reason on stderr (docs section 30/31).
+        if (std::getenv("ONEDNN_GEMM_ERRDBG")) {
+            std::fprintf(stderr, "[gemm-jit] %s\n", err.what());
+            if (std::getenv("ONEDNN_GEMM_BTDBG")) {
+                void *bt[40];
+                int n = ::backtrace(bt, 40);
+                ::backtrace_symbols_fd(bt, n, 2);
+            }
+        }
         auto str
                 = dump_kernel(desc()->hw_, desc()->problem_, desc()->strategy_);
         if (!desc()->has_entry())

@@ -179,8 +179,36 @@ void Generator<hw>::gemmCalcWorkshareAOffset(Subregister &off, Subregister &offR
             case MatrixLayout::T:
                 if (splitLinear) stub();
                 if (splitM) {
-                    emul(1, off, state.inputs.lda, lid, strategy, state);
-                    emulConstant(1, off, off, ma, strategy, state);
+                    if (strategy.cinfba) {
+                        // cinfba: a coop slice of ma rows is ma/4 whole record groups,
+                        // 96 B each, inside the same 16-k window.  Slices are handed
+                        // out along the 16-row record tiles, so a slice that starts in
+                        // a later tile jumps by 16 rows (= 16*lda bytes) instead of
+                        // continuing the 96 B group sequence; that is what makes
+                        // unrollM > 16 (two or more record tiles per SG) work.
+                        if (ma % cinfbaRowsPerRecord)
+                            stub("cinfba SLM: coop split must give whole 4-row groups");
+                        if (ma > cinfbaRowsPerTile)
+                            stub("cinfba SLM: coop slice must fit in one record tile");
+                        const int slicesPerTile = cinfbaRowsPerTile / ma;
+                        const int groupsPerSlice = ma / cinfbaRowsPerRecord;
+                        if (slicesPerTile == 1) {
+                            emul(1, off, state.inputs.lda, lid, strategy, state);
+                            emulConstant(1, off, off, cinfbaRowsPerTile, strategy, state);
+                        } else {
+                            auto slice = state.ra.alloc_sub<uint32_t>();
+                            shr(1, slice, lid, ilog2(slicesPerTile));
+                            emul(1, off, state.inputs.lda, slice, strategy, state);
+                            emulConstant(1, off, off, cinfbaRowsPerTile, strategy, state);
+                            and_(1, slice, lid, slicesPerTile - 1);
+                            emulConstant(1, slice, slice, groupsPerSlice * cinfbaGroupWindowBytes, strategy, state);
+                            add(1, off, off, slice);
+                            state.ra.safeRelease(slice);
+                        }
+                    } else {
+                        emul(1, off, state.inputs.lda, lid, strategy, state);
+                        emulConstant(1, off, off, ma, strategy, state);
+                    }
                 } else
                     emulConstant(1, off, lid, ka * Ta_ext, strategy, state);
                 break;
@@ -301,6 +329,12 @@ template <HW hw>
 void Generator<hw>::gemmOffsetAm(const Subregister &i, const Subregister &effA, const MatrixAddressing &globalA, const GEMMProblem &problem, const GEMMStrategy &strategy, GEMMState &state)
 {
     auto Ta_ext = problem.Ta_ext;
+    if (strategy.cinfba) {
+        // Rows come in groups of 4 per record block; lda is (by construction)
+        // the per-row byte stride, so plain i*lda lands on the group boundary.
+        emad(1, effA, effA, state.inputs.lda, i, strategy, state);
+        return;
+    }
     switch (globalA.layout) {
         case MatrixLayout::N:  eaddScaled(1, effA, effA, i, Ta_ext, strategy, state); break;
         case MatrixLayout::Pc:
@@ -316,7 +350,12 @@ void Generator<hw>::gemmOffsetAk(int h, const Subregister &effA, const MatrixAdd
     auto Ta_ext = problem.Ta_ext;
     if (h) switch (globalA.layout) {
         case MatrixLayout::N:  emad(1, effA, effA, state.inputs.lda, Immediate::w(h), strategy, state); break;
-        case MatrixLayout::T:  eadd(1, effA, effA, h * Ta_ext, strategy, state); break;
+        case MatrixLayout::T:
+            if (strategy.cinfba)
+                eadd(1, effA, effA, cinfbaElemsPerK * h * Ta_ext, strategy, state);
+            else
+                eadd(1, effA, effA, h * Ta_ext, strategy, state);
+            break;
         case MatrixLayout::Pc: eadd(1, effA, effA, h * globalA.packSize * Ta_ext, strategy, state); break;
         default: stub();
     }
@@ -329,7 +368,15 @@ void Generator<hw>::gemmOffsetAk(const Subregister &h, const Subregister &effA, 
     auto Ta_ext = problem.Ta_ext;
     switch (globalA.layout) {
         case MatrixLayout::N:  emad(1, effA, effA, state.inputs.lda, h, strategy, state); break;
-        case MatrixLayout::T:  eaddScaled(1, effA, effA, h, Ta_ext, strategy, state); break;
+        case MatrixLayout::T:
+            if (strategy.cinfba) {
+                auto hk = state.ra.alloc_sub<uint32_t>();
+                emulConstant(1, hk, h, cinfbaElemsPerK, strategy, state);
+                eaddScaled(1, effA, effA, hk, Ta_ext, strategy, state);
+                state.ra.safeRelease(hk);
+            } else
+                eaddScaled(1, effA, effA, h, Ta_ext, strategy, state);
+            break;
         case MatrixLayout::Pc: emad(1, effA, effA, h, globalA.packSize * Ta_ext, strategy, state); break;
         default: stub();
     }
@@ -854,6 +901,34 @@ void Generator<hw>::gemmSetupABC(const GEMMProblem &problem, const GEMMStrategy 
             state.ra.safeRelease(state.offsetA);
     }
 
+    if (strategy.cinfba && strategy.cinfbaEsc && state.cinfbaEscBase.isInvalid()) {
+        // cinfba escape sidecar (docs/CINFBA_ESCAPE_PLAN.md): the A buffer is
+        // [record stream][escape values].  The stream is one dense 1.5*K byte row
+        // per weight row, so it ends at m * lda -- a JIT-time computation from two
+        // runtime inputs, and no extra kernel argument.  How the sidecar is then
+        // reached depends on how A itself is addressed: a surface (BTS) is a 32-bit
+        // offset inside the surface, A64 is a full pointer.
+        if (problem.batch != BatchMode::None || strategy.kParallel || strategy.kParallelLocal)
+            stub("cinfba: escape records need a whole-K, unbatched GEMM");
+        auto &abase = strategy.A.base;
+        if (abase.isStateless()) {
+            auto streamBytes = state.ra.alloc_sub<uint64_t>(getHint(HintType::LongTerm, strategy));
+            emul(1, streamBytes, state.inputs.m, state.inputs.lda, strategy, state);
+            state.cinfbaEscBase = state.ra.alloc_sub<uint64_t>(getHint(HintType::LongTerm, strategy));
+            eadd(1, state.cinfbaEscBase, state.inputs.A, streamBytes, strategy, state);
+            state.ra.safeRelease(streamBytes);
+        } else if (one_of(abase.getModel(), {ModelBTS, ModelSS, ModelBSS})) {
+            state.cinfbaEscBase = state.ra.alloc_sub<uint32_t>(getHint(HintType::LongTerm, strategy));
+            if (getenv("ONEDNN_CINFBA_ESCBASE"))      // debug: force the sidecar offset
+                mov(1, state.cinfbaEscBase, uint32_t(strtoul(getenv("ONEDNN_CINFBA_ESCBASE"), nullptr, 0)));
+            else if (getenv("ONEDNN_CINFBA_ESCBASE0")) // debug: sidecar = start of A
+                mov(1, state.cinfbaEscBase, 0);
+            else
+                emul(1, state.cinfbaEscBase, state.inputs.m, state.inputs.lda, strategy, state);
+        } else
+            stub("cinfba: unsupported A address model for escape records");
+    }
+
     if (strategy.B.base.isStateless()) {
         eadd(1, state.effB, state.inputs.B, state.offsetB, strategy, state);
         if (strategy.persistentLoop())
@@ -1273,10 +1348,6 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
 
         if (slmA) {
             coopSplit(true, state.ma_slm, state.ka_slm, unrollM, unrollKSLM, strategy.wgTile(LoopM), state.effCoopA, problem.A, strategy);
-
-            if (state.effCoopA == CoopSplit::MN)
-                remK_A = remainderK && strategy.slmEarlyKMask;
-
             if (strategy.slmATrans) {
                 A_slmCP = state.ka_slm;
                 if (strategy.ka_load % A_slmCP)
@@ -1290,6 +1361,21 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
             // Layout in from memory...
             state.Ai = problem.A;
             state.Ai_strategy = strategy.A;
+            if (strategy.cinfba) {
+                // The record stream's A source is a sequence of 32 B blocks, so use
+                // true block access (one LSC message per 32 B) rather than scattered
+                // 4 B addresses; record blocks are 32 B aligned, hence alignment 16.
+                // The compact form is LSC only, so pin the new dataport here instead
+                // of depending on the token's letter case (docs section 32.9).
+                state.Ai.setAlignment(16);
+                state.Ai_strategy.accessType = AccessType::Block;
+                state.Ai_strategy.newDP = true;
+                // The record stream has no k remainder (whole 16-k windows only, see
+                // the descriptor check), so mark it "padded": that keeps the late-k
+                // remainder relayout -- which rebuilds this fake u4 matrix from
+                // scratch and blows the register budget -- out of the kernel.
+                state.Ai_strategy.padded = true;
+            }
             if (state.Ai_strategy.dpasw) {
                 state.Ai_strategy.dpasw = false;
                 state.Ai_strategy.tileR = 0;
@@ -1322,6 +1408,20 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
             state.Ao_strategy.cachingW = CacheSettingsLSC::Default;
 
             // Layout in from memory...
+            if (strategy.cinfba) {
+                // cinfba: the A tile in memory is the 12-byte-record stream.  The
+                // coop split (CoopSplit::MN) gives each thread ma_slm/4 whole record
+                // groups of one 16-k window, which is exactly what the record layout
+                // describes.
+                if (getenv("ONEDNN_CINFBA_DUMP"))
+                    std::cerr << "[cinfba] slm: ma_slm=" << state.ma_slm << " ka_slm=" << state.ka_slm
+                              << " unrollKSLM=" << unrollKSLM << " effCoopA=" << int(state.effCoopA)
+                              << " wgN=" << strategy.wg[LoopN] << " unrollM=" << unrollM << std::endl;
+                if (state.ma_slm % cinfbaRowsPerRecord)
+                    stub("cinfba SLM: coop split must give whole 4-row groups");
+                state.Ai_layout = cinfbaSourceLayout(hw, Ta_ext, state.ma_slm, state.ka_slm,
+                                                     state.Ai, state.Ai_strategy);
+            } else
             CREATE_LAYOUT(state.Ai_layout, Ta_ext, state.ma_slm, state.ka_slm, state.Ai, state.Ai_strategy, remM_A, remK_A, false);
 
             if (state.Ai_layout.hasFragmenting(false, true)) {
@@ -1345,7 +1445,7 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
 
             // If we will add k-masking later, check if extra registers are needed.
             state.Ai_regCount = state.Ai_layout.regs();
-            if (!remK_A && remainderK && !state.Ai_strategy.address2D && !isRegisterColMajor(Ta_ext, state.Ai, state.Ai_strategy)) {
+            if (!remK_A && remainderK && !strategy.cinfba && !state.Ai_strategy.address2D && !isRegisterColMajor(Ta_ext, state.Ai, state.Ai_strategy)) {
                 RegisterLayout Ai_layoutKMasked;
                 Ai_layoutKMasked = RegisterLayout::tryCreate(hw, Ta_ext, state.ma_slm, state.ka_slm, state.Ai, state.Ai_strategy, remM_A, true);
                 state.Ai_regCount = std::max(state.Ai_regCount, Ai_layoutKMasked.regs());
@@ -1606,7 +1706,34 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
     }
 
     // Get register layouts for A/B/C.
-    CREATE_LAYOUT(state.A_layout, Ta_load, unrollM,          strategy.ka_load, problem.A, strategy.A, remM_A, remK_A, false);
+    if (strategy.cinfba && !slmA) {
+        // cinfba: A is a tile-major stream of 12-byte records (4 weight rows x
+        // 1 k-pair); the layout's rows are the stream's dwords and one load
+        // block is 8 consecutive dwords (32 B = one GRF, 8 addresses).
+        problem.A.setAlignment(4);
+        if (unrollM % cinfbaRowsPerRecord)
+            stub("cinfba: unrollM must be a multiple of 4");
+        state.A_layout = cinfbaSourceLayout(hw, Ta_load, unrollM, strategy.ka_load,
+                                            problem.A, strategy.A);
+        if (getenv("ONEDNN_CINFBA_DUMP")) {
+            std::cerr << "[cinfba] A_layout rows=" << state.A_layout.rows()
+                      << " cols=" << state.A_layout.cols()
+                      << " blocks=" << state.A_layout.blocks()
+                      << " regs=" << state.A_layout.regs()
+                      << " ka_load=" << strategy.ka_load << " ka_repack=" << state.ka_repack << std::endl;
+            for (int b = 0; b < std::min(state.A_layout.blocks(), 6); ++b) {
+                auto &blk = state.A_layout[b];
+                std::cerr << "[cinfba]   A[" << b << "] nr=" << blk.nr << " nc=" << blk.nc
+                          << " oR=" << blk.offsetR << " oC=" << blk.offsetC
+                          << " oB=" << blk.offsetBytes << " bytes=" << blk.bytes
+                          << " simd=" << int(blk.simdSize) << " eb=" << int(blk.ebytes)
+                          << " cnt=" << int(blk.count) << " extra=" << int(blk.extra)
+                          << " aM=" << blk.offsetAddr << " ld=" << blk.ld << std::endl;
+            }
+        }
+    } else {
+        CREATE_LAYOUT(state.A_layout, Ta_load, unrollM,          strategy.ka_load, problem.A, strategy.A, remM_A, remK_A, false);
+    }
     CREATE_LAYOUT(state.B_layout, Tb_load, strategy.kb_load, unrollN,          problem.B, strategy.B, remK_B, remN_B, false);
 
     if (state.copyC) {
@@ -1685,6 +1812,7 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
     state.repackB |= (Tb.bits() != Tb_ext.bits() || Tb.components() != Tb_ext.components()) && !slmB;
 
     state.repackA |= problem.earlyDequantizeA() && !slmA;
+    state.repackA |= strategy.cinfba && !slmA;
     state.repackB |= problem.earlyDequantizeB() && !slmB;
 
     if (crosspackA == 0) crosspackA = 1;
@@ -1695,7 +1823,12 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
     state.ka_repack = strategy.repackPeriod(true, problem);
     state.kb_repack = strategy.repackPeriod(false, problem);
     if (state.repackA)
-       state.Ar_layout = RegisterLayout(hw, Ta, unrollM, state.ka_repack, state.A_layout.colMajor(), crosspackA, tileM_A, tileK_A, true, splitA);
+       state.Ar_layout = RegisterLayout(hw, Ta, unrollM, state.ka_repack,
+                                        // cinfba's A source layout is a compact byte stream, but the
+                                        // repack target must stay in the dpasw A operand convention
+                                        // (columns adjacent), same as the u4 path it replaces.
+                                        strategy.cinfba ? true : state.A_layout.colMajor(),
+                                        crosspackA, tileM_A, tileK_A, true, splitA);
     if (state.repackB)
        state.Br_layout = RegisterLayout(hw, Tb, state.kb_repack, unrollN, state.B_layout.colMajor(), crosspackB, tileK_B, tileN_B, true, splitB);
     int opCountAB = outerProductCount(problem, strategy);
@@ -1937,11 +2070,34 @@ bool Generator<hw>::gemmAccumulateCSetup(GEMMProblem &problem, GEMMStrategy &str
     gemmCacheLDABMultiples(problem, strategy, state);
     setupAddr(state.Ap_addrs, state.effAp, state.Ap_layout, state.inputs.lda, strategy, state, Ap_params, state.ldaMultiples);
     setupAddr(state.Bp_addrs, state.effBp, state.Bp_layout, state.inputs.ldb, strategy, state, Bp_params, state.ldbMultiples);
-    setupAddr(state.Ai_addrs, state.effAi, state.Ai_layout, state.inputs.lda, strategy, state, Ai_params, state.ldaMultiples);
+    if (strategy.cinfba && slmA) {
+        // Same treatment as the consumer-side record loads: the layout's rows are
+        // stream dwords, so the leading dimension is 4 bytes.
+        auto ldCinfba = state.ra.alloc_sub<uint32_t>(getHint(HintType::LongTerm, strategy));
+        mov(1, ldCinfba, 4);
+        releaseLDMultiples(state.ldaMultiples, state);
+        setupAddr(state.Ai_addrs, state.effAi, state.Ai_layout, ldCinfba, strategy, state, Ai_params, state.ldaMultiples);
+        state.ra.safeRelease(ldCinfba);
+    } else
+        setupAddr(state.Ai_addrs, state.effAi, state.Ai_layout, state.inputs.lda, strategy, state, Ai_params, state.ldaMultiples);
     setupAddr(state.Bi_addrs, state.effBi, state.Bi_layout, state.inputs.ldb, strategy, state, Bi_params, state.ldbMultiples);
     setupAddr(state.Ao_addrs, state.effAo, state.Ao_layout, Subregister(),    strategy, state);
     setupAddr(state.Bo_addrs, state.effBo, state.Bo_layout, Subregister(),    strategy, state);
-    setupAddr(state.A_addrs,  state.effA,  state.A_layout,  state.inputs.lda, strategy, state, A_params,  state.ldaMultiples);
+    if (strategy.cinfba && !slmA) {
+        // The cinfba A layout's rows are stream dwords, so its leading dimension
+        // is 4 bytes per row (eight lanes = eight consecutive dwords).  The
+        // per-weight-row M offset still uses the runtime lda (1.5K bytes/row),
+        // which lands on each 16-row tile's base.
+        auto ldCinfba = state.ra.alloc_sub<uint32_t>(getHint(HintType::LongTerm, strategy));
+        int ldValue = getenv("ONEDNN_CINFBA_LD") ? atoi(getenv("ONEDNN_CINFBA_LD")) : 4;
+        mov(1, ldCinfba, ldValue);
+        // The cached lda multiples were built from a different ld (per-row lda), so
+        // rebuild them from the 4-byte row stride the cinfba layout uses.
+        releaseLDMultiples(state.ldaMultiples, state);
+        setupAddr(state.A_addrs, state.effA, state.A_layout, ldCinfba, strategy, state, A_params, state.ldaMultiples);
+        state.ra.safeRelease(ldCinfba);
+    } else
+        setupAddr(state.A_addrs,  state.effA,  state.A_layout,  state.inputs.lda, strategy, state, A_params,  state.ldaMultiples);
     setupAddr(state.B_addrs,  state.effB,  state.B_layout,  state.inputs.ldb, strategy, state, B_params,  state.ldbMultiples);
 
     // 2D quantization address setup.
@@ -3308,6 +3464,7 @@ void Generator<hw>::gemmInitState(GEMMProblem &problem, GEMMStrategy &strategy, 
     state.offsetCO = state.inputs.offsetCO;
 
     state.flagAP = state.raVFlag.alloc();
+
 
     state.allocEmulate64Temp(strategy.emulate);
 

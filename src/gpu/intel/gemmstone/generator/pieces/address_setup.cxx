@@ -171,11 +171,22 @@ void Generator<hw>::setupAddr(Type T, const RegisterRange &addr, const BO &ptr, 
                 // Get pointers to successive rows/columns, strided by ld.
                 bool allocLDMultiples = ensureLDMultiples(simdSize);
 
+                if (getenv("ONEDNN_CINFBA_LDDBG"))
+                    std::cerr << "[ld] scattered bldBase=" << bld.getBase() << " bldOff=" << bld.getOffset()
+                              << " blockSimd=" << simdSize << " addrLen=" << addr.getLen()
+                              << " ne=" << ne << " consecutive=" << int(consecutive)
+                              << " multiplesCount=" << ldMultiples.count
+                              << " multiplesA64=" << int(ldMultiples.a64)
+                              << " allocFresh=" << int(allocLDMultiples) << std::endl;
                 for (int r = 0; r < addr.getLen(); r += 2) {
                     int nr = std::min(2, addr.getLen() - r);
                     int simd = nr * ne;
                     simd = std::min(32, simd);
                     auto ld0 = findLDMultiple(ldMultiples, a64, r * ne / consecutive, strategy, state);
+                    if (getenv("ONEDNN_CINFBA_LDDBG"))
+                        std::cerr << "[ld]   r=" << r << " nr=" << nr << " simd=" << simd
+                                  << " ld0Valid=" << int(ld0.isValid()) << " ld0Off=" << ld0.getOffset()
+                                  << std::endl;
                     auto ldStride = (ldMultiples.a64 && !a64) ? 2 : 1;
                     auto ldR = ld0(ldStride, consecutive, 0);
                     auto addrR = addr[r].retype(Tptr);

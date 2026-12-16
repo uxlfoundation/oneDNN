@@ -156,22 +156,23 @@ protected:
 class hw_unsupported_exception : public std::runtime_error {
 public:
     hw_unsupported_exception() : std::runtime_error("Unsupported in hardware") {}
+    hw_unsupported_exception(const char *file, size_t line)
+        : std::runtime_error(std::string("Unsupported in hardware (at ") + std::string(file)
+                + ":" + std::to_string(line) + ")") {}
 };
 
-#ifdef GEMMSTONE_ENABLE_SOURCE_LOCATION
-[[noreturn]] static inline void stub(
-                                     std::source_location where = std::source_location::current()) {
-    throw stub_exception(where.file_name(), where.line());
+[[noreturn]] static inline void stub(const char *msg = nullptr,
+                                     const char *file = __builtin_FILE(),
+                                     int line = __builtin_LINE())
+{
+    if (msg) throw stub_exception(msg, file, size_t(line));
+    throw stub_exception(file, size_t(line));
 }
 
-[[noreturn]] static inline void stub(const char * msg,
-                                     std::source_location where = std::source_location::current()) {
-    throw stub_exception(msg, where.file_name(), where.line());
-}
-
-inline void gemm_assert(bool i, const char *msg = nullptr, std::source_location where = std::source_location::current()) {
+inline void gemm_assert(bool i, const char *msg = nullptr,
+                        const char *file = __builtin_FILE(), int line = __builtin_LINE()) {
 #if !defined(NDEBUG) || GEMMSTONE_ASSERTIONS
-    if(!i) msg ? stub(msg, where) : stub(where);
+    if (!i) stub(msg, file, line);
 #elif defined __clang__
     __builtin_assume(i);
 #elif defined (__GNUC__)
@@ -181,37 +182,11 @@ inline void gemm_assert(bool i, const char *msg = nullptr, std::source_location 
 #endif
 }
 
-inline void gemm_assert(bool i, const std::string &msg, std::source_location where = std::source_location::current()) {
-    return gemm_assert(i, msg.c_str(), where);
+inline void gemm_assert(bool i, const std::string &msg,
+                        const char *file = __builtin_FILE(), int line = __builtin_LINE()) {
+    return gemm_assert(i, msg.c_str(), file, line);
 }
 
-#else
-[[noreturn]] static inline void stub() {
-    throw stub_exception();
-}
-
-[[noreturn]] static inline void stub(const char * msg) {
-    throw stub_exception(msg);
-}
-
-inline void gemm_assert(bool i, const char *msg = nullptr) {
-#if !defined(NDEBUG) || GEMMSTONE_ASSERTIONS
-    if(!i) msg ? stub(msg) : stub();
-#elif defined __clang__
-    __builtin_assume(i);
-#elif defined (__GNUC__)
-    if(!i) __builtin_unreachable();
-#elif defined(_MSVC_LANG)
-    __assume(i);
-#endif
-}
-
-inline void gemm_assert(bool i, const std::string &msg) {
-    const char *msg_c = msg.c_str();
-    return gemm_assert(i, msg_c);
-}
-
-#endif
 template <typename out_type, typename in_type>
 inline out_type into(in_type in) {
     auto max = static_cast<typename std::make_unsigned<out_type>::type>(std::numeric_limits<out_type>::max());
@@ -221,9 +196,10 @@ inline out_type into(in_type in) {
     return static_cast<out_type>(in);
 }
 
-[[noreturn]] static inline void hw_unsupported()
+[[noreturn]] static inline void hw_unsupported(
+        const char *file = __builtin_FILE(), int line = __builtin_LINE())
 {
-    throw hw_unsupported_exception();
+    throw hw_unsupported_exception(file, size_t(line));
 }
 
 static inline void noop() {}

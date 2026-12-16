@@ -488,6 +488,10 @@ LDMultiples Generator<hw>::createLDMultiples(bool a64, int nmultiples, const Sub
         if (tempLo.isInvalid()) { tempLo = state.ra.alloc(); freeTempLo = true; }
     }
 
+    if (getenv("ONEDNN_CINFBA_LDDBG"))
+        std::cerr << "[ld] createLDMultiples a64=" << int(a64) << " n=" << nmultiples
+                  << " simd=" << simd << " nregs=" << nregs << " ldBase=" << ld.getBase()
+                  << " ldOff=" << ld.getOffset() << " ldValid=" << int(ld.isValid()) << std::endl;
     if (r.isValid()) {
         extendIndexVec(nmultiples, state);
         for (int i = 0; i < nregs; i += 2) {

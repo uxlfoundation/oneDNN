@@ -244,7 +244,10 @@ bool Generator<hw>::kLoopSetup(const GEMMProblem &problem, const GEMMStrategy &s
     }
 
     // Fragment the A, B layouts into smaller blocks (usually 1 row/column) for remainder loads.
-    state.A_layoutRem = state.A_layout.tryCreateFromSlice(state.A_addrsRem, state.A_addrs, true,  0, ka_loadRem, strategy.A.padded);
+    // cinfba's A layout carries k in its *rows* (stream dwords), so a column slice would keep
+    // only one row group's blocks; the remainder uses the whole window layout instead.
+    state.A_layoutRem = strategy.cinfba ? state.A_layout
+                                        : state.A_layout.tryCreateFromSlice(state.A_addrsRem, state.A_addrs, true, 0, ka_loadRem, strategy.A.padded);
     state.B_layoutRem = state.B_layout.tryCreateFromSlice(state.B_addrsRem, state.B_addrs, false, 0, kb_loadRem, strategy.B.padded);
     if (!state.A_layoutRem || !state.B_layoutRem) return false;
 
@@ -253,8 +256,11 @@ bool Generator<hw>::kLoopSetup(const GEMMProblem &problem, const GEMMStrategy &s
     if (b2D && (kb_loadRem > 1)) addRemainder(state.B_layoutRem, true, false, AvoidFragment);
 
     // Manually set k remainder flags in the overaligned case.
-    if (ka_loadRem > 1 && !A_lateKRem) for (auto &block: state.A_layoutRem)
-        block.remainderC = true;
+    // cinfba's A source layout keeps k in its rows and uses the columns for the 16-row
+    // tile's row groups, so its columns cannot be masked as k positions (see k_loop.cxx).
+    if (ka_loadRem > 1 && !A_lateKRem && !strategy.cinfba)
+        for (auto &block: state.A_layoutRem)
+            block.remainderC = true;
     if (kb_loadRem > 1 && !B_lateKRem) for (auto &block: state.B_layoutRem)
         block.remainderR = true;
 
@@ -394,6 +400,15 @@ bool Generator<hw>::kLoopSetup(const GEMMProblem &problem, const GEMMStrategy &s
     auto &repackARem = state.repackARem, &repackBRem = state.repackBRem;
     auto &ka_repackRem = state.ka_repackRem, &kb_repackRem = state.kb_repackRem;
 
+    if (strategy.cinfba) {
+        // cinfba's A layout rows are stream dwords, so the automatic remainder
+        // k extent (block.nc, see A_lateKRem above) is meaningless for it.  The
+        // remainder must load and repack a whole 16-k window, exactly like the
+        // main loop, otherwise the decode reads half-stale data.
+        ka_loadRem = strategy.ka_load;
+        state.A_lateKRem = state.A_descRem = false;
+        state.A_addrsRem = state.A_addrs;
+    }
     repackARem = repackA;
     repackBRem = repackB;
     ka_repackRem = repackA ? std::min(ka_loadRem, state.ka_repack) : 0;

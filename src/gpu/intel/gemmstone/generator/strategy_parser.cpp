@@ -412,6 +412,8 @@ void parseStrategy(const std::string &str, const GEMMProblem &problem, GEMMStrat
         }},
         {"sc", [](ParserContext& ctx) { ctx.strategy.splitCopy = true; }},
         {"dw", [](ParserContext& ctx) { ctx.strategy.dpasw = true; }},
+        {"ci", [](ParserContext& ctx) { ctx.strategy.cinfba = true; }},
+        {"esc", [](ParserContext& ctx) { ctx.strategy.cinfbaEsc = true; }},
         {"af", [](ParserContext& ctx) { ctx.strategy.atomicFMA = true; }},
         {"xaf", [](ParserContext& ctx) { ctx.strategy.atomicFMA = ctx.strategy.extendedAtomicFMA = true; }},
         {"fx", [](ParserContext& ctx) { ctx.strategy.fmaBoustrophedon = true; }},
@@ -597,7 +599,9 @@ void parseStrategy(const std::string &str, const GEMMProblem &problem, GEMMStrat
             } else if (mod.substr(0, 2) == "wx") {
                 strategy.wgPadFactor = stoi(mod.substr(2));
                 strategy.forceWGUpdate = WGFixed;
-            } else if (mod.substr(0, 2) == "ql") {
+            } else if (mod.substr(0, 2) == "ch")
+                strategy.cinfbaH = uint8_t(stoi(mod.substr(2)));
+            else if (mod.substr(0, 2) == "ql") {
                 strategy.skewLocalIDs = true;
 #ifdef GEMMSTONE_STANDALONE
             } else if (mod.substr(0, 2) == "la") {
@@ -713,6 +717,19 @@ void parseStrategy(const std::string &str, const GEMMProblem &problem, GEMMStrat
     if (strategy.block2DCRemainder && !ctx.gotSR) strategy.altCRemainder = true;
 
     if (strategy.persistentLoop() && !strategy.linearOrder()) strategy.cWalkOrder = WalkOrder::SimpleLinear;
+
+    // cinfba: the A stream is a sequence of 12-byte records, so a 12-bit record
+    // costs 1.5 B/value in registers (3x the u4 packing).  Keep the per-buffer
+    // A window small enough for the register budget; ONEDNN_CINFBA_KA_LOAD
+    // overrides the default for experiments.
+    if (strategy.cinfba) {
+        int ka = getenv("ONEDNN_CINFBA_KA_LOAD") ? atoi(getenv("ONEDNN_CINFBA_KA_LOAD")) : 16;
+        strategy.ka_load = strategy.ka_load_masked = std::max(ka, 1);
+        // The A record stream is tile-major: whole 4-row record groups inside a
+        // 16-row tile.  A cooperative SLM copy must therefore split along M, not
+        // along k (a k split would slice a 32-byte record block in half).
+        if (strategy.slmA) strategy.coopA = CoopSplit::MN;
+    }
 
     if (strategy.kParallelLocal && strategy.wg[LoopK] < 2)
         throw std::runtime_error("kr/akr/ikr need wg MxNxK with K > 1");
@@ -1019,6 +1036,11 @@ std::string unparseStrategy(HW hw, const GEMMProblem &problem, const GEMMStrateg
         s << " fs";
     else if (strategy.systolic) {
         s << " sys";
+        if (strategy.cinfba) {
+            s << " ci";
+            if (strategy.cinfbaEsc) s << " esc";
+            if (strategy.cinfbaH) s << " ch" << int(strategy.cinfbaH);
+        }
         if (strategy.dpasw)
             s << " dw";
     }

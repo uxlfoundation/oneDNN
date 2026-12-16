@@ -328,7 +328,10 @@ struct GEMMStrategyPOD : public CommonStrategy {
     bool skewLocalIDs = false;                   // Remap local IDs for large workgroups so that threads on the same EU don't depend on the same data.
     bool checkBeta1 = false;                     // If true, check for beta = 1 and handle specially.
     bool panelCheck = false;                     // If true, check for out-of-bounds panel reads.
-                                    ZPAD(O, 1)
+    bool cinfba = false;                         // cinfba 12-bit weights decode (see pieces/cinfba.cxx)
+    bool cinfbaEsc = false;                      // cinfba: escape (sentinel) records resolve through a sidecar trailer
+    uint8_t cinfbaH = 0;                         // cinfba: exponent window center H (0 = env/default)
+                                    ZPAD(O, 2)
 #ifdef GEMMSTONE_STANDALONE
     bool forceFusedPostOps = false;              // Force fusePostOps even when not needed.
                                     ZPAD(S, 3)

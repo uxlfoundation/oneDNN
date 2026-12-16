@@ -236,6 +236,7 @@ struct GEMMState : public CommonState {
     ngen::Subregister effAo, effBo;
     ngen::Subregister effAp, effBp, effCp;
     ngen::Subregister effAs, effBs;
+    ngen::Subregister cinfbaEscBase;                        // q: cinfba escape sidecar base (A stream trailer)
     std::vector<ngen::RegisterRange> A_addrs, B_addrs, C_addrs[2];
     std::vector<ngen::RegisterRange> A_addrsRem, B_addrsRem;
     std::vector<ngen::RegisterRange> A_addrsAlt, B_addrsAlt;

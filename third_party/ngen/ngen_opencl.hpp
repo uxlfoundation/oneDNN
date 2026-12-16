@@ -295,6 +295,29 @@ cl_kernel OpenCLCodeGenerator<hw>::getKernel(cl_context context, cl_device_id de
             detail::handleCL(dynamic::clReleaseProgram(program));
     }
 
+    // Research hook: dump the final kernel binary for offline disassembly.
+    // Also emits the zeBinary form, which ocloc can disassemble ("ocloc disasm").
+    if (const char *dumpPath = getenv("ONEDNN_NGEN_BIN")) {
+        std::string dumpPathNamed = std::string(dumpPath) + "." + super::interface_.getExternalName();
+        dumpPath = dumpPathNamed.c_str();
+        if (FILE *fp = fopen(dumpPath, "wb")) {
+            fwrite(binary.data(), 1, binary.size(), fp);
+            fclose(fp);
+        }
+        if (FILE *fp = fopen((std::string(dumpPath) + ".raw").c_str(), "wb")) {
+            fwrite(code.data(), 1, code.size(), fp);
+            fclose(fp);
+        }
+        try {
+            auto zebin = super::getBinary(code);
+            std::string zpath = std::string(dumpPath) + ".zebin";
+            if (FILE *fp = fopen(zpath.c_str(), "wb")) {
+                fwrite(zebin.data(), 1, zebin.size(), fp);
+                fclose(fp);
+            }
+        } catch (...) {}
+    }
+
     if (!good)
         throw opencl_error(status);
 

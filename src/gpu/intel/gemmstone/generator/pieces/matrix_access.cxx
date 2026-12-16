@@ -69,6 +69,18 @@ void Generator<hw>::loadMatrix(const GRFMultirange &dest, const RegisterLayout &
 
     for (int l = 0; l < layout.blocks(); l++) {
         auto offsetReg = contiguityCheck(hw, layout[l], dest);
+        if (getenv("ONEDNN_CINFBA_LOADDBG")) {
+            auto &blk = layout[l];
+            auto et = blk.implAccessType(layout.addressing(), astrategy);
+            std::cerr << "[Aload] l=" << l << " dstGRF=" << dest[offsetReg].getBase()
+                      << " offBytes=" << blk.offsetBytes << " bytes=" << blk.bytes
+                      << " nr=" << blk.nr << " nc=" << blk.nc << " ld=" << blk.ld
+                      << " eb=" << int(blk.ebytes) << " cnt=" << int(blk.count)
+                      << " extra=" << int(blk.extra) << " simd=" << int(blk.simdSize)
+                      << " cm=" << int(blk.colMajor) << " xp=" << int(blk.crosspack)
+                      << " atype=" << int(et) << " a64=" << int(astrategy.base.getModel() == ngen::ModelA64)
+                      << " addrReg=" << addrs[l].getBase() << " addrLen=" << addrs[l].getLen() << std::endl;
+        }
         prepareSeriesRegisterBlockMasking(layout, state, l);
         loadMatrixBlock(dest[offsetReg], layout[l], layout.addressing(), astrategy, addrs[l], strategy, state, layout.type().real().ngen(), readCheck, true);
     }
@@ -111,6 +123,12 @@ void Generator<hw>::loadMatrixBlock(const Register &dest, const RegisterBlock &b
         case AccessType::Scattered:
         case AccessType::ChannelScattered: {
             auto spec = getDataSpecLSC(atype, astrategy, block, AccessClass::Read, astrategy.atomic);
+            if (getenv("ONEDNN_CINFBA_LOADDBG"))
+                std::cerr << "[Aload]   msg dstGRF=" << dest.getBase()
+                          << " desc=0x" << std::hex << spec.desc.all << std::dec
+                          << " vcount=" << int(spec.vcount) << " dbits=" << int(spec.dbits)
+                          << " sfid=" << int(block.sfid) << " sfidFrom=" << int(block.sfid)
+                          << " addrDisp=" << getAddress(addr, block, astrategy).getDisp() << std::endl;
             if (hw >= HW::Xe3p && !astrategy.atomic) spec |= Overfetch;
             if (astrategy.atomic && hw >= HW::Xe2) {
                 atomic(AtomicOp::load, mod, dest, spec, astrategy.base, getAddress(addr, block, astrategy));

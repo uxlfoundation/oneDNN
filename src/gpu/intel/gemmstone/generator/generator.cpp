@@ -26,6 +26,7 @@
 #include "pieces/atomic_fusions.cxx"
 #include "pieces/c_update.cxx"
 #include "pieces/common.cxx"
+#include "pieces/cinfba.cxx"
 #include "pieces/copy.cxx"
 #include "pieces/driver_info.cxx"
 #include "pieces/emulation.cxx"

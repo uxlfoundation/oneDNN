@@ -964,7 +964,11 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
         ls.swapLast2();
 
     // A/B remasking in k dimension, during remainder handling.
-    bool remaskA = !slmA && readA && (minOPCount > 1) && needsRemask(Ta_load, true,  state.A_layoutRem, problem.A, strategy.A, state.A_lateKRem);
+    // cinfba's A layout carries k in its rows (source dwords) and the row groups in its
+    // columns; remaskLayout() would treat offsetC (0/192/384/576) as a k index and AND the
+    // A registers with an out-of-range k mask, wiping row groups 1..3 in the k remainder.
+    bool remaskA = !slmA && readA && (minOPCount > 1) && !strategy.cinfba
+                && needsRemask(Ta_load, true,  state.A_layoutRem, problem.A, strategy.A, state.A_lateKRem);
     bool remaskB = !slmB && readB && (minOPCount > 1) && needsRemask(Tb_load, false, state.B_layoutRem, problem.B, strategy.B, state.B_lateKRem);
 
     if (Ta.isInteger() && Tb.isInteger() && !calcASums && !calcBSums) {
@@ -1201,7 +1205,12 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
         if (repackA) {
             auto layoutCopy = sublayout;
             layoutCopy.unlinkFromMemory();
-            sublayout = layoutCopy.slice(true, ha, ha + k_repack, false);
+            if (strategy.cinfba) {
+                // cinfba: decodeCinfba indexes records by the absolute k offset
+                // inside the window (ha), so it needs the unsliced layout.
+                sublayout = layoutCopy;
+            } else
+                sublayout = layoutCopy.slice(true, ha, ha + k_repack, false);
             if (Ar_sublayout.cols() > k_repack){
                 auto Ar_layoutCopy = Ar_sublayout;
                 Ar_layoutCopy.unlinkFromMemory();
@@ -1214,12 +1223,19 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
             // Int4/2 data is commonly expanded from partial registers as a 64
             // byte register expands to 128 elements. To avoid emitting extra
             // instructions, perform element-wise operations here.
-            if (canDequantizeSubByteInt(layout, state.Ar_layout, {}, {})) {
+            if (!strategy.cinfba && canDequantizeSubByteInt(layout, state.Ar_layout, {}, {})) {
                 if (ha == 0) dequantizeSubByteIntShift(Ta_load, regs, strategy);
                 signedShift = false;
             }
         }
-        if (dequantizeA)
+        if (getenv("ONEDNN_CINFBA_REPDBG"))
+            std::cerr << "[rep] h=" << h << " k_load=" << k_load << " k_repack=" << k_repack
+                      << " ha=" << (h % std::max(k_load, 1)) << " repackA=" << int(repackA)
+                      << " srcRows=" << sublayout.rows() << " srcBlocks=" << sublayout.blocks()
+                      << " dstCols=" << Ar_sublayout.cols() << std::endl;
+        if (strategy.cinfba)
+            decodeCinfba(sublayout, Ar_sublayout, regs, state.Ar_regs, h, k_load, k_repack, problem, strategy, state);
+        else if (dequantizeA)
             gemmDequantizeAB(true, sublayout, Ar_sublayout, regs, state.Ar_regs, h, k_load, k_repack, kq_load, problem, strategy, state, signedShift);
         else
         if (repackA)
@@ -1461,6 +1477,14 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
     auto slmConvertB = [&](Iteration h) { return slmB && bioShare(h) && (Tb != Tb_ext) && (Tb.bits() == Tb_ext.bits()); };
 
     auto doSLMRepack = [&](Iteration h) {
+        if (strategy.cinfba) {
+            // cinfba: the producer (cooperative, once per workgroup) decodes the
+            // record stream and writes bf16 to SLM; consumers then read plain bf16
+            // through the ordinary SLM A path (docs section 31).  kab_load = 0 pins
+            // ha = 0: the layout always describes the current 16-k window.
+            decodeCinfba(Ai_layout(h), state.Ao_layout, Ai_regs(h), Ao_regs(h),
+                         h, 0, unrollKSLM, problem, strategy, state);
+        } else
         if (slmDequantizeA)
             gemmDequantizeAB(true, Ai_layout(h).int3UnpackLayout(), state.Ao_layout,
                     Ai_regs(h), Ao_regs(h), h, ka_load(h), ka_repack(h), kaq_load,
@@ -1493,7 +1517,8 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
     };
 
     auto checkSLMRepack = [&](Iteration h) {
-        return (slmA && !aioShare(h) && !(slmRemActive(h) && Ai_remIncrCopy))
+        return (slmA && strategy.cinfba)
+            || (slmA && !aioShare(h) && !(slmRemActive(h) && Ai_remIncrCopy))
             || (slmB && !bioShare(h) && !(slmRemActive(h) && Bi_remIncrCopy))
             || (slmRemActive(h) && (slmRemaskA || slmRemaskB))
             || slmConvertA(h)
@@ -1950,7 +1975,7 @@ void Generator<hw>::gemmAIncrementInternal(const RegisterLayout &layout, const s
         switch (atype.layout) {
             case MatrixLayout::Pc: incA = untile(Ta, atype, 0, 0, ha + ka_inc, atype.packSize, strategy.unrollKSLM)
                                         - untile(Ta, atype, 0, 0, ha,          atype.packSize, strategy.unrollKSLM); break;
-            case MatrixLayout::T:  incA = ka_inc; break;
+            case MatrixLayout::T:  incA = strategy.cinfba ? cinfbaElemsPerK * ka_inc : ka_inc; break;
             default: stub();
         }
         incDecAddr(addrs, incA * Ta, layout, strategy, state, problem.backward());
@@ -1968,7 +1993,9 @@ void Generator<hw>::gemmAIncrementInternal(const RegisterLayout &layout, const s
 
     if (!astrategy.address2D) switch (atype.layout) {
         case MatrixLayout::N:  emul(1, ka_bytes, state.inputs.lda, ka_inc, strategy, state); break;
-        case MatrixLayout::T:  emulConstant(1, ka_bytes, ka_inc, Ta, strategy, state); break;
+        case MatrixLayout::T:
+            emulConstant(1, ka_bytes, ka_inc, (strategy.cinfba ? cinfbaElemsPerK : 1) * Ta, strategy, state);
+            break;
         case MatrixLayout::Pc: mulConstant(1, ka_bytes, ka_inc, atype.packSize * Ta); break;
         default: stub();
     }
@@ -2007,6 +2034,15 @@ void Generator<hw>::gemmALoad(const GRFMultirange &regs, const RegisterLayout &l
     if (problem.readCheck && problem.readCheckA)
         readCheck(regs, strategy, state, &layout);
 #else
+    // Ablation (research only, results are wrong): drop the A load to price it.
+    // The cinfba_ prefix is historical: it also applies to the bf16 reference kernel
+    // so the two can be compared (docs section 32.11).
+    if (getenv("ONEDNN_CINFBA_NOLOAD")) return;
+    if (getenv("ONEDNN_CINFBA_LDDBG"))
+        std::cerr << "[aload] blocks=" << layout.blocks() << " rows=" << layout.rows()
+                  << " cols=" << layout.cols() << " addrs=" << addrs.size()
+                  << " dstGRF=" << (regs.getLen() ? regs[0].getBase() : -1)
+                  << " addr0=" << (addrs.size() ? addrs[0].getBase() : -1) << std::endl;
     loadMatrix(regs, layout, addrs, strategy, state);
 #endif
 }

@@ -17,6 +17,8 @@
 #ifndef CPU_X64_JIT_BRGEMM_CONV_UTILS_HPP
 #define CPU_X64_JIT_BRGEMM_CONV_UTILS_HPP
 
+#include <vector>
+
 #include "common/c_types_map.hpp"
 #include "common/dnnl_thread.hpp"
 #include "common/memory_tracking.hpp"
@@ -71,6 +73,27 @@ void get_ow_range(const jit_brgemm_conv_conf_t &jcp, int ow, int kw, int &ow_s,
         int &ow_f);
 void get_kw_range(const jit_brgemm_conv_conf_t &jcp, int ow, int &kw_s,
         int &kw_full_s, int &kw_full_f, int &kw_f);
+
+/** Padding compensation tables for exec_trans.
+ *
+ * `oh_kh_b`/`oh_kh_e` hold the [kh_b, kh_e) kernel range of every output row;
+ * `comp_oh_kh_b`/`comp_oh_kh_e` hold the deduplicated sequence of those
+ * ranges (per oh block with os_blocking, per row otherwise) that indexes the
+ * compensation buffer. */
+struct comp_oh_tables_t {
+    std::vector<dim_t> oh_kh_b, oh_kh_e, comp_oh_kh_b, comp_oh_kh_e;
+};
+
+/** Builds `tables` for `jcp`. The size of `comp_oh_kh_b` is the exact number
+ * of kh ranges `ker_ranges_size` has to account for. */
+void init_comp_oh_tables(
+        const jit_brgemm_conv_conf_t &jcp, comp_oh_tables_t &tables);
+
+/** Returns the index in `comp_oh_kh_b` where the oh block (or single row
+ * without os_blocking) starting at `oh` matches, or `comp_oh_kh_b.size()`
+ * if no (partial) match exists. */
+dim_t get_comp_oh(const jit_brgemm_conv_conf_t &jcp,
+        const comp_oh_tables_t &tables, dim_t oh);
 
 #define BRGEMM_CONV_NDHWGC_ORDER \
     n, jcp.mb, odb, jcp.nb_od, ohb, jcp.nb_oh, owb, jcp.nb_ow, g, jcp.ngroups, \

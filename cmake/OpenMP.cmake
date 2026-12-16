@@ -43,7 +43,7 @@ if(DPCPP_HOST_COMPILER_KIND STREQUAL "DEFAULT")
     # in SYCL device code.
     # Setting OpenMP_*_FLAG forces FindOpenMP module to consider provided flags
     # instead of pre-defined list based on CMAKE_*_COMPILER_ID.
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND MSVC)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "^(DP)?Clang$" AND MSVC)
         set(OpenMP_C_FLAG "-openmp")
         set(OpenMP_CXX_FLAG "-openmp")
     endif()
@@ -77,7 +77,7 @@ if(DNNL_CPU_THREADING_RUNTIME MATCHES "OMP")
         # Objects compiled with `cl /openmp` request the MSVC OpenMP runtime
         # (vcomp) from the linker, no extra flags are needed.
     elseif(OpenMP_CXX_FOUND)
-        if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        if(MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "^(DP)?Clang$")
             list(APPEND EXTRA_SHARED_LIBS ${OpenMP_CXX_LIBRARIES})
         endif()
     else()

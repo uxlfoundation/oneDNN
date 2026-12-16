@@ -79,16 +79,16 @@ struct inject_postops_bytes_generator_t : public jit_generator_t {
 
 size_t inject_postops_bytes(cpu_isa_t isa, const postops_config_t &cfg,
         const std::vector<dim_t> &out_byte_off, int max_rhs_regs,
-        int n_workspace_vecs) {
+        int n_workspace_vecs, int n_workspace_gprs) {
     inject_postops_bytes_generator_t gen(isa);
     const std::unique_ptr<postops_injector_t> injector
             = make_postops_injector(gen, cfg, /*tail_elems=*/0);
 
     // The accumulators take the last vecs, the arguments in registers the ones
     // before them, and the workspace the ones before those. The base is `r12`,
-    // which needs a SIB byte as a base. With Intel APX, `r20` and `r28` take
-    // one more byte in legacy instructions, so there the size can be a few
-    // bytes short.
+    // which needs a SIB byte as a base, and the workspace gprs take the gprs
+    // from `r13` up. With Intel APX, `r20` and `r28` take one more byte in
+    // legacy instructions, so there the size can be a few bytes short.
     const int n_vecs = isa_num_vregs(isa);
     const int base_phys = Xbyak::Operand::R12;
     std::vector<int> acc_phys(out_byte_off.size());
@@ -112,10 +112,15 @@ size_t inject_postops_bytes(cpu_isa_t isa, const postops_config_t &cfg,
     }
     assert(next_vec >= -1 && "inject_postops_bytes: more operands than vecs");
 
+    std::vector<int> workspace_gprs_phys(n_workspace_gprs);
+    for (int i = 0; i < n_workspace_gprs; i++) {
+        workspace_gprs_phys[i] = Xbyak::Operand::R13 + i;
+    }
+
     const int vlen_elems = isa_max_vlen(isa) / (int)sizeof(float);
     const size_t start = gen.getSize();
     injector->inject(acc_phys, base_phys, out_byte_off, vlen_elems, rhs_phys,
-            workspace_phys);
+            workspace_phys, workspace_gprs_phys);
     return gen.getSize() - start;
 }
 

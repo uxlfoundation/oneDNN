@@ -111,8 +111,9 @@ step. They are omitted above for clarity.
   the injector, so a right-hand-side load stays within the valid elements.
   The vector registers the post-ops write besides the accumulators are the
   workspace of the operation. With `use_workspace` set, `inject_postops` takes
-  them from the allocator. Otherwise the injector picks them itself and
-  preserves their values. It always does so for the gpr registers it uses.
+  them from the allocator, and a gpr for the table address of the eltwise
+  post-ops too. Otherwise the injector picks them itself and preserves their
+  values. It always does so for the other gpr registers it uses.
 
 ### Control and Data Flow
 

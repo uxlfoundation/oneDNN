@@ -71,9 +71,9 @@ struct zen_lowp_matmul_t : public primitive_t {
 
         status_t init(const engine_t *engine);
 
+    private:
         status_t init_lowp(const engine_t *engine);
 
-    private:
         // Weight-only-quantization (WOQ / weight decompression) validation:
         // bf16 source with s4/u4 weights dequantized via weight scales
         // (per-channel or per-group along K) and a u4 weight zero-point,
@@ -101,7 +101,6 @@ private:
     // framework). Binary buffer pointers are patched at execute time.
     std::vector<zen_lowp::matmul_post_op> zen_postop_;
     std::vector<int> postop_indices_;
-    float beta_ = 0.f;
 
     // Static-quantization scale metadata (dtype + granularity dims); buffers
     // are patched from the execution context at execute().

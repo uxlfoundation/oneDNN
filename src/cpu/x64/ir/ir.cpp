@@ -323,6 +323,9 @@ void ir_t::inject_postops(const std::vector<vreg_t> &acc, vreg_t base_ptr,
         for (int i = 0; i < n_inject_postops_workspace_vecs_; i++) {
             args.workspace.push_back(new_vec(data_type::f32));
         }
+        for (int i = 0; i < n_inject_postops_workspace_gprs_; i++) {
+            args.workspace_gprs.push_back(new_gpr());
+        }
     }
     inject_postops_args_.push_back(args);
 
@@ -453,9 +456,10 @@ void ir_t::assert_innermost_if(int if_idx) const {
 //   its sources, and that source is a use.
 // - vhreduce only writes its workspace (s0). The lowering overwrites the
 //   workspace before reading it, so its old value is never needed.
-// - inject_postops only writes its workspace (the workspace field of its
-//   inject_postops_args_t). The injector overwrites the workspace before
-//   reading it, so its old value is never needed.
+// - inject_postops only writes its workspace (the workspace and
+//   workspace_gprs fields of its inject_postops_args_t). The injector
+//   overwrites the workspace before reading it, so its old value is never
+//   needed.
 // - A base register used for memory access counts as a read (use),
 //   unless it's a fixed parameter register.
 // - Control operations like loop_end both read and write the loop counter.
@@ -541,6 +545,9 @@ void ir_t::def_use(
                 u(v);
             }
             for (vreg_t v : args.workspace) {
+                d(v);
+            }
+            for (vreg_t v : args.workspace_gprs) {
                 d(v);
             }
             break;

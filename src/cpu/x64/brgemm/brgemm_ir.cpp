@@ -1393,8 +1393,11 @@ size_t max_inject_postops_bytes(
     const int n_workspace_vecs = store_cfg.use_workspace
             ? ir::n_inject_postops_workspace_vecs(isa, cfg.output.post_ops)
             : 0;
+    const int n_workspace_gprs = store_cfg.use_workspace
+            ? ir::n_inject_postops_workspace_gprs(cfg.output.post_ops)
+            : 0;
     return ir::inject_postops_bytes(isa, postops_config(cfg), out_byte_off,
-            store_cfg.max_postops_rhs_regs, n_workspace_vecs);
+            store_cfg.max_postops_rhs_regs, n_workspace_vecs, n_workspace_gprs);
 }
 
 // Builds the IR of `cfg` with as many innermost levels of each nest unrolled
@@ -1957,8 +1960,11 @@ struct jit_brgemm_ir_kernel_t : public brgemm_kernel_t {
         : brgemm_kernel_t(jit_name(), isa), conf_(conf), tiles_(tiles) {}
 
     void generate() override {
-        ir::ir_t ir(ir::n_inject_postops_workspace_vecs(
-                max_cpu_isa(), conf_.output.post_ops));
+        const int n_workspace_vecs = ir::n_inject_postops_workspace_vecs(
+                max_cpu_isa(), conf_.output.post_ops);
+        const int n_workspace_gprs
+                = ir::n_inject_postops_workspace_gprs(conf_.output.post_ops);
+        ir::ir_t ir(n_workspace_vecs, n_workspace_gprs);
 
         // TMUL kernels pick the `level_form_t` of their levels to fit in L1i.
         // The others keep the ones that `init_conf()` sets.

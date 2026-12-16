@@ -245,6 +245,64 @@ dim_t get_comp_ow_size(const jit_brgemm_conv_conf_t &jcp) {
     return comp_ow_size;
 }
 
+dim_t get_comp_oh(const jit_brgemm_conv_conf_t &jcp,
+        const comp_oh_tables_t &tables, dim_t oh) {
+    if (tables.comp_oh_kh_b.empty()) return 0;
+
+    const dim_t comp_oh_e = tables.comp_oh_kh_b.size();
+    const dim_t oh_block = jcp.is_os_blocking
+            ? nstl::min<dim_t>(jcp.oh_block, jcp.oh - oh)
+            : 1;
+    for (dim_t comp_oh_b = 0; comp_oh_b < comp_oh_e; comp_oh_b++) {
+        const auto cur_block
+                = nstl::min<dim_t>(oh_block, comp_oh_e - comp_oh_b);
+        for (dim_t i = 0; i < cur_block; i++) {
+            if (tables.oh_kh_b[oh + i] != tables.comp_oh_kh_b[comp_oh_b + i]
+                    || tables.oh_kh_e[oh + i]
+                            != tables.comp_oh_kh_e[comp_oh_b + i])
+                break;
+            if (i == cur_block - 1) return comp_oh_b;
+        }
+    }
+    return comp_oh_e;
+}
+
+void init_comp_oh_tables(
+        const jit_brgemm_conv_conf_t &jcp, comp_oh_tables_t &tables) {
+    const auto IH = jcp.ih;
+    const auto DH = jcp.dilate_h + 1;
+    const auto KH = jcp.kh;
+    const auto SH = jcp.stride_h;
+    const auto TP = jcp.t_pad;
+
+    tables.oh_kh_b.assign(jcp.oh, 0);
+    tables.oh_kh_e.assign(jcp.oh, 0);
+    tables.comp_oh_kh_b.clear();
+    tables.comp_oh_kh_e.clear();
+
+    for (dim_t oh_begin = 0; oh_begin < jcp.oh; oh_begin += jcp.oh_block) {
+        const dim_t oh_end = nstl::min<dim_t>(jcp.oh, oh_begin + jcp.oh_block);
+        for (dim_t oh = oh_begin; oh < oh_end; oh++) {
+            const dim_t iih = oh * SH - TP;
+            tables.oh_kh_b[oh] = div_up(nstl::max<dim_t>(0, -iih), DH);
+            tables.oh_kh_e[oh] = KH
+                    - div_up(nstl::max<dim_t>(0, iih - IH + (KH - 1) * DH + 1),
+                            DH);
+        }
+        // Append only the rows that do not already match the tail of the
+        // table: os_blocking matches a whole oh block, otherwise single rows.
+        const dim_t step = jcp.is_os_blocking ? oh_end - oh_begin : 1;
+        for (dim_t oh = oh_begin; oh < oh_end; oh += step) {
+            const dim_t matched = static_cast<dim_t>(tables.comp_oh_kh_b.size())
+                    - get_comp_oh(jcp, tables, oh);
+            for (dim_t i = oh + matched; i < oh + step; i++) {
+                tables.comp_oh_kh_b.push_back(tables.oh_kh_b[i]);
+                tables.comp_oh_kh_e.push_back(tables.oh_kh_e[i]);
+            }
+        }
+    }
+}
+
 bool is_any_eligible(const jit_brgemm_conv_conf_t &jcp) {
     return (jcp.prop_kind == prop_kind::forward_inference || jcp.wei_plain
             || one_of(jcp.wei_dt, data_type::s8, data_type::f16,
@@ -2556,10 +2614,16 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
             + utils::div_up(abs(jcp.back_pad), jcp.dilate_d + 1);
     const auto kh_cnt = 1 + utils::div_up(abs(jcp.t_pad), jcp.dilate_h + 1)
             + utils::div_up(abs(jcp.b_pad), jcp.dilate_h + 1);
-    jcp.ker_ranges_size = jcp.exec_type == exec_trans ? kd_cnt
-                    * nstl::min(
-                            jcp.oh, rnd_up(jcp.oh_block + kh_cnt, jcp.oh_block))
-                                                      : kd_cnt * kh_cnt;
+    if (jcp.exec_type == exec_trans && compensation_w_padding) {
+        // The kh part of the estimate is the size of the comp oh table that
+        // init() builds (per oh block with os_blocking, per row otherwise).
+        comp_oh_tables_t comp_oh_tables;
+        init_comp_oh_tables(jcp, comp_oh_tables);
+        jcp.ker_ranges_size = kd_cnt
+                * static_cast<dim_t>(comp_oh_tables.comp_oh_kh_b.size());
+    } else {
+        jcp.ker_ranges_size = kd_cnt * kh_cnt;
+    }
     jcp.comp_ow_size = get_comp_ow_size(jcp);
     jcp.comp_a_buffer_size = jcp.ngroups * jcp.nb_oc * jcp.ker_ranges_size
             * jcp.comp_ow_size * jcp.oc_block;

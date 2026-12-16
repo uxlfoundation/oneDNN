@@ -261,8 +261,9 @@ private:
     const memory_desc_wrapper bias_d;
 
     // pre - calculated values
-    std::vector<dim_t> kd_bs, kd_es, kh_bs, kh_es, kw_bs, kw_es, oh_kh_b,
-            oh_kh_e, comp_oh, comp_oh_kh_b, comp_oh_kh_e, comp_owb;
+    std::vector<dim_t> kd_bs, kd_es, kh_bs, kh_es, kw_bs, kw_es, comp_oh,
+            comp_owb;
+    brgemm_convolution_utils::comp_oh_tables_t comp_oh_tables_;
 
     dim_t KD, KH, KW, EXT_KD, EXT_KH, EXT_KW, KS, KD_BLOCK, KH_BLOCK, KW_BLOCK,
             KD_BLOCK_PAD, KH_BLOCK_PAD, ID, IH, IW, IDP, IHP, IWP, OD, OH, OW,

@@ -894,25 +894,9 @@ dim_t brgemm_convolution_fwd_t<isa>::get_comp_oh(dim_t oh) const {
     const auto _pd = pd();
     const auto &jcp = _pd->jcp_;
 
-    if (!(jcp.req_cal_comp_pad && jcp.exec_type == exec_trans)
-            || comp_oh_kh_b.empty())
-        return 0;
+    if (!(jcp.req_cal_comp_pad && jcp.exec_type == exec_trans)) return 0;
 
-    const dim_t comp_oh_e = comp_oh_kh_b.size();
-    const dim_t oh_block = jcp.is_os_blocking
-            ? nstl::min<dim_t>(jcp.oh_block, jcp.oh - oh)
-            : 1;
-    for (dim_t comp_oh_b = 0; comp_oh_b < comp_oh_e; comp_oh_b++) {
-        const auto cur_block
-                = nstl::min<dim_t>(oh_block, comp_oh_e - comp_oh_b);
-        for (dim_t i = 0; i < cur_block; i++) {
-            if (oh_kh_b[oh + i] != comp_oh_kh_b[comp_oh_b + i]
-                    || oh_kh_e[oh + i] != comp_oh_kh_e[comp_oh_b + i])
-                break;
-            if (i == cur_block - 1) return comp_oh_b;
-        }
-    }
-    return comp_oh_e;
+    return brgemm_convolution_utils::get_comp_oh(jcp, comp_oh_tables_, oh);
 }
 
 template <cpu_isa_t isa>
@@ -1197,42 +1181,8 @@ status_t brgemm_convolution_fwd_t<isa>::init(engine_t *engine) {
         }
     }
 
-    if (jcp.req_cal_comp_pad && jcp.exec_type == exec_trans) {
-        oh_kh_b.resize(jcp.oh);
-        oh_kh_e.resize(jcp.oh);
-
-        for (dim_t ohb = 0; ohb < jcp.nb_oh; ohb++) {
-            const auto oh_begin = ohb * jcp.oh_block;
-            const dim_t oh_end = nstl::min<dim_t>(OH, oh_begin + jcp.oh_block);
-            for (dim_t oh = oh_begin; oh < oh_end; oh++) {
-                const dim_t iih = ndims_pick(oh * SH - TP, oh * SH - TP, 0);
-                const dim_t kh_s_ = div_up(nstl::max<dim_t>(0, -iih), DH);
-                const dim_t kh_s = ndims_pick(kh_s_, kh_s_, 0);
-                const dim_t kh_f_ = KH
-                        - div_up(nstl::max<dim_t>(
-                                         0, iih - IH + (KH - 1) * DH + 1),
-                                DH);
-                const dim_t kh_f = ndims_pick(kh_f_, kh_f_, 1);
-                oh_kh_b[oh] = kh_s;
-                oh_kh_e[oh] = kh_f;
-            }
-            for (dim_t oh = oh_begin; oh < oh_end; oh++) {
-                const dim_t comp_oh_idx
-                        = get_comp_oh(jcp.is_os_blocking ? oh_begin : oh);
-                if (comp_oh_kh_b.size() - comp_oh_idx >= 0) {
-                    const dim_t comp_oh_begin
-                            = oh + comp_oh_kh_b.size() - comp_oh_idx;
-                    const dim_t comp_oh_end
-                            = jcp.is_os_blocking ? oh_end : oh + 1;
-                    for (dim_t comp_oh = comp_oh_begin; comp_oh < comp_oh_end;
-                            comp_oh++) {
-                        comp_oh_kh_b.push_back(oh_kh_b[comp_oh]);
-                        comp_oh_kh_e.push_back(oh_kh_e[comp_oh]);
-                    }
-                }
-            }
-        }
-    }
+    if (jcp.req_cal_comp_pad && jcp.exec_type == exec_trans)
+        brgemm_convolution_utils::init_comp_oh_tables(jcp, comp_oh_tables_);
 
     if (jcp.req_cal_comp_pad && jcp.exec_type != exec_vpad) {
         comp_owb.resize(jcp.nb_ow, -1);

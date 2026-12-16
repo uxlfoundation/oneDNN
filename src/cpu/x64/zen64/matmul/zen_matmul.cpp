@@ -18,6 +18,7 @@
 #include "cpu/x64/zen64/matmul/zen_matmul.hpp"
 
 #include <assert.h>
+#include <cmath>
 #include <limits>
 
 #include "common/dnnl_thread.hpp"
@@ -141,30 +142,44 @@ bool zen_binary_src1_ok(
     return true;
 }
 
-// Whether the Zen backend can fuse post-op `idx`: sum, eltwise (relu,
-// gelu_tanh, gelu_erf, tanh, sigmoid/logistic, swish) or binary (add, mul).
-// Binary src1 descriptors must already be resolved.
+// Whether the Zen backend can fuse post-op `idx`: sum, eltwise (relu, leaky
+// relu, gelu_tanh, gelu_erf, tanh, sigmoid/logistic, swish, clip, hardswish,
+// hardsigmoid, elu, square, abs, sqrt, exp, log, mish) or binary (add, mul,
+// sub, div). Binary src1 descriptors must already be resolved.
 bool zen_fuses_post_op(
         const post_ops_t &po, int idx, const memory_desc_t &dst_md) {
     using namespace alg_kind;
+    using pot = zendnnl::ops::post_op_type_t;
     const auto &e = po.entry_[idx];
     if (e.is_sum(/*require_scale_one=*/false, /*require_zp_zero=*/true)) {
-        // Sum maps to plain beta accumulation, which Zen applies before any
-        // other post-op and which reads the destination in its native dtype:
-        // it must be the first entry with a default or matching sum.dt.
-        return idx == 0
-                && utils::one_of(e.sum.dt, data_type::undef, dst_md.data_type);
+        // A leading sum maps to beta, a later one to Zen's sum post-op (one
+        // per call). Both read dst in its own data type and need a finite
+        // scale.
+        if (!std::isfinite(e.sum.scale)
+                || !utils::one_of(e.sum.dt, data_type::undef, dst_md.data_type))
+            return false;
+        return idx == 0 || po.find(primitive_kind::sum, 1, idx) == -1;
     }
     if (e.is_eltwise()) {
-        if (e.eltwise.scale != 1.f) return false;
-        // Zen maps eltwise_relu to a plain ReLU (slope 0); it cannot honor a
-        // leaky-relu negative slope.
-        if (e.eltwise.alg == eltwise_relu) return e.eltwise.alpha == 0.f;
-        return utils::one_of(e.eltwise.alg, eltwise_gelu_tanh, eltwise_gelu_erf,
+        const auto &elt = e.eltwise;
+        if (elt.scale != 1.f) return false;
+        // A nonzero relu slope maps to Zen's leaky relu.
+        if (elt.alg == eltwise_relu) return std::isfinite(elt.alpha);
+        // ZenDNN rejects a NaN clip bound.
+        if (utils::one_of(elt.alg, eltwise_clip, eltwise_clip_v2))
+            return !std::isnan(elt.alpha) && !std::isnan(elt.beta);
+        if (utils::one_of(elt.alg, eltwise_hardswish, eltwise_hardsigmoid))
+            return std::isfinite(elt.alpha) && std::isfinite(elt.beta);
+        if (zen::zen_eltwise_post_op<pot>(elt.alg) != pot::none)
+            return IMPLICATION(
+                    elt.alg == eltwise_elu, std::isfinite(elt.alpha));
+        return utils::one_of(elt.alg, eltwise_gelu_tanh, eltwise_gelu_erf,
                 eltwise_tanh, eltwise_logistic, eltwise_swish);
     }
     if (e.is_binary()) {
-        if (!utils::one_of(e.binary.alg, binary_add, binary_mul)) return false;
+        if (!utils::one_of(e.binary.alg, binary_add, binary_mul, binary_sub,
+                    binary_div))
+            return false;
         const auto src1_dt = e.binary.src1_desc.data_type;
         if (!utils::one_of(src1_dt, f32, bf16, f16)) return false;
         // F16 binary operands require AVX512-FP16 (Zen5+); without it the
@@ -512,14 +527,16 @@ status_t zen_matmul_t::pd_t::init_post_ops(
 
     // The kernel writes a dense f32 accumulator instead of dst when dst is
     // bf16/f16, so dst is rounded once, or when a remaining entry reads the
-    // original dst (sum, in-place binary). Zen's sum (beta) would then read
-    // the accumulator instead of dst, so a leading sum leaves the prefix.
+    // original dst (sum, in-place binary). Zen's sums (beta and its sum
+    // post-op) would then read the accumulator instead of dst, so the prefix
+    // ends before its first sum.
     bool reads_dst = false;
     for (int i = zen_post_ops_len_; i < po.len(); i++)
         reads_dst = reads_dst || po.entry_[i].is_sum(false, false)
                 || po.entry_[i].is_inplace_binary();
     use_acc_ = dst_md(0)->data_type != data_type::f32 || reads_dst;
-    if (use_acc_ && po.contain(primitive_kind::sum, 0)) zen_post_ops_len_ = 0;
+    const int first_sum = po.find(primitive_kind::sum, 0, zen_post_ops_len_);
+    if (use_acc_ && first_sum != -1) zen_post_ops_len_ = first_sum;
 
     auto scratchpad = scratchpad_registry().registrar();
     memory_desc_t acc_md;
@@ -613,16 +630,27 @@ status_t zen_matmul_t::init(engine_t *engine) {
 
     for (int i = 0; i < zen_po_len; i++) {
         const auto &entry = po.entry_[i];
-        if (entry.is_sum(/*require_scale_one=*/false,
-                    /*require_zp_zero=*/true)) {
-            // Sum maps to Zen beta (C = alpha*A*B + beta*C).
+        if (i == 0
+                && entry.is_sum(/*require_scale_one=*/false,
+                        /*require_zp_zero=*/true)) {
+            // A leading sum maps to Zen beta (C = alpha*A*B + beta*C).
             beta_ = entry.sum.scale;
             continue; // not a Zen post-op entry
         }
         matmul_post_op lpo {};
-        if (entry.is_eltwise()) {
+        if (entry.is_sum(/*require_scale_one=*/false,
+                    /*require_zp_zero=*/true)) {
+            // Zen's sum post-op reads dst itself and takes no buffer.
+            lpo.po_type = pot::sum;
+            lpo.alpha = entry.sum.scale;
+        } else if (entry.is_eltwise()) {
             switch (entry.eltwise.alg) {
-                case alg_kind::eltwise_relu: lpo.po_type = pot::relu; break;
+                case alg_kind::eltwise_relu:
+                    lpo.po_type = entry.eltwise.alpha == 0.f ? pot::relu
+                                                             : pot::leaky_relu;
+                    break;
+                case alg_kind::eltwise_clip:
+                case alg_kind::eltwise_clip_v2: lpo.po_type = pot::clip; break;
                 case alg_kind::eltwise_gelu_tanh:
                     lpo.po_type = pot::gelu_tanh;
                     break;
@@ -634,14 +662,28 @@ status_t zen_matmul_t::init(engine_t *engine) {
                     lpo.po_type = pot::sigmoid;
                     break;
                 case alg_kind::eltwise_swish: lpo.po_type = pot::swish; break;
+                case alg_kind::eltwise_hardswish:
+                    lpo.po_type = pot::hardswish;
+                    break;
+                case alg_kind::eltwise_hardsigmoid:
+                    lpo.po_type = pot::hardsigmoid;
+                    break;
+                case alg_kind::eltwise_elu:
+                case alg_kind::eltwise_square:
+                case alg_kind::eltwise_abs:
+                case alg_kind::eltwise_sqrt:
+                case alg_kind::eltwise_exp:
+                case alg_kind::eltwise_log:
+                case alg_kind::eltwise_mish:
+                    lpo.po_type
+                            = zen::zen_eltwise_post_op<pot>(entry.eltwise.alg);
+                    break;
                 default: return status::runtime_error;
             }
             lpo.alpha = entry.eltwise.alpha;
             lpo.beta = entry.eltwise.beta;
         } else if (entry.is_binary()) {
-            lpo.po_type = (entry.binary.alg == alg_kind::binary_add)
-                    ? pot::binary_add
-                    : pot::binary_mul;
+            lpo.po_type = zen::zen_binary_post_op<pot>(entry.binary.alg);
             switch (entry.binary.src1_desc.data_type) {
                 case f32: lpo.dtype = zd::f32; break;
                 case bf16: lpo.dtype = zd::bf16; break;
@@ -731,8 +773,7 @@ status_t zen_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
     params.postop_ = cached_postops;
     for (size_t j = 0; j < params.postop_.size(); j++) {
         auto &lpo = params.postop_[j];
-        if (lpo.po_type == zendnnl::ops::post_op_type_t::binary_add
-                || lpo.po_type == zendnnl::ops::post_op_type_t::binary_mul) {
+        if (zen::zen_is_binary_post_op(lpo.po_type)) {
             lpo.buff = const_cast<void *>(CTX_IN_MEM(const void *,
                     DNNL_ARG_ATTR_MULTIPLE_POST_OP(cached_postop_po_indices[j])
                             | DNNL_ARG_SRC_1));

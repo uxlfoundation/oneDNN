@@ -18,6 +18,7 @@
 #include "cpu/x64/zen64/matmul/zen_lowp_matmul.hpp"
 
 #include <assert.h>
+#include <cmath>
 #include <limits>
 
 #include "common/memory_desc_wrapper.hpp"
@@ -242,34 +243,64 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
             VERBOSE_UNSUPPORTED_POSTOP);
 
     // ---- Post-ops validation ----
-    // Zen supports: sum, eltwise (relu, gelu_tanh, gelu_erf, tanh,
-    // sigmoid/logistic, swish), binary (add, mul).
+    // Zen supports sum, eltwise and binary post-ops. Some forms require Zen
+    // packed weights.
     auto check_postops = [&]() -> bool {
         const auto &po = attr()->post_ops_;
+        int sum_count = 0;
         for (int i = 0; i < po.len(); i++) {
             const auto &entry = po.entry_[i];
-            if (entry.is_sum(/*require_scale_one=*/true,
-                        /*require_zp_zero=*/true)) {
-                // Sum maps to Zen beta = 1 (plain accumulate); a non-unit sum
-                // scale is not detected as sum here and is rejected below as an
-                // unsupported post-op.
-                if (i != 0) return false;
-                if (!utils::one_of(entry.sum.dt, data_type::undef, dst_dt))
+            if (entry.is_sum(/*require_scale_one=*/false,
+                        /*require_zp_zero=*/false)) {
+                // Sum maps to Zen's sum post-op: one per call, a finite
+                // scale, dst in its own data type, and a zero point only
+                // with an s8 / u8 dst (a float, exact up to 2^24).
+                const int32_t zp = entry.sum.zero_point;
+                if (++sum_count > 1 || !std::isfinite(entry.sum.scale)
+                        || !utils::one_of(
+                                entry.sum.dt, data_type::undef, dst_dt)
+                        || (zp != 0 && !utils::one_of(dst_dt, s8, u8))
+                        || zp < -(1 << 24) || zp > (1 << 24))
                     return false;
                 continue;
             } else if (entry.is_eltwise()) {
-                if (entry.eltwise.scale != 1.f) return false;
+                const auto &e = entry.eltwise;
+                if (e.scale != 1.f) return false;
                 using namespace alg_kind;
-                if (!utils::one_of(entry.eltwise.alg, eltwise_relu,
-                            eltwise_gelu_tanh, eltwise_gelu_erf, eltwise_tanh,
-                            eltwise_logistic, eltwise_swish))
+                using pot = zendnnl::ops::post_op_type_t;
+                const bool packed_eltwise
+                        = zen::zen_eltwise_post_op<pot>(e.alg) != pot::none;
+                if (packed_eltwise
+                        && (!zen_packed_wei
+                                || (e.alg == eltwise_elu
+                                        && !std::isfinite(e.alpha))))
                     return false;
-                if (entry.eltwise.alg == eltwise_relu
-                        && entry.eltwise.alpha != 0.f)
+                if (!packed_eltwise
+                        && !utils::one_of(e.alg, eltwise_relu,
+                                eltwise_gelu_tanh, eltwise_gelu_erf,
+                                eltwise_tanh, eltwise_logistic, eltwise_swish,
+                                eltwise_clip, eltwise_clip_v2,
+                                eltwise_hardswish, eltwise_hardsigmoid))
+                    return false;
+                // A nonzero relu slope maps to Zen's leaky relu.
+                if (e.alg == eltwise_relu && !std::isfinite(e.alpha))
+                    return false;
+                // ZenDNN rejects a NaN clip bound.
+                if (utils::one_of(e.alg, eltwise_clip, eltwise_clip_v2)
+                        && (std::isnan(e.alpha) || std::isnan(e.beta)))
+                    return false;
+                // Hardswish and hardsigmoid require Zen packed weights.
+                if (utils::one_of(e.alg, eltwise_hardswish, eltwise_hardsigmoid)
+                        && (!zen_packed_wei || !std::isfinite(e.alpha)
+                                || !std::isfinite(e.beta)))
                     return false;
             } else if (entry.is_binary()) {
                 using namespace alg_kind;
-                if (!utils::one_of(entry.binary.alg, binary_add, binary_mul))
+                // Sub and div require Zen packed weights.
+                if (!utils::one_of(entry.binary.alg, binary_add, binary_mul)
+                        && !(zen_packed_wei
+                                && utils::one_of(entry.binary.alg, binary_sub,
+                                        binary_div)))
                     return false;
                 const auto src1_dt = entry.binary.src1_desc.data_type;
                 if (!utils::one_of(src1_dt, f32, bf16)) return false;
@@ -309,16 +340,6 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
                 && scale_arg_ok(DNNL_ARG_WEIGHTS, {0, wei_qmask_N()})
                 && scale_arg_ok(DNNL_ARG_DST, {0});
         VDISPATCH_MATMUL(scales_ok, VERBOSE_UNSUPPORTED_SCALES_CFG);
-
-        // ZenDNN applies source/weight scales to beta*C as well as A*B, while
-        // oneDNN sum semantics apply those scales only to A*B before adding C.
-        // A destination scale is safe because oneDNN applies it after sum too.
-        const bool with_sum = attr()->post_ops_.find(primitive_kind::sum) != -1;
-        VDISPATCH_MATMUL(
-                IMPLICATION(with_sum,
-                        scales.has_default_values(DNNL_ARG_SRC)
-                                && scales.has_default_values(DNNL_ARG_WEIGHTS)),
-                VERBOSE_UNSUPPORTED_POSTOP);
 
         // Zero-points: a per-tensor source zero-point with a u8 source, and a
         // per-tensor destination zero-point with a u8 destination; with Zen
@@ -600,24 +621,27 @@ status_t zen_lowp_matmul_t::init(engine_t *engine) {
     zen_postop_.reserve(po.len());
     postop_indices_.clear();
     postop_indices_.reserve(po.len());
-    beta_ = 0.f;
 
     using pot = zendnnl::ops::post_op_type_t;
     using zd = zendnnl::common::data_type_t;
 
     for (int i = 0; i < po.len(); i++) {
         const auto &entry = po.entry_[i];
-        if (entry.is_sum(/*require_scale_one=*/true,
-                    /*require_zp_zero=*/true)) {
-            // Sum maps to Zen beta = 1 (C = alpha*A*B + C). pd_t::init() only
-            // accepts a unit-scale sum, so beta is always 1 here.
-            beta_ = 1.f;
-            continue; // not a Zen post-op entry
-        }
         matmul_post_op lpo {};
-        if (entry.is_eltwise()) {
+        if (entry.is_sum(/*require_scale_one=*/false,
+                    /*require_zp_zero=*/false)) {
+            // Zen's sum post-op adds scale * (dst - zero_point).
+            lpo.po_type = pot::sum;
+            lpo.alpha = entry.sum.scale;
+            lpo.beta = static_cast<float>(entry.sum.zero_point);
+        } else if (entry.is_eltwise()) {
             switch (entry.eltwise.alg) {
-                case alg_kind::eltwise_relu: lpo.po_type = pot::relu; break;
+                case alg_kind::eltwise_relu:
+                    lpo.po_type = entry.eltwise.alpha == 0.f ? pot::relu
+                                                             : pot::leaky_relu;
+                    break;
+                case alg_kind::eltwise_clip:
+                case alg_kind::eltwise_clip_v2: lpo.po_type = pot::clip; break;
                 case alg_kind::eltwise_gelu_tanh:
                     lpo.po_type = pot::gelu_tanh;
                     break;
@@ -629,14 +653,28 @@ status_t zen_lowp_matmul_t::init(engine_t *engine) {
                     lpo.po_type = pot::sigmoid;
                     break;
                 case alg_kind::eltwise_swish: lpo.po_type = pot::swish; break;
+                case alg_kind::eltwise_hardswish:
+                    lpo.po_type = pot::hardswish;
+                    break;
+                case alg_kind::eltwise_hardsigmoid:
+                    lpo.po_type = pot::hardsigmoid;
+                    break;
+                case alg_kind::eltwise_elu:
+                case alg_kind::eltwise_square:
+                case alg_kind::eltwise_abs:
+                case alg_kind::eltwise_sqrt:
+                case alg_kind::eltwise_exp:
+                case alg_kind::eltwise_log:
+                case alg_kind::eltwise_mish:
+                    lpo.po_type
+                            = zen::zen_eltwise_post_op<pot>(entry.eltwise.alg);
+                    break;
                 default: return status::runtime_error;
             }
             lpo.alpha = entry.eltwise.alpha;
             lpo.beta = entry.eltwise.beta;
         } else if (entry.is_binary()) {
-            lpo.po_type = (entry.binary.alg == alg_kind::binary_add)
-                    ? pot::binary_add
-                    : pot::binary_mul;
+            lpo.po_type = zen::zen_binary_post_op<pot>(entry.binary.alg);
             switch (entry.binary.src1_desc.data_type) {
                 case f32: lpo.dtype = zd::f32; break;
                 case bf16: lpo.dtype = zd::bf16; break;
@@ -728,7 +766,7 @@ status_t zen_lowp_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
         int Batch_A, int Batch_B, size_t batch_stride_src,
         size_t batch_stride_wei, size_t batch_stride_dst,
         const std::vector<matmul_post_op> &cached_postops,
-        const std::vector<int> &cached_postop_po_indices, float cached_beta,
+        const std::vector<int> &cached_postop_po_indices,
         const zen_lowp_scale_info_t &src_scale,
         const zen_lowp_scale_info_t &wei_scale,
         const zen_lowp_scale_info_t &dst_scale, const void *dst_scale_recip,
@@ -760,6 +798,8 @@ status_t zen_lowp_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
     const bool trans_a = (transA != 'N');
     const bool trans_b = (transB != 'N');
     const float alpha = 1.f;
+    // A sum post-op reaches Zen as its sum post-op, never as beta.
+    const float beta = 0.f;
     // Prepacked weights are constant. WOQ (s4/u4) always arrives prepacked
     // (the pd rejects non-zen_packed WOQ weights), so mem_format_b=='r' already
     // covers it; ZenDNN's WOQ path relies on is_weights_const to cache the
@@ -770,8 +810,7 @@ status_t zen_lowp_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
     params.postop_ = cached_postops;
     for (size_t j = 0; j < params.postop_.size(); j++) {
         auto &lpo = params.postop_[j];
-        if (lpo.po_type == zendnnl::ops::post_op_type_t::binary_add
-                || lpo.po_type == zendnnl::ops::post_op_type_t::binary_mul) {
+        if (zen::zen_is_binary_post_op(lpo.po_type)) {
             lpo.buff = const_cast<void *>(CTX_IN_MEM(const void *,
                     DNNL_ARG_ATTR_MULTIPLE_POST_OP(cached_postop_po_indices[j])
                             | DNNL_ARG_SRC_1));
@@ -815,8 +854,8 @@ status_t zen_lowp_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
                     DNNL_ARG_ATTR_ZERO_POINTS | DNNL_ARG_WEIGHTS));
 
     const auto st = matmul_direct(layout, trans_a, trans_b, (int)M, (int)N,
-            (int)K, alpha, A, (int)lda, B, (int)ldb, bias, cached_beta, C,
-            (int)ldc, is_weights_const, batch, params);
+            (int)K, alpha, A, (int)lda, B, (int)ldb, bias, beta, C, (int)ldc,
+            is_weights_const, batch, params);
 
     // Defensive: scrub buffer pointers (owned by the exec_ctx) before the
     // local params destructs.
@@ -933,8 +972,8 @@ status_t zen_lowp_matmul_t::execute_body(const exec_ctx_t &ctx) const {
     return zen_lowp_matmul_direct(src_dt, wei_dt, dst_dt, bia_dt, A, B, C, bias,
             M, N, K, lda, ldb, ldc, transA, transB, mem_format_b, Batch_A,
             Batch_B, batch_stride_src, batch_stride_wei, batch_stride_dst,
-            zen_postop_, postop_indices_, beta_, src_scale_, wei_scale_,
-            dst_scale_, dst_scale_recip, src_zp_, dst_zp_, wei_zp_, ctx);
+            zen_postop_, postop_indices_, src_scale_, wei_scale_, dst_scale_,
+            dst_scale_recip, src_zp_, dst_zp_, wei_zp_, ctx);
 #endif // DNNL_X64_USE_ZEN
 }
 

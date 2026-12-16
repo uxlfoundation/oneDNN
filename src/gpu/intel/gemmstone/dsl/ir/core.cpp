@@ -101,7 +101,7 @@ op_kind_t negate_cmp_op(op_kind_t op_kind) {
         case op_kind_t::_lt: return op_kind_t::_gt;
         case op_kind_t::_eq: return op_kind_t::_eq;
         case op_kind_t::_ne: return op_kind_t::_ne;
-        default: stub();
+        default: unexpected("Cannot negate a non-comparison operator.");
     }
     return op_kind_t::undef;
 }
@@ -217,7 +217,7 @@ type_t ternary_op_type(
                     binary_op_type(op_kind_t::_mul, b, c));
         case op_kind_t::_idiv:
         case op_kind_t::_imod: return binary_op_type(op_kind_t::_idiv, a, b);
-        default: stub();
+        default: unexpected("Invalid ternary operator.");
     }
     return type_t::undef();
 }

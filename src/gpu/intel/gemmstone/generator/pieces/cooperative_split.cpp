@@ -133,8 +133,8 @@ CoopSplit naturalSplitA(MatrixLayout layout)
         case MatrixLayout::Pc: return CoopSplit::Linear;
         case MatrixLayout::N:  return CoopSplit::FullK;
         case MatrixLayout::T:  return CoopSplit::MN;
-        default: stub();
     }
+    unexpected("Invalid matrix layout for natural A splitting.");
 }
 
 CoopSplit naturalSplitB(MatrixLayout layout)

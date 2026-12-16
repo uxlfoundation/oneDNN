@@ -254,8 +254,16 @@ status_t gpu_supports_binary_format(bool *ok, impl::engine_t *engine) {
     if (!stream) return status::invalid_arguments;
 
     bool skip_check = false;
-    auto kernel = binary_format_kernel_t<HW::Unknown>::make_kernel(
-            gpu_engine, &skip_check);
+    compute::kernel_t kernel;
+    try {
+        kernel = binary_format_kernel_t<HW::Unknown>::make_kernel(
+                gpu_engine, &skip_check);
+    } catch (const std::exception &) {
+        VWARN(common, runtime,
+                "unsupported gpu platform - optimizations are disabled "
+                "for binary format kernel");
+        return status::success;
+    }
     if (!kernel) return status::success;
 
     if (skip_check) {

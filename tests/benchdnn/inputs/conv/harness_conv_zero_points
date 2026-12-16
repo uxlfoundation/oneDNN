@@ -72,4 +72,8 @@
 --reset --dir=FWD_I --dt=u8:s8:s32 --stag=axb --dtag=axb --attr-zero-points=wei:common:2:s8 mb117ic224ih2iw2oc80oh1ow1kh3kw3ph1pw1
 --reset --dir=FWD_B --dt=s8:s8:f32 --stag=axb --dtag=axb --attr-zero-points=wei:common:2:s8+dst:per_dim_1 mb57ic16id7ih7iw7oc176od1oh1ow1kd9kh9kw9pd2ph2pw2
 --reset --dir=FWD_I --dt=s8:s8:s32 --attr-zero-points=src:common:1+wei:common:1:s8+dst:common:1 mb41ic496iw29oc96ow13kw5sw2
+# Dilated + padded src zero point: comp buffer sizing of os-blocked exec_trans
+--reset --dir=FWD_I --dt=u8:s8:u8 --stag=axb --dtag=axb --attr-zero-points=src:common:5+dst:common:3 mb1ic256ih48iw48oc256kh3kw3ph2pw2dh1dw1
+--reset --dir=FWD_I --dt=u8:s8:u8 --stag=axb --dtag=axb --attr-zero-points=src:common:5+dst:common:3 mb1ic64ih56iw56oc64kh3kw3ph2pw2dh1dw1
+--reset --dir=FWD_I --dt=u8:s8:u8 --bia-dt=f32 --stag=axb --dtag=axb --attr-scales=src:common:0.01+wei:common:0.004+dst:common:0.05 --attr-zero-points=src:common:5+dst:common:3 --attr-post-ops=relu g50mb3ic1600ih16iw14oc100oh14ow6kh4kw7ph2pw2dh1dw1
 

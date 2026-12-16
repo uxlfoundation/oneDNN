@@ -154,6 +154,25 @@ dnnl_status_t DNNL_API dnnl_set_default_fpmath_mode(dnnl_fpmath_mode_t mode);
 ///     success.
 dnnl_status_t DNNL_API dnnl_set_verbose(int level);
 
+/// Sets verbose output to the specified severity.
+///
+/// @note This API is preview support in oneDNN v3 and may change.
+///
+/// @param severity Verbose severity. Each level enables all less verbose
+///     levels.
+/// @returns #dnnl_invalid_arguments if @p severity is invalid, and
+///     #dnnl_success on success.
+dnnl_status_t DNNL_API dnnl_set_verbose_v2(dnnl_verbose_severity_t severity);
+
+/// Returns the highest enabled verbose severity.
+///
+/// @note This API is preview support in oneDNN v3 and may change.
+///
+/// @param severity Output verbose severity.
+/// @returns #dnnl_invalid_arguments if @p severity is NULL, and
+///     #dnnl_success on success.
+dnnl_status_t DNNL_API dnnl_get_verbose_v2(dnnl_verbose_severity_t *severity);
+
 /// Checks if verbose profiling mode is enabled.
 ///
 /// @param enabled Output flag set to 1 if any verbose profiling output is

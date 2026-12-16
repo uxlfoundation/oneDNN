@@ -94,6 +94,52 @@ static constexpr char verbose_version[] = "v1";
 
 static setting_t<uint32_t> verbose {0};
 
+// Severity levels provide a standard, cumulative way to control verbose output.
+// This table maps severity names and API values to their enabled verbose flags.
+// It is also used to determine the highest severity implied by legacy flags.
+// Entries are ordered from least to most verbose, with cumulative masks.
+static constexpr struct {
+    const char *name;
+    verbose_severity_t severity;
+    uint32_t flags;
+} severity_levels[] = {
+        {"off", verbose_severity::off, verbose_t::severity_off},
+        {"error", verbose_severity::error, verbose_t::severity_error},
+        {"warn", verbose_severity::warn, verbose_t::severity_warn},
+        {"info", verbose_severity::info, verbose_t::severity_info},
+        {"debug", verbose_severity::debug, verbose_t::severity_debug},
+        {"trace", verbose_severity::trace, verbose_t::severity_trace},
+};
+
+// Convert between severity names, API values, and verbose flags using the
+// mapping above.
+static uint32_t verbose_flags_from_severity(verbose_severity_t severity) {
+    for (const auto &level : severity_levels)
+        if (level.severity == severity) return level.flags;
+    return verbose_t::none;
+}
+
+static bool verbose_severity_from_string(
+        const std::string &name, verbose_severity_t &severity) {
+    for (const auto &level : severity_levels) {
+        if (name == level.name) {
+            severity = level.severity;
+            return true;
+        }
+    }
+    return false;
+}
+
+static verbose_severity_t verbose_severity_from_flags(uint32_t flags) {
+    const size_t count = sizeof(severity_levels) / sizeof(severity_levels[0]);
+    for (size_t i = count - 1; i > 0; --i) {
+        const uint32_t added
+                = severity_levels[i].flags & ~severity_levels[i - 1].flags;
+        if (flags & added) return severity_levels[i].severity;
+    }
+    return verbose_severity::off;
+}
+
 // Component filters help manage verbose output by parsing and printing for
 // matching components. The filter status is tracked from verbose initializaton,
 // allowing queries for the component type during verbose printing.
@@ -190,6 +236,8 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
     if (!verbose.initialized()) {
         // Assumes that all threads see the same environment
         static std::string user_opt = getenv_string_user("VERBOSE");
+        static std::string severity_opt
+                = getenv_string_user("VERBOSE_SEVERITY");
         auto update_kind = [&](const std::string &s, int &k) {
             // Legacy: we accept values 0,1,2
             // 0 and none erase previously set flags, including error
@@ -270,20 +318,35 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
             return k;
         };
 
-        // we always enable error by default
+        // A nonempty legacy ONEDNN_VERBOSE takes precedence over
+        // ONEDNN_VERBOSE_SEVERITY. Otherwise, a recognized severity selects
+        // its cumulative flags; an absent or unrecognized value leaves error enabled.
         int val = verbose_t::error;
-        for (size_t pos_st = 0, pos_en = user_opt.find_first_of(',', pos_st);
-                true; pos_st = pos_en + 1,
-                    pos_en = user_opt.find_first_of(',', pos_st)) {
-            std::string tok = user_opt.substr(pos_st, pos_en - pos_st);
-            // update verbose flags
-            update_kind(tok, val);
-            // update filter flags
-            if (tok.rfind("filter=", 0) == 0) {
-                auto filter_str = tok.substr(7);
-                if (!filter_str.empty()) { flags = update_filter(filter_str); }
+        verbose_severity_t severity = verbose_severity::error;
+        const bool valid_severity
+                = verbose_severity_from_string(severity_opt, severity);
+        if (user_opt.empty() && !severity_opt.empty()) {
+            if (valid_severity) val = verbose_flags_from_severity(severity);
+        } else {
+            // Legacy parsing starts with error enabled and processes
+            // comma-separated options in order. Flags add output, while
+            // `none` or `0` clears the current flags; `filter=` selects components.
+            for (size_t pos_st = 0,
+                        pos_en = user_opt.find_first_of(',', pos_st);
+                    true; pos_st = pos_en + 1,
+                        pos_en = user_opt.find_first_of(',', pos_st)) {
+                std::string tok = user_opt.substr(pos_st, pos_en - pos_st);
+                // update verbose flags
+                update_kind(tok, val);
+                // update filter flags
+                if (tok.rfind("filter=", 0) == 0) {
+                    auto filter_str = tok.substr(7);
+                    if (!filter_str.empty()) {
+                        flags = update_filter(filter_str);
+                    }
+                }
+                if (pos_en == std::string::npos) break;
             }
-            if (pos_en == std::string::npos) break;
         }
 
         // We parse for explicit flags
@@ -291,8 +354,12 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
 
 #ifdef DNNL_EXPERIMENTAL_LOGGING
         const log_manager_t &log_manager = log_manager_t::get_log_manager();
-        if (log_manager.is_logger_enabled())
-            log_manager.set_log_level(user_opt);
+        if (log_manager.is_logger_enabled()) {
+            if (!user_opt.empty())
+                log_manager.set_log_level(user_opt);
+            else if (valid_severity)
+                log_manager.set_log_level(severity_opt);
+        }
 #endif
     }
 
@@ -1811,14 +1878,14 @@ void verbose_printf_impl(const char *raw_fmt_str, verbose_t::flag_kind kind) {
                         {verbose_t::debuginfo, log_manager_t::debug},
                         {verbose_t::level1, log_manager_t::info},
                         {verbose_t::level2, log_manager_t::info},
-                        {verbose_t::create_dispatch, log_manager_t::info},
-                        {verbose_t::create_check, log_manager_t::info},
+                        {verbose_t::create_dispatch, log_manager_t::debug},
+                        {verbose_t::create_check, log_manager_t::debug},
                         {verbose_t::create_profile, log_manager_t::info},
                         {verbose_t::profile_externals, log_manager_t::info},
                         {verbose_t::exec_profile, log_manager_t::info},
                         {verbose_t::create_trace, log_manager_t::trace},
                         {verbose_t::exec_trace, log_manager_t::trace},
-                        {verbose_t::exec_check, log_manager_t::error},
+                        {verbose_t::exec_check, log_manager_t::debug},
                         {verbose_t::error, log_manager_t::critical},
                         {verbose_t::warn, log_manager_t::warn},
                         {verbose_t::none, log_manager_t::off},
@@ -1943,6 +2010,37 @@ dnnl_status_t dnnl_set_verbose(int level) {
         log_manager.set_log_level(std::to_string(level));
 #endif
 
+    return success;
+}
+
+dnnl_status_t dnnl_set_verbose_v2(dnnl_verbose_severity_t severity) {
+    using namespace dnnl::impl::status;
+    using namespace dnnl::impl;
+    if (severity < verbose_severity::off || severity > verbose_severity::trace)
+        return invalid_arguments;
+
+    verbose.set(verbose_flags_from_severity(severity));
+
+#ifdef DNNL_EXPERIMENTAL_LOGGING
+    const log_manager_t &log_manager = log_manager_t::get_log_manager();
+    if (log_manager.is_logger_enabled()) {
+        static const char *severity_names[]
+                = {"off", "error", "warn", "info", "debug", "trace"};
+        log_manager.set_log_level(severity_names[severity]);
+    }
+#endif
+
+    return success;
+}
+
+dnnl_status_t dnnl_get_verbose_v2(dnnl_verbose_severity_t *severity) {
+    using namespace dnnl::impl::status;
+    using namespace dnnl::impl;
+    if (severity == nullptr) return invalid_arguments;
+
+    const uint32_t flags
+            = get_verbose(static_cast<verbose_t::flag_kind>(verbose_t::all));
+    *severity = verbose_severity_from_flags(flags);
     return success;
 }
 

@@ -38,7 +38,6 @@
 #include "common/utils.hpp"
 #include "common/verbose.hpp"
 
-#include "cpu/platform.hpp"
 #include "cpu/x64/brgemm/brgemm.hpp"
 #include "cpu/x64/brgemm/brgemm_ir.hpp"
 #include "cpu/x64/brgemm/brgemm_ir_compute_path.hpp"
@@ -1336,14 +1335,14 @@ void set_level_forms(
 }
 
 // Returns how many of the innermost levels that have a loop the nest of
-// `nest_cfg` unrolls within half of L1i, and builds into `looped_ir` the IR of
-// the nest alone with no loop unrolled.
+// `nest_cfg` unrolls within 128 KB of code, and builds into `looped_ir` the IR
+// of the nest alone with no loop unrolled.
 //
 // From `looped_ir`, `ir::n_ops_unrolled()` predicts the op count with the `n`
 // innermost levels that have a loop unrolled, and
 // `ir::n_inject_postops_unrolled()` how many of them are `inject_postops`
 // operations. `n` grows while those at `inject_postops_bytes` each and the
-// other ops at `code_bytes_per_op()` fit in half of L1i. The prediction still
+// other ops at `code_bytes_per_op()` fit in 128 KB. The prediction still
 // counts the pointer steps of the levels it unrolls, so the nest built with
 // `n` levels unrolled is never larger than predicted.
 int n_levels_to_unroll(const conf_t &cfg, nest_conf_t nest_cfg,
@@ -1354,10 +1353,10 @@ int n_levels_to_unroll(const conf_t &cfg, nest_conf_t nest_cfg,
             = make_compute_path(looped_ir, cfg);
     emit_nest(looped_ir, cfg, nest_cfg, *cp);
 
-    const unsigned l1i_size = platform::get_per_core_cache_size(
-            1, platform::cache_type_t::instruction);
-    // TODO: tune the budget. Half of L1i is a safe starting point.
-    const double budget = l1i_size / 2.0;
+    // TMUL code larger than L1i showed no cost in measurements, so the budget
+    // only stops extreme unrolling.
+    // TODO: tune the budget by performance validation.
+    const double budget = 128 * 1024;
     const double bytes_per_op = cp->code_bytes_per_op();
     const int n_loop_levels = n_levels_with_loop(cfg.blocking);
 
@@ -1401,7 +1400,7 @@ size_t max_inject_postops_bytes(
 }
 
 // Builds the IR of `cfg` with as many innermost levels of each nest unrolled
-// as fit in half of L1i.
+// as fit in 128 KB of code.
 //
 // A call runs one nest, so `n_levels_to_unroll()` sizes each nest on its own,
 // and each nest can use the whole budget. The kernel is then built with the
@@ -1966,8 +1965,8 @@ struct jit_brgemm_ir_kernel_t : public brgemm_kernel_t {
                 = ir::n_inject_postops_workspace_gprs(conf_.output.post_ops);
         ir::ir_t ir(n_workspace_vecs, n_workspace_gprs);
 
-        // TMUL kernels pick the `level_form_t` of their levels to fit in L1i.
-        // The others keep the ones that `init_conf()` sets.
+        // TMUL kernels pick the `level_form_t` of their levels to bound their
+        // code size. The others keep the ones that `init_conf()` sets.
         // TODO: give vector kernels a code size budget too, after measuring
         // them. Their compute path then needs `code_bytes_per_op()`.
         if (conf_.compute_path.kind == compute_path_kind_t::tmul) {

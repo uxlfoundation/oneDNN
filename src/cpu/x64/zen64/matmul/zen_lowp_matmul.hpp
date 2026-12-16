@@ -72,6 +72,8 @@ struct zen_lowp_matmul_t : public primitive_t {
 
         status_t init(const engine_t *engine);
 
+        status_t init_lowp(const engine_t *engine);
+
     private:
         // Weight-only-quantization (WOQ / weight decompression) validation:
         // bf16 source with s4/u4 weights dequantized via weight scales

@@ -145,7 +145,8 @@ $ ONEDNN_VERBOSE=all ONEDNN_VERBOSE_LOGFILE=./logs/cnn_test_logger.log ./example
 ~~~
 
 When logging is enabled while running an application, it also requires that
-the verbose mode be enabled for the run using `ONEDNN_VERBOSE`.
+the verbose mode be enabled for the run using `ONEDNN_VERBOSE` or
+`ONEDNN_VERBOSE_SEVERITY`.
 When no logfile is specified, logging is automatically disabled and
 the verbose output is printed only to the console.
 For the specified logfile path, the logger creates the base directory and the
@@ -172,6 +173,12 @@ The runtime controls for oneDNN logging are listed as follows:
 | ONEDNN_VERBOSE_LOGFILE_SIZE     | Specifies maximum size for the logfile.                            |
 | ONEDNN_VERBOSE_NUM_LOGFILES     | Number of rotating logfiles for the logger.                        |
 | ONEDNN_VERBOSE_LOG_WITH_CONSOLE | Enables printing to both stdout and the logfile.                   |
+
+Verbose output records include a severity field starting with format `v2`.
+When the logger is enabled, messages are written at the level corresponding to
+their verbose kind: errors, warnings, profiling information, checks and
+dispatch details, and trace markers use `error`, `warn`, `info`, `debug`, and
+`trace`, respectively.
 
 ### ONEDNN_EXPERIMENTAL_SYCL_KERNEL_COMPILER
 

@@ -20,6 +20,16 @@
 # Run inside the RV64 release container from the oneDNN source directory.
 set -euo pipefail
 
+if [ $# -ne 1 ] || [ -z "$1" ]; then
+    echo "Usage: $0 <install-dir>" >&2
+    exit 1
+fi
+
+if [ ! -f /.dockerenv ]; then
+    echo "This script must be run inside Docker." >&2
+    exit 1
+fi
+
 # The minimal Ubuntu image needs a CA bundle to access the HTTPS snapshot.
 install -D -m 0644 /tmp/runner-ca.crt /etc/ssl/certs/ca-certificates.crt
 

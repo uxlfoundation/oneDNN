@@ -163,6 +163,10 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
     const bool zen_packed_wei = int8_operands && !is_batched
             && (zen::is_zen_packed(*weights_md(0))
                     || memory_desc_wrapper(weights_md(0)).format_any());
+    // Plain weights: ZenDNN packs them at the call and compensates an s8
+    // source zero point from them.
+    const bool plain_wei = int8_operands && !zen::is_zen_packed(*weights_md(0))
+            && !memory_desc_wrapper(weights_md(0)).format_any();
     const bool is_int8 = int8_operands
             && (utils::one_of(dst_dt, u8, s8, s32, f32, bf16)
                     || (zen_packed_wei && dst_dt == f16));
@@ -343,20 +347,22 @@ status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
 
         // Zero-points: a per-tensor source zero-point with a u8 source, and a
         // per-tensor destination zero-point with a u8 destination; with Zen
-        // packed weights, also an s8 source and destination. Weight zero-points
-        // and non-per-tensor/grouped zero-points are rejected.
+        // packed or plain weights, also an s8 source and destination. Weight
+        // zero-points and non-per-tensor/grouped zero-points are rejected.
         const auto &zero_points = attr()->zero_points_;
         VDISPATCH_MATMUL(zero_points.has_default_values(DNNL_ARG_WEIGHTS),
                 VERBOSE_UNSUPPORTED_ZP_CFG);
         if (!zero_points.has_default_values(DNNL_ARG_SRC)) {
-            VDISPATCH_MATMUL((src_dt == u8 || zen_packed_wei)
+            VDISPATCH_MATMUL((src_dt == u8 || zen_packed_wei || plain_wei)
                             && zero_points.get_mask(DNNL_ARG_SRC) == 0
                             && zero_points.get(DNNL_ARG_SRC)
                                        .has_default_groups(),
                     VERBOSE_UNSUPPORTED_ZP_CFG);
         }
         if (!zero_points.has_default_values(DNNL_ARG_DST)) {
-            VDISPATCH_MATMUL((dst_dt == u8 || (zen_packed_wei && dst_dt == s8))
+            VDISPATCH_MATMUL(
+                    (dst_dt == u8
+                            || ((zen_packed_wei || plain_wei) && dst_dt == s8))
                             && zero_points.get_mask(DNNL_ARG_DST) == 0
                             && zero_points.get(DNNL_ARG_DST)
                                        .has_default_groups(),

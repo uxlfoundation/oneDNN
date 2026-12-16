@@ -108,8 +108,8 @@ private:
     zen_lowp_scale_info_t wei_scale_;
     zen_lowp_scale_info_t dst_scale_;
     // Per-tensor source and destination zero-point metadata for int8 static
-    // quantization (s8 values require Zen packed weights). The WOQ weight
-    // zero-point follows the weight-scale granularity.
+    // quantization. The WOQ weight zero-point follows the weight-scale
+    // granularity.
     zen_lowp_scale_info_t src_zp_;
     zen_lowp_scale_info_t dst_zp_;
     zen_lowp_scale_info_t wei_zp_;

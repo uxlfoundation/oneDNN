@@ -198,9 +198,8 @@ fwd_problem_t make_fwd_problem(const micro_fwd_t::pd_t *pd) {
 
 } // namespace
 
-// The kernel derives the KV head of both K and V from `num_kv_heads()` and
-// steps every tensor by its batch stride without broadcasting, so a mismatch
-// reads out of bounds.
+// The kernel derives the KV head of both K and V from `num_kv_heads()`.
+// Only forward can broadcast K/V; backward would need to reduce dK/dV.
 status_t check_kv_heads_and_batch(
         const sdpa_pd_t *pd, const impl::engine_t *engine) {
     const auto *d = pd->desc();
@@ -220,12 +219,16 @@ status_t check_kv_heads_and_batch(
             "the number of kv heads(%ld)",
             pd->info(engine), static_cast<long int>(d->num_q_heads()),
             static_cast<long int>(d->num_kv_heads()));
+    const auto valid_kv_batch = [&](dim_t batch) {
+        return batch == d->batch() || (pd->is_fwd() && batch == 1);
+    };
     VCONDCHECK(primitive, create, dispatch, sdpa,
-            utils::everyone_is(d->batch(), d->qry_md()->dims[0],
-                    d->key_md()->dims[0], d->val_md()->dims[0]),
+            d->qry_md()->dims[0] == d->batch()
+                    && valid_kv_batch(d->key_md()->dims[0])
+                    && valid_kv_batch(d->val_md()->dims[0]),
             status::unimplemented,
-            "%s,batch broadcast is not supported. query(%ld), key(%ld), "
-            "value(%ld) and destination(%ld) batches must match",
+            "%s,query(%ld), key(%ld), value(%ld) and destination(%ld) "
+            "batches must match except for batch-1 keys or values in forward",
             pd->info(engine), static_cast<long int>(d->qry_md()->dims[0]),
             static_cast<long int>(d->key_md()->dims[0]),
             static_cast<long int>(d->val_md()->dims[0]),
@@ -2062,6 +2065,9 @@ status_t micro_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
     set_offsets(val_mdw, val_off);
     set_offsets(dst_mdw, dst_off);
     set_offsets(msk_mdw, msk_off);
+    // The kernel steps K/V by batch index, so broadcast the batch by stride 0
+    if (key_mdw.dims()[0] == 1) key_off[1][0] = 0;
+    if (val_mdw.dims()[0] == 1) val_off[1][0] = 0;
 
     const memory_desc_wrapper scale_mdw(pd()->desc()->scale_md());
     float scalar_scale = 1.f;

@@ -92,33 +92,15 @@ void log_manager_t::log(const char *msg, log_level_t log_level) const {
     }
 }
 
-void log_manager_t::set_log_level(const std::string &vmode_str) const {
-    // The logging level is determined from the verbose mode
-    // with the following order of decreasing priority:
-    // [trace, debug, info, warn, error, critical, off]
-    spdlog::set_level(spdlog::level::off);
-
-    if (vmode_str == "-1" || vmode_str == "all" || vmode_str == "trace"
-            || vmode_str.find("trace") != std::string::npos) {
-        spdlog::set_level(spdlog::level::trace);
-    } else if (vmode_str == "debug") {
-        spdlog::set_level(spdlog::level::debug);
-    } else if (vmode_str == "info") {
-        spdlog::set_level(spdlog::level::info);
-    } else if (vmode_str == "off") {
-        spdlog::set_level(spdlog::level::off);
-    } else if (vmode_str.rfind("debuginfo=", 0) == 0) {
-        spdlog::set_level(spdlog::level::debug);
-    } else if (vmode_str == "1" || vmode_str == "2"
-            || vmode_str.find("profile") != std::string::npos
-            || vmode_str.find("dispatch") != std::string::npos) {
-        spdlog::set_level(spdlog::level::info);
-    } else if (vmode_str.find("warn") != std::string::npos) {
-        spdlog::set_level(spdlog::level::warn);
-    } else if (vmode_str.find("check") != std::string::npos) {
-        spdlog::set_level(spdlog::level::err);
-    } else if (vmode_str.find("error") != std::string::npos) {
-        spdlog::set_level(spdlog::level::critical);
+void log_manager_t::set_log_level(log_level_t log_level) const {
+    switch (log_level) {
+        case off: spdlog::set_level(spdlog::level::off); break;
+        case trace: spdlog::set_level(spdlog::level::trace); break;
+        case debug: spdlog::set_level(spdlog::level::debug); break;
+        case info: spdlog::set_level(spdlog::level::info); break;
+        case warn: spdlog::set_level(spdlog::level::warn); break;
+        case error: spdlog::set_level(spdlog::level::err); break;
+        case critical: spdlog::set_level(spdlog::level::critical); break;
     }
 }
 

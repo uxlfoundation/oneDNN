@@ -66,6 +66,7 @@ struct zen_matmul_t : public primitive_t {
         }
 
     private:
+        status_t init_zen(const engine_t *engine);
         status_t init_post_ops(const engine_t *engine, bool wei_already_packed);
         bool pp_kernel_ok(const post_ops_t &post_ops) const;
 

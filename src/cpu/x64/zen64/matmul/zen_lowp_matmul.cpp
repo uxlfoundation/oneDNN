@@ -95,6 +95,19 @@ inline zen_lowp_bmm_params_t compute_zen_lowp_bmm_params(
 #endif
 
 status_t zen_lowp_matmul_t::pd_t::init(const engine_t *engine) {
+    if (!zen::is_zen_packed(*weights_md(0))) return init_lowp(engine);
+
+    // Grouped zen_packed weights belong to the grouped Zen matmuls.
+    VDISPATCH_MATMUL(is_dense_format_kind(), VERBOSE_UNSUPPORTED_SPARSE_CFG);
+
+    // Floating-point zen_packed weights belong to zen_matmul_t.
+    VDISPATCH_MATMUL(weights_md(0)->data_type == data_type::s8,
+            VERBOSE_UNSUPPORTED_DT_CFG);
+
+    return init_lowp(engine);
+}
+
+status_t zen_lowp_matmul_t::pd_t::init_lowp(const engine_t *engine) {
     using smask_t = primitive_attr_t::skip_mask_t;
 
 #if !DNNL_X64_USE_ZEN

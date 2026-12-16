@@ -36,6 +36,7 @@
 #include "gpu/intel/compute/device_info.hpp"
 #include "gpu/intel/gemm/jit/gen_kernel_db.hpp"
 #include "gpu/intel/gemm/jit/pd.hpp"
+#include "gpu/intel/gemmstone_errors.hpp"
 #include "gpu/intel/jit/ir/hw.hpp"
 #include "gpu/intel/jit/utils/type_bridge.hpp"
 #include "gpu/intel/logging.hpp"
@@ -368,6 +369,10 @@ status_t gen_desc_t::finalize(
         reject_reason_ = why;
         return status::unimplemented;
     };
+    auto reject_exception = [&](const char *why) {
+        VDEBUGINFO(4, primitive, gpu, "GEMM finalization rejected: %s", why);
+        return reject(why);
+    };
     problem_.CO.setAlignment(problem_.Tco.paddedSize());
 
     auto bare = make_bare_entry(catalog_hw_);
@@ -418,7 +423,9 @@ status_t gen_desc_t::finalize(
         if (resolved.variable_beta) problem_.beta = Scalar();
         launch = std::move(resolved.strategy);
         aux_params_ = resolved.aux;
-    } catch (const std::exception &e) { return reject(e.what()); }
+    }
+    GEMMSTONE_CATCH_REJECT(
+            primitive, gpu, "GEMM strategy resolution", reject_exception)
     // Preflight may drop decisions (e.g. kv when batched); compare against that.
     auto want = decisions_of(launch);
     // Omit periodic barriers when k is small, on preflight's rounded frequency.
@@ -482,9 +489,9 @@ status_t gen_desc_t::finalize(
     prepare(strategy_, problem_, tags);
     try {
         strategy_.preflight(hw_, problem_);
-    } catch (const std::exception &e) { return reject(e.what()); } catch (...) {
-        return reject("preflight failed");
     }
+    GEMMSTONE_CATCH_REJECT(
+            primitive, gpu, "GEMM finalization", reject_exception)
     auto have = launch_decisions(strategy_, k_, aux_params_);
     if (have != want)
         return reject("decisions changed: " + want.str() + " -> " + have.str()
@@ -1240,13 +1247,22 @@ status_t gen_kernel_t::get_kernel(
         return engine->create_kernel(kernel, k);
     }
 
+    auto log_reject = [&](const char *err) {
+        if (get_verbose_dev_mode(verbose_t::debuginfo) >= 4) {
+            auto str = dump_kernel(
+                    desc()->hw_, desc()->problem_, desc()->strategy_);
+            VFORMAT(get_msec(), verbose_t::debuginfo, primitive, debuginfo, "",
+                    "gpu,GEMM generation rejected: %s,%s", err, str.c_str());
+        }
+        return status::unimplemented;
+    };
+
 #define ARCH_DISPATCH(arch) \
     case ngen::HW::arch: { \
         gemm_kernel_generator_t<ngen::HW::arch> generator(desc()->product_); \
         generator.setStepping(desc()->stepping_); \
         generator.gemm(*desc()->problem(), *desc()->strategy(), interface_); \
         return generator.get_kernel(kernel, engine); \
-        break; \
     }
 
     try {
@@ -1258,19 +1274,11 @@ status_t gen_kernel_t::get_kernel(
             REG_XE3P_ISA(ARCH_DISPATCH(Xe3p))
             default: assert(!"Unsupported architecture"); break;
         }
-    } catch (const std::runtime_error &err) {
-        auto str
-                = dump_kernel(desc()->hw_, desc()->problem_, desc()->strategy_);
-        if (!desc()->has_entry())
-            VINFO(primitive, create, dispatch, gemm, "%s,%s,%s", "jit::gemm",
-                    err.what(), str.c_str());
-        else // Print kernel generation errors only in debug mode
-            VDEBUGINFO(1, primitive, gpu, "%s,%s,%s", "jit::gemm", err.what(),
-                    str.c_str());
     }
+    GEMMSTONE_CATCH_REJECT(primitive, gpu, "GEMM generation", log_reject)
 #undef ARCH_DISPATCH
 
-    return status::runtime_error;
+    return status::unimplemented;
 }
 
 std::string gen_desc_t::str() const {

@@ -30,6 +30,7 @@
 #include "gpu/intel/compute/ukernels.hpp"
 #include "gpu/intel/compute/utils.hpp"
 #include "gpu/intel/gemm/jit/gen_kernel.hpp"
+#include "gpu/intel/gemmstone_errors.hpp"
 #include "gpu/intel/jit/utils/type_bridge.hpp"
 #include "gpu/intel/primitive_conf.hpp"
 #include "gpu/intel/utils.hpp"
@@ -37,6 +38,7 @@
 #include <cstdio>
 #include <iostream>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace dnnl {
@@ -51,6 +53,17 @@ DEFINE_PD_CREATE(micro_bwd_t::pd_t)
 namespace {
 
 using namespace gemmstone;
+
+// Wrapper on `selectGEMM` to gracefully handle errors raised by gemmstone
+template <typename... Args>
+status_t select_sdpa_microkernel(
+        microkernel::Package &package, const char *name, Args &&...args) {
+    try {
+        package = microkernel::selectGEMM(std::forward<Args>(args)...);
+    }
+    GEMMSTONE_CATCH(primitive, sdpa, name)
+    return status::success;
+}
 
 /// Returns true if a common quantization value is used for each slice of the
 /// tensor operation. For 4D case it's when the mask's two first bits are on
@@ -1517,14 +1530,8 @@ status_t micro_fwd_params_t::get_kernel_ctx(
             adjustStrategy(hw, problem_kq, strat);
         }
     };
-    try {
-        gemm_kq = micro::selectGEMM(opts_kq, host, hw_info, sizes_kq,
-                problem_kq, reqs_kq, kq_strat_override);
-    } catch (const std::runtime_error &ex) {
-        VCHECK_SDPA_COND(false,
-                "gemm_kq microkernel generation failure with message: %s",
-                ex.what());
-    }
+    CHECK(select_sdpa_microkernel(gemm_kq, "gemm_kq", opts_kq, host, hw_info,
+            sizes_kq, problem_kq, reqs_kq, kq_strat_override));
     CHECK(compute::validate_microkernel(gemm_kq, "gemm_kq"));
 
     /* Ask microkernel provider for microkernel */
@@ -1547,23 +1554,17 @@ status_t micro_fwd_params_t::get_kernel_ctx(
             adjustStrategy(hw, problem_vs, strat);
         }
     };
-    try {
-        if (use_systolic_ukernel) {
-            auto adjust_vs = [&](GEMMStrategy &strategy) {
-                /* Enable dpasw */
-                strategy.dpasw |= strategy.fused;
-                vs_strat_override(strategy);
-            };
-            gemm_vs = micro::selectGEMM(opts_vs, host, hw_info, sizes_vs,
-                    problem_vs, reqs_vs, adjust_vs);
-        } else {
-            gemm_vs = micro::selectGEMM(opts_vs, host, hw_info, sizes_vs,
-                    problem_vs, reqs_vs, vs_strat_override);
-        }
-    } catch (const std::runtime_error &ex) {
-        VCHECK_SDPA_COND(false,
-                "gemm_vs microkernel generation failure with message: %s",
-                ex.what());
+    if (use_systolic_ukernel) {
+        auto adjust_vs = [&](GEMMStrategy &strategy) {
+            /* Enable dpasw */
+            strategy.dpasw |= strategy.fused;
+            vs_strat_override(strategy);
+        };
+        CHECK(select_sdpa_microkernel(gemm_vs, "gemm_vs", opts_vs, host,
+                hw_info, sizes_vs, problem_vs, reqs_vs, adjust_vs));
+    } else {
+        CHECK(select_sdpa_microkernel(gemm_vs, "gemm_vs", opts_vs, host,
+                hw_info, sizes_vs, problem_vs, reqs_vs, vs_strat_override));
     }
     CHECK(compute::validate_microkernel(gemm_vs, "gemm_vs"));
 
@@ -1693,32 +1694,20 @@ status_t micro_bwd_params_t::get_kernel_ctx(
     reqs_qdSt.push_back(StrategyRequirement::WGN == config.wg_m_DBc);
 
     /* Ask microkernel provider for microkernel */
-    try {
-        gemm_kq = micro::selectGEMM(
-                opts_kq, host, hw_info, sizes_kq, problem_kq, reqs_kq);
-    } catch (const std::runtime_error &ex) {
-        VCHECK_SDPA_COND(false,
-                "gemm_kq microkernel generation failure with message: %s",
-                ex.what());
-    }
+    CHECK(select_sdpa_microkernel(gemm_kq, "gemm_kq", opts_kq, host, hw_info,
+            sizes_kq, problem_kq, reqs_kq));
     CHECK(compute::validate_microkernel(gemm_kq, "gemm_kq"));
 
-    try {
-        if (use_systolic_ukernel) {
-            auto adjust_vs = [](GEMMStrategy &strategy) {
-                /* Enable dpasw */
-                strategy.dpasw |= strategy.fused;
-            };
-            gemm_vs = micro::selectGEMM(opts_vs, host, hw_info, sizes_vs,
-                    problem_vs, reqs_vs, adjust_vs);
-        } else {
-            gemm_vs = micro::selectGEMM(
-                    opts_vs, host, hw_info, sizes_vs, problem_vs, reqs_vs);
-        }
-    } catch (const std::runtime_error &ex) {
-        VCHECK_SDPA_COND(false,
-                "gemm_vs microkernel generation failure with message: %s",
-                ex.what());
+    if (use_systolic_ukernel) {
+        auto adjust_vs = [](GEMMStrategy &strategy) {
+            /* Enable dpasw */
+            strategy.dpasw |= strategy.fused;
+        };
+        CHECK(select_sdpa_microkernel(gemm_vs, "gemm_vs", opts_vs, host,
+                hw_info, sizes_vs, problem_vs, reqs_vs, adjust_vs));
+    } else {
+        CHECK(select_sdpa_microkernel(gemm_vs, "gemm_vs", opts_vs, host,
+                hw_info, sizes_vs, problem_vs, reqs_vs));
     }
     CHECK(compute::validate_microkernel(gemm_vs, "gemm_vs"));
 
@@ -1733,38 +1722,20 @@ status_t micro_bwd_params_t::get_kernel_ctx(
     shims.add("gemm_kq.h", "kq", gemm_kq);
     shims.add("gemm_vs.h", "vs", gemm_vs);
 
-    try {
-        gemm_vtdA = micro::selectGEMM(
-                opts_vtdA, host, hw_info, sizes_vtdA, problem_vtdA, reqs_vtdA);
-    } catch (const std::runtime_error &ex) {
-        VCHECK_SDPA_COND(false,
-                "gemm_vtdA microkernel generation failure with message: %s",
-                ex.what());
-    }
+    CHECK(select_sdpa_microkernel(gemm_vtdA, "gemm_vtdA", opts_vtdA, host,
+            hw_info, sizes_vtdA, problem_vtdA, reqs_vtdA));
     CHECK(compute::validate_microkernel(gemm_vtdA, "gemm_vtdA"));
 
     shims.add("gemm_vtdA.h", "vtdA", gemm_vtdA);
 
-    try {
-        gemm_ktq = micro::selectGEMM(
-                opts_ktq, host, hw_info, sizes_ktq, problem_ktq, reqs_ktq);
-    } catch (const std::runtime_error &ex) {
-        VCHECK_SDPA_COND(false,
-                "gemm_ktq microkernel generation failure with message: %s",
-                ex.what());
-    }
+    CHECK(select_sdpa_microkernel(gemm_ktq, "gemm_ktq", opts_ktq, host, hw_info,
+            sizes_ktq, problem_ktq, reqs_ktq));
     CHECK(compute::validate_microkernel(gemm_ktq, "gemm_ktq"));
 
     shims.add("gemm_ktq.h", "ktq", gemm_ktq);
 
-    try {
-        gemm_qdSt = micro::selectGEMM(
-                opts_qdSt, host, hw_info, sizes_qdSt, problem_qdSt, reqs_qdSt);
-    } catch (const std::runtime_error &ex) {
-        VCHECK_SDPA_COND(false,
-                "gemm_qdSt microkernel generation failure with message: %s",
-                ex.what());
-    }
+    CHECK(select_sdpa_microkernel(gemm_qdSt, "gemm_qdSt", opts_qdSt, host,
+            hw_info, sizes_qdSt, problem_qdSt, reqs_qdSt));
     CHECK(compute::validate_microkernel(gemm_qdSt, "gemm_qdSt"));
 
     shims.add("gemm_qdSt.h", "qdSt", gemm_qdSt);

@@ -26,12 +26,12 @@
 #include "gpu/intel/compute/utils.hpp"
 #include "gpu/intel/gemm/host_scalars.hpp"
 #include "gpu/intel/gemm/jit/gen_kernel.hpp"
+#include "gpu/intel/gemmstone_errors.hpp"
 #include "gpu/intel/jit/ir/block_2d_utils.hpp"
 
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 
 namespace dnnl {
@@ -330,11 +330,8 @@ status_t grouped_micro_params_t::create_generator(
         config.sg_per_wg_k = package.getSetting("sg_per_wg_k");
         CHECK(compute::validate_microkernel(package, "grouped_gemm"));
         CHECK(get_kernel_ctx(kernel_ctx, dev_info, package));
-    } catch (const std::exception &ex) {
-        VDEBUGINFO(4, primitive, matmul,
-                "grouped_gemm microkernel generation failure: %s", ex.what());
-        return status::runtime_error;
     }
+    GEMMSTONE_CATCH(primitive, matmul, "grouped_gemm microkernel generation")
     std::vector<compute::kernel_t> kernels;
     CHECK(engine.create_kernels(&kernels, get_kernel_names(), kernel_ctx));
     bundle = compute::kernel_bundle_t(
@@ -978,12 +975,8 @@ status_t grouped_micro_gemm_t::select_ukernel(impl::engine_t *engine,
                         engine, bundle, conf.get_kernel_names(), conf);
                 if (result != status::unimplemented) return result;
             }
-        } catch (const std::runtime_error &ex) {
-            VDEBUGINFO(4, primitive, matmul,
-                    "grouped_gemm microkernel selection failure: %s",
-                    ex.what());
-            return status::unimplemented;
         }
+        GEMMSTONE_CATCH(primitive, matmul, "grouped_gemm microkernel selection")
         return status::unimplemented;
     };
 

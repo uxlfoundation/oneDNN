@@ -327,12 +327,14 @@ status_t zen_matmul_t::pd_t::init_zen(const engine_t *engine) {
     // For f32/bf16/f16: with prepacked weights, supported post-op chains
     // (sum, eltwise, binary including in-place, prelu) are accepted;
     // init_post_ops() splits them between the Zen kernel, pp_kernel_t and
-    // post_ops_fallback_t. fpmath_mode, scales and zero-points must be
-    // default. accumulation_mode is validated explicitly above (f16 configs
-    // require acc-mode f16 or any).
+    // post_ops_fallback_t. fpmath_mode and zero-points must be default, and
+    // so must every scale but a common source scale (below).
+    // accumulation_mode is validated explicitly above (f16 configs require
+    // acc-mode f16 or any).
     VDISPATCH_MATMUL(
             attr()->has_default_values(smask_t::post_ops_inplace
-                            | smask_t::sum_dt | smask_t::accumulation_mode,
+                            | smask_t::sum_dt | smask_t::accumulation_mode
+                            | smask_t::scales,
                     dst_dt),
             VERBOSE_UNSUPPORTED_ATTR);
 
@@ -342,8 +344,16 @@ status_t zen_matmul_t::pd_t::init_zen(const engine_t *engine) {
             VERBOSE_UNSUPPORTED_POSTOP);
 
     // ---- Scales / zero-points validation ----
-    // f32/bf16/f16 path does not support scales or zero-points.
-    VDISPATCH_MATMUL(attr()->scales_.has_default_values(),
+    // The f32/bf16/f16 path takes one scale, a common f32 source scale
+    // (GEMM's alpha, as addmm / baddbmm pass it), and no zero-points.
+    const auto &scales = attr()->scales_;
+    VDISPATCH_MATMUL(scales.has_default_values(DNNL_ARG_WEIGHTS)
+                    && scales.has_default_values(DNNL_ARG_DST)
+                    && (scales.has_default_values(DNNL_ARG_SRC)
+                            || (scales.get_mask(DNNL_ARG_SRC) == 0
+                                    && scales.get_data_type(DNNL_ARG_SRC) == f32
+                                    && scales.get(DNNL_ARG_SRC)
+                                               .has_default_groups())),
             VERBOSE_UNSUPPORTED_SCALES_CFG);
     VDISPATCH_MATMUL(attr()->zero_points_.has_default_values(),
             VERBOSE_UNSUPPORTED_ZP_CFG);
@@ -734,8 +744,8 @@ status_t zen_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
         int Batch_A, int Batch_B, size_t batch_stride_src,
         size_t batch_stride_wei, size_t batch_stride_dst,
         const std::vector<matmul_post_op> &cached_postops,
-        const std::vector<int> &cached_postop_po_indices, float cached_beta,
-        const exec_ctx_t &ctx) {
+        const std::vector<int> &cached_postop_po_indices, float alpha,
+        float cached_beta, const exec_ctx_t &ctx) {
     using zd = zendnnl::common::data_type_t;
 
     // Batch_A/Batch_B default to 1 (single GEMM) for the non-batched path.
@@ -765,7 +775,6 @@ status_t zen_matmul_direct(data_type_t src_dt, data_type_t wei_dt,
     const char layout = 'r'; // row-major
     const bool trans_a = (transA != 'N');
     const bool trans_b = (transB != 'N');
-    const float alpha = 1.f;
     const bool is_weights_const = (mem_format_b == 'r');
 
     // Copy pre-built post-ops and patch binary buffer pointers (only
@@ -912,13 +921,23 @@ status_t zen_matmul_t::execute_body(const exec_ctx_t &ctx) const {
             ? static_cast<size_t>(M * N)
             : batch_stride_dst;
 
+    // A common source scale is GEMM's alpha.
+    float alpha = 1.f;
+    if (!pd()->attr()->scales_.has_default_values(DNNL_ARG_SRC)) {
+        const float *src_scale = CTX_IN_MEM(
+                const float *, DNNL_ARG_ATTR_SCALES | DNNL_ARG_SRC);
+        if (src_scale == nullptr) return status::invalid_arguments;
+        alpha = *src_scale;
+    }
+
     // Dispatch to Zen with per-tensor data types and layout info.
     // Post-ops were pre-built at primitive init(); only binary buffer
     // pointers are patched here from the execution context.
     CHECK(zen_matmul_direct(src_dt, wei_dt, use_acc ? f32 : dst_dt, bia_dt, A,
             B, C, bias, M, N, K, lda, ldb, kernel_ldc, transA, transB,
             mem_format_b, Batch_A, Batch_B, batch_stride_src, batch_stride_wei,
-            kernel_batch_stride_dst, zen_postop_, postop_indices_, beta_, ctx));
+            kernel_batch_stride_dst, zen_postop_, postop_indices_, alpha, beta_,
+            ctx));
 
     if (pp_kernel_) {
         // Binary operands of the remaining post-ops keep their original

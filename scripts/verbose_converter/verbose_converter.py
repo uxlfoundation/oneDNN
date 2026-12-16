@@ -185,7 +185,7 @@ def main() -> int:
         help=one_line("""
              parse only the profile records of calls traced with the given
              trace IDs (default: all records). Requires a log collected with
-             ONEDNN_VERBOSE=trace,profile.
+             ONEDNN_VERBOSE=trace,profile or ONEDNN_VERBOSE_SEVERITY=trace.
              """),
     )
     args = args_parser.parse_args()

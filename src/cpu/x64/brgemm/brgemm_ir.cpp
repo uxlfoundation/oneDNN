@@ -43,6 +43,7 @@
 #include "cpu/x64/brgemm/brgemm_ir_compute_path.hpp"
 #include "cpu/x64/brgemm/brgemm_ir_conf.hpp"
 #include "cpu/x64/cpu_isa_traits.hpp"
+#include "cpu/x64/injectors/jit_uni_eltwise_injector.hpp"
 #include "cpu/x64/injectors/jit_uni_postops_injector.hpp"
 #include "cpu/x64/ir/codegen.hpp"
 #include "cpu/x64/ir/ir.hpp"
@@ -1667,6 +1668,7 @@ status_t init_output_conf(output_conf_t &output, const brgemm_desc_t &brg) {
         const post_ops_t &post_ops = brg.attr()->post_ops_;
         const bcast_set_t strategies
                 = binary_injector::get_all_strategies_supported_by_injector();
+        using eltwise_injector_t = jit_uni_eltwise_injector_t<Xbyak::Zmm>;
         for (int i = 0; i < post_ops.len(); i++) {
             const auto &e = post_ops.entry_[i];
             VCONDCHECK_BRGEMM_IR(!e.is_binary()
@@ -1682,6 +1684,16 @@ status_t init_output_conf(output_conf_t &output, const brgemm_desc_t &brg) {
                             || !binary_injector::is_per_oc_rhs_preloadable(
                                     e, dst_d, strategies, brg.isa_impl)
                             || brg.LDD % dst_d.dims()[1] != 0,
+                    VERBOSE_UNSUPPORTED_POSTOP);
+            // TODO: accept on the TMUL compute path the eltwise post-ops whose
+            // table entries the uker loads once per call
+            // (`n_preloadable_table_entries()`), once the IR loads them once
+            // too.
+            VCONDCHECK_BRGEMM_IR(!brg.is_tmm || !e.is_eltwise()
+                            || eltwise_injector_t::n_preloadable_table_entries(
+                                       brg.isa_impl, e.eltwise.alg,
+                                       /*is_fwd=*/true)
+                                    == 0,
                     VERBOSE_UNSUPPORTED_POSTOP);
         }
     }

@@ -146,6 +146,33 @@ TEST(onednn_verbose_env_var_test, TestEnvVars) {
     // host-measured timings).
 }
 
+#if !defined(DISABLE_VERBOSE)
+TEST(onednn_verbose_severity_api_test, TestApi) {
+    const verbose_severity severities[] = {
+            verbose_severity::off,
+            verbose_severity::error,
+            verbose_severity::warn,
+            verbose_severity::info,
+            verbose_severity::debug,
+            verbose_severity::trace,
+    };
+
+    for (const auto severity : severities) {
+        EXPECT_EQ(set_verbose(severity), status::success);
+        EXPECT_EQ(get_verbose_severity(), severity);
+    }
+
+    EXPECT_EQ(set_verbose(static_cast<verbose_severity>(-1)),
+            status::invalid_arguments);
+    EXPECT_EQ(get_verbose_severity(), verbose_severity::trace);
+
+    EXPECT_EQ(set_verbose(1), status::success);
+    EXPECT_EQ(get_verbose_severity(), verbose_severity::info);
+    EXPECT_EQ(dnnl_get_verbose_v2(nullptr), dnnl_invalid_arguments);
+    EXPECT_EQ(set_verbose(verbose_severity::off), status::success);
+}
+#endif
+
 // The rest of the variables have no programmable public API to identify if
 // they were set through env var or not, so they are not tested here.
 

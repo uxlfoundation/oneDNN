@@ -106,6 +106,12 @@ inline dim_t zen_prepack_size(
     return static_cast<dim_t>(
             zendnnl::lowoha::reorder::weight_prepack_size(rp));
 }
+
+// The source type recorded by a Zen packed descriptor: one s8 prepack serves
+// u8 and s8 sources.
+inline data_type_t zen_packed_src_dt(data_type_t wei_dt) {
+    return wei_dt == data_type::s8 ? data_type::u8 : wei_dt;
+}
 #endif
 
 // True when the weights memory descriptor uses the dedicated Zen packed

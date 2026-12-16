@@ -33,6 +33,7 @@ extern "C" {
 #endif
 
 const char DNNL_API *dnnl_status2str(dnnl_status_t v);
+const char DNNL_API *dnnl_verbose_severity2str(dnnl_verbose_severity_t v);
 const char DNNL_API *dnnl_dt2str(dnnl_data_type_t v);
 const char DNNL_API *dnnl_fpmath_mode2str(dnnl_fpmath_mode_t v);
 const char DNNL_API *dnnl_accumulation_mode2str(dnnl_accumulation_mode_t v);

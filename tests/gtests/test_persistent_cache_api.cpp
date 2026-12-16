@@ -278,6 +278,7 @@ HANDLE_EXCEPTIONS_FOR_TEST(
     std::vector<uint8_t> blob;
     {
         auto p1 = matmul(pd);
+        ASSERT_EQ(get_primitive_cache_size(), 2);
         blob = p1.get_cache_blob();
         ASSERT_FALSE(blob.empty());
     }
@@ -292,11 +293,13 @@ HANDLE_EXCEPTIONS_FOR_TEST(
 
     // Evict outer matmul while keeping its nested primitive cached.
     fill(1);
+    ASSERT_EQ(get_primitive_cache_size(), 2);
     set_primitive_cache_capacity(3);
 
     // Re-create from blob (forces nested creation over existing cached entry),
     // then destroy the temporary primitive before evicting the cached entry.
     { auto p2 = matmul(pd, blob); }
+    ASSERT_EQ(get_primitive_cache_size(), 3);
     for (int i = 2; i <= 6; ++i)
         fill(i);
 

@@ -310,7 +310,14 @@ void init_comp_oh_tables(
 }
 
 bool is_any_eligible(const jit_brgemm_conv_conf_t &jcp) {
+    // Direct jit kernels do not support grouped channels that are not a
+    // multiple of 8 with blocked formats, so use brg instead of falling back
+    // to gemm (skip 1x1 and keep small flat groups on jit:avx2).
+    const bool is_unblocked_group = jcp.ngroups > 1 && !jcp.is_1x1
+            && (jcp.ic % 8 != 0 || jcp.oc % 8 != 0)
+            && (jcp.oc % 8 != 0 || jcp.ngroups * jcp.ic >= 8);
     return (jcp.prop_kind == prop_kind::forward_inference || jcp.wei_plain
+            || is_unblocked_group
             || one_of(jcp.wei_dt, data_type::s8, data_type::f16,
                     data_type::f8_e5m2, data_type::f8_e4m3)
             || one_of(jcp.isa, avx2_vnni_2) || is_amx(jcp.isa));

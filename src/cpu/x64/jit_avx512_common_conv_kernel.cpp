@@ -876,8 +876,18 @@ status_t jit_avx512_common_conv_fwd_kernel_t::init_conf(jit_conv_conf_t &jcp,
             && !jcp.is_1stconv && !ok_to_pad_channels
             && (jcp.ic % jcp.simd_w != 0 || jcp.oc % jcp.simd_w != 0);
 
-    if (ok_to_try_lower_zmm && jcp.ic % 8 == 0 && jcp.oc % 8 == 0)
-        jcp.simd_w = 8;
+    if (ok_to_try_lower_zmm) {
+        if (jcp.ic % 8 == 0 && jcp.oc % 8 == 0)
+            jcp.simd_w = 8;
+        else {
+            const bool is_1x1 = everyone_is(1, jcp.kd, jcp.kh, jcp.kw);
+            const bool prefer_brg = !is_1x1 && jcp.ic <= 8 && jcp.oc <= 8
+                    && jcp.ic % 4 == 0 && jcp.oc % 4 == 0
+                    && weights_d.format_kind() == format_kind::any;
+            VDISPATCH_CONV_IC(!prefer_brg, VERBOSE_IMPL_HEURISTIC_FAIL,
+                    "brgemm conv is faster for 4-channel groups");
+        }
+    }
 
     jcp.oc_block = jcp.simd_w;
     jcp.ic_block = jcp.is_1stconv ? jcp.ic : jcp.simd_w;
@@ -1963,8 +1973,20 @@ status_t jit_avx512_common_conv_bwd_data_kernel_f32_t::init_conf(
             && (jcp.oc % jcp.simd_w != 0 || jcp.ic % jcp.simd_w != 0)
             && !ok_to_pad_channels;
 
-    if (ok_to_try_lower_zmm && jcp.ic % 8 == 0 && jcp.oc % 8 == 0)
-        jcp.simd_w = 8;
+    if (ok_to_try_lower_zmm) {
+        if (jcp.ic % 8 == 0 && jcp.oc % 8 == 0)
+            jcp.simd_w = 8;
+        else {
+            const bool is_1x1 = everyone_is(1, jcp.kd, jcp.kh, jcp.kw);
+            const bool unit_stride
+                    = everyone_is(1, jcp.stride_d, jcp.stride_h, jcp.stride_w);
+            const bool prefer_brg = !is_1x1 && unit_stride && jcp.ic <= 8
+                    && jcp.oc <= 8 && jcp.ic % 4 == 0 && jcp.oc % 4 == 0
+                    && weights_d.format_kind() == format_kind::any;
+            VDISPATCH_CONV_IC(!prefer_brg, VERBOSE_IMPL_HEURISTIC_FAIL,
+                    "brgemm conv is faster for 4-channel groups");
+        }
+    }
 
     jcp.oc_block = jcp.simd_w;
     jcp.ic_block = jcp.is_1stconv ? jcp.ic : jcp.simd_w;

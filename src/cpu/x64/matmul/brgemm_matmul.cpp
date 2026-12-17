@@ -246,6 +246,12 @@ status_t brgemm_matmul_base_t::pd_t::init(
                 VERBOSE_UNSUPPORTED_SCALES_CFG);
         // Implementation has limited support w.r.t. scales groups.
         if (!asc.has_default_values(DNNL_ARG_WEIGHTS)) {
+            if (is_fp_with_f4_wei && src_dt != f32) {
+                const int mask = asc.get_mask(DNNL_ARG_WEIGHTS);
+                VDISPATCH_MATMUL(
+                        IMPLICATION(mask & wei_qmask_K(), mask & wei_qmask_N()),
+                        VERBOSE_UNSUPPORTED_SCALES_CFG);
+            }
             if (!asc.get(DNNL_ARG_WEIGHTS).has_default_groups()) {
                 // Only grouping over K is supported.
                 VDISPATCH_MATMUL(asc.get_group(DNNL_ARG_WEIGHTS, 1) == 1,
@@ -284,6 +290,7 @@ status_t brgemm_matmul_base_t::pd_t::init(
         // Weights zero-points support a common value only, unless multiple
         // values are allowed; then masks 3 and 7 are supported.
         if (!zp.has_default_values(DNNL_ARG_WEIGHTS)) {
+            if (is_fp_with_f4_wei && src_dt != f32) return false;
             const auto mask = zp.get_mask(DNNL_ARG_WEIGHTS);
             if (allow_multiple_wei_zp) {
                 const auto kn_mask = wei_qmask_N() + wei_qmask_K();

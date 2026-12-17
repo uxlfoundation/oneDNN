@@ -38,6 +38,25 @@ namespace gpu {
 namespace intel {
 namespace compute {
 
+namespace {
+
+// Engine and primitive cache blobs both carry the oneDNN version, so the magic
+// value tells a primitive cache blob passed as an engine cache blob apart.
+constexpr uint32_t engine_cache_blob_magic = 0x4e454e4f;
+
+void append_header(serialization_stream_t &sstream) {
+    sstream.append(engine_cache_blob_magic);
+    append_version(sstream);
+}
+
+bool starts_with(
+        const std::vector<uint8_t> &blob, const std::vector<uint8_t> &prefix) {
+    return blob.size() >= prefix.size()
+            && std::equal(prefix.begin(), prefix.end(), blob.begin());
+}
+
+} // namespace
+
 uint64_t get_future_extensions(
         compute::gpu_arch_t gpu_arch, bool mayiuse_systolic) {
     using namespace compute;
@@ -413,7 +432,7 @@ status_t device_info_t::init_serialized_device_info(
         return status::success;
     }
 
-    append_version(serialized_device_info_);
+    append_header(serialized_device_info_);
     serialized_device_info_.append(runtime_kind_);
     serialized_device_info_.append(gpu_arch_);
     serialized_device_info_.append(product_ != nullptr);
@@ -455,14 +474,19 @@ status_t device_info_t::init_from_cache_blob(
     VERROR_ENGINE(!cache_blob.empty(), status::invalid_arguments,
             "cache blob is empty");
 
-    // The version is compared as raw bytes before any field is read because
-    // the field layout of a blob from another build is unknown.
-    serialization_stream_t version;
-    append_version(version);
-    const auto &version_data = version.get_data();
-    VERROR_ENGINE(cache_blob.size() >= version_data.size()
-                    && std::equal(version_data.begin(), version_data.end(),
-                            cache_blob.begin()),
+    // The header is compared as raw bytes before any field is read because
+    // the field layout of a blob of another kind or from another build is
+    // unknown.
+    serialization_stream_t magic;
+    magic.append(engine_cache_blob_magic);
+    VERROR_ENGINE(starts_with(cache_blob, magic.get_data()),
+            status::invalid_arguments,
+            "cache blob is not an engine cache blob");
+
+    serialization_stream_t header;
+    append_header(header);
+    const auto &header_data = header.get_data();
+    VERROR_ENGINE(starts_with(cache_blob, header_data),
             status::invalid_arguments,
             "cache blob was created by a different oneDNN version");
 
@@ -470,7 +494,7 @@ status_t device_info_t::init_from_cache_blob(
     // the layout, and a blob that matches the version but has a different
     // layout can only come from a non-production build with local changes.
     auto s = serialization_stream_t::from_data(std::vector<uint8_t>(
-            cache_blob.begin() + version_data.size(), cache_blob.end()));
+            cache_blob.begin() + header_data.size(), cache_blob.end()));
     deserializer_t d(s);
 
     d.pop(runtime_kind_);

@@ -956,6 +956,8 @@ dnnl_status_t DNNL_API dnnl_post_ops_append_binary(dnnl_post_ops_t post_ops,
 /// broadcast semantics only for the second operand and not for the third
 /// operand.
 ///
+/// Ternary post-ops are supported only by the matmul primitive.
+///
 /// @param post_ops Post-ops.
 /// @param alg_kind Binary algorithm for the post-op.
 /// @param src1_desc Memory descriptor of a second operand.

@@ -4024,6 +4024,8 @@ struct post_ops : public handle<dnnl_post_ops_t> {
     /// supports broadcast semantics only for the second operand and not for the
     /// third operand.
     ///
+    /// Ternary post-ops are supported only by the matmul primitive.
+    ///
     /// @param aalgorithm Binary algorithm for the post-op.
     /// @param src1_desc Memory descriptor of the second operand.
     /// @param src2_desc Memory descriptor of the third operand. If the specified

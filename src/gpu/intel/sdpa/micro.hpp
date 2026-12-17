@@ -45,7 +45,9 @@ struct micro_fwd_params_t : trivially_serializable_t<micro_fwd_params_t> {
     const std::vector<const char *> &get_kernel_names() const {
         static const std::vector<const char *> kernel_names_fwd
                 = {"micro_sdpa"};
-        return kernel_names_fwd;
+        static const std::vector<const char *> kernel_names_split
+                = {"micro_sdpa", "micro_sdpa_merge"};
+        return split_kv ? kernel_names_split : kernel_names_fwd;
     }
 
     status_t create_generator(const intel::engine_t &engine,
@@ -106,7 +108,8 @@ struct micro_fwd_params_t : trivially_serializable_t<micro_fwd_params_t> {
     bool pv_fp8;
     bool quantize_probs;
     bool pv_ukernel_cvt;
-    uint8_t padding3[5] = {0};
+    bool split_kv;
+    uint8_t padding3[4] = {0};
 
     micro_fwd_ukernel_params_t ukernel_config;
 };
@@ -510,9 +513,11 @@ struct micro_fwd_t : public primitive_t {
         int d_max() const { return d_max_kq(); }
 
         compute::gpu_arch_t arch() const { return arch_; }
+        int kv_splits() const { return kv_splits_; }
         micro_fwd_params_t conf;
 
     private:
+        int kv_splits_ = 1;
         int sg_size_ = 0;
         bool use_systolic_ukernel_ = true;
         bool pv_ukernel_rounding_ = false;
@@ -545,7 +550,7 @@ private:
     const pd_t *pd() const { return (const pd_t *)primitive_t::pd().get(); }
     status_t execute_forward(const exec_ctx_t &ctx) const;
 
-    compute::kernel_t kernel_;
+    compute::kernel_t kernel_, merge_;
 };
 
 struct micro_bwd_t : public primitive_t {

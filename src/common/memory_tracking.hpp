@@ -334,6 +334,7 @@ enum {
     key_rnn_ptrs_wei_projection,
     key_shuffle_precompute_transpose,
     key_sdpa_Di,
+    key_sdpa_kv_partials,
     key_sdpa_dQ_reduction,
     key_sdpa_dK_reduction,
     key_sdpa_dV_reduction,

@@ -24,6 +24,20 @@
 --reset --dt=f16 --mask=buffer --dtag=acbd 2x32x1x64:2x4x64x256:2x4x256x64
 --reset --dt=bf16 --mask=causal_bottom_right --qtag=acbd --dtag=acbd 2x32x1x64:2x4x64x256:2x4x256x64
 
+--reset --dt=f16 --ktag=abdc --dtag=acbd --scale=mul 1x8x1x64:1x2x64x4097:1x2x4097x56
+--reset --dt=bf16 --ktag=abdc --dtag=acbd --mask=causal_bottom_right 1x64x1x128:1x1x128x4096:1x1x4096x128
+--reset --dt=f32 --ktag=abdc --scale=div --mask=buffer_1d 2x8x1x64:2x2x64x2049:2x2x2049x64
+--reset --dt=f16:f8_e4m3:f8_e4m3:f16 --ktag=adbc --vtag=acbd --scale=mul 1x16x1x128:1x2x128x4096:1x2x4096x128
+--reset --dt=f8_e4m3:f8_e4m3:f8_e4m3:f16 --ktag=adbc --vtag=acbd --scale=mul 1x16x1x128:1x2x128x4096:1x2x4096x128
+--reset --dt=f8_e4m3:f8_e4m3:f8_e4m3:bf16 --ktag=abdc --mdt=f16 --mask=buffer_1d,causal_bottom_right --scale=div 1x4x4x64:1x2x64x4097:1x2x4097x64
+
+--reset --dt=f16 --ktag=abdc --scale=mul
+1x8x1x64:1x2x64x1023:1x2x1023x64
+1x8x1x64:1x2x64x1024:1x2x1024x64
+1x8x1x64:1x2x64x1025:1x2x1025x64
+1x2x16x64:1x1x64x2048:1x1x2048x64
+1x2x17x64:1x1x64x2048:1x1x2048x64
+
 # MQA (single kv head)
 --reset --dt=f16 --mdt=f16 --mask=buffer --dtag=acbd 1x16x1x64:1x1x64x78:1x1x78x64
 --reset --dt=bf16 --mask=buffer_1d --ktag=abdc 1x16x1x64:1x1x64x78:1x1x78x64

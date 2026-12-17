@@ -25,14 +25,18 @@ namespace dnnl_impl {
 
 using ltw = logical_tensor_wrapper_t;
 
-sdpa_executable_t::sdpa_executable_t(std::shared_ptr<op_t> &op,
-        const dnnl::engine &p_engine, pd_cache_t &pd_cache,
-        const graph_attr_t &graph_attr, bool use_block_layout)
-    : with_scale_(op->get_attr<bool>(op_attr::with_scale))
-    , is_training_(op->get_attr<bool>(op_attr::is_training))
-    , mask_type_(static_cast<attn_mask_type_t>(
-              op->get_attr<int64_t>(op_attr::mask_type)))
-    , with_dropout_(op->get_attr<bool>(op_attr::with_dropout)) {
+sdpa_executable_t::desc_t sdpa_executable_t::create_desc(
+        std::shared_ptr<op_t> &op, const dnnl::engine &p_engine,
+        pd_cache_t &pd_cache, const graph_attr_t &graph_attr,
+        bool use_block_layout) {
+    UNUSED(use_block_layout);
+    const auto it = pd_cache.find(op.get());
+    if (it != pd_cache.end())
+        return {graph::utils::any_cast<type>(it->second), true};
+
+    const bool is_training = op->get_attr<bool>(op_attr::is_training);
+    const auto mask_type = static_cast<attn_mask_type_t>(
+            op->get_attr<int64_t>(op_attr::mask_type));
 
     auto md_q = make_dnnl_memory_desc(op->get_input_logical_tensor(0));
     auto md_k = make_dnnl_memory_desc(op->get_input_logical_tensor(1));
@@ -41,19 +45,18 @@ sdpa_executable_t::sdpa_executable_t(std::shared_ptr<op_t> &op,
 
     auto md_scale = dnnl::memory::desc();
     size_t idx = 3;
-    if (with_scale_)
+    if (op->get_attr<bool>(op_attr::with_scale))
         md_scale = make_dnnl_memory_desc(op->get_input_logical_tensor(idx++));
 
     dnnl::memory::desc md_mask;
-    with_explicit_mask_ = mask_type_ == attn_mask_type::buffer;
-    if (with_explicit_mask_)
+    if (mask_type == attn_mask_type::buffer)
         md_mask = make_dnnl_memory_desc(op->get_input_logical_tensor(idx++));
 
     dnnl::primitive_attr attr, qk_attr, vs_attr;
     attr.set_scratchpad_mode(dnnl::scratchpad_mode::user);
     // sdpa primitive does not accept non-default apply_to_int.
     set_graph_attributes(attr, graph_attr);
-    if (with_dropout_) {
+    if (op->get_attr<bool>(op_attr::with_dropout)) {
         dnnl::memory::desc dropout_mask_desc;
         auto prop_type
                 = ltw(op->get_input_logical_tensor(idx++)).property_type();
@@ -62,7 +65,7 @@ sdpa_executable_t::sdpa_executable_t(std::shared_ptr<op_t> &op,
                 /*use_host_scalars*/ prop_type == property_type::host_scalar);
     }
 
-    is_invert_scale_ = op->has_attr(op_attr::is_invert_scale)
+    const bool is_invert_scale = op->has_attr(op_attr::is_invert_scale)
             ? op->get_attr<bool>(op_attr::is_invert_scale)
             : false;
 
@@ -90,27 +93,34 @@ sdpa_executable_t::sdpa_executable_t(std::shared_ptr<op_t> &op,
             : alg_kind::softmax_accurate;
 
     const auto prop
-            = is_training_ ? dnnl_forward_training : dnnl_forward_inference;
+            = is_training ? dnnl_forward_training : dnnl_forward_inference;
 
     dnnl::memory::desc md_stats;
-    if (is_training_)
+    if (is_training)
         md_stats = make_dnnl_memory_desc(op->get_output_logical_tensor(2));
 
     dnnl_primitive_desc_t pd = nullptr;
     auto ret = sdpa_primitive_desc_create(&pd, p_engine.get(), md_q.get(),
             md_k.get(), md_v.get(), md_dst.get(), md_mask.get(), md_scale.get(),
-            is_invert_scale_, kv_head_number, mask_type_,
+            is_invert_scale, kv_head_number, mask_type,
             static_cast<dnnl_alg_kind_t>(softmax_alg), prop, attr.get(),
             qk_attr.get(), vs_attr.get(), md_stats.get());
 
+    dnnl::primitive_desc_base result;
     if (pd && ret == dnnl_success) {
-        pd_.reset(pd);
-    } else {
-        return;
+        result.reset(pd);
+        pd_cache.insert({op.get(), result});
     }
+    return {result, false};
+}
 
+sdpa_executable_t::sdpa_executable_t(std::shared_ptr<op_t> &op,
+        const dnnl::engine &p_engine, pd_cache_t &pd_cache,
+        const graph_attr_t &graph_attr, bool use_block_layout) {
+    auto pd = create_desc(op, p_engine, pd_cache, graph_attr, use_block_layout);
+    if (!pd.get(true)) return;
     dnnl_primitive_t prim = nullptr;
-    ret = dnnl_primitive_create(&prim, pd_.get());
+    auto ret = dnnl_primitive_create(&prim, pd.get());
     if (prim && ret == dnnl_success) { prim_.reset(prim); }
 }
 
@@ -235,17 +245,21 @@ arg_indices_t sdpa_executable_t::get_arg_indices(const op_t *op) {
     return args;
 }
 
-sdpa_bwd_executable_t::sdpa_bwd_executable_t(std::shared_ptr<op_t> &op,
-        const dnnl::engine &p_engine, pd_cache_t &pd_cache,
-        const graph_attr_t &graph_attr, bool use_block_layout)
-    : with_scale_(op->get_attr<bool>(op_attr::with_scale))
-    , mask_type_(static_cast<attn_mask_type_t>(
-              op->get_attr<int64_t>(op_attr::mask_type)))
-    , is_invert_scale_(op->has_attr(op_attr::is_invert_scale)
-                      ? op->get_attr<bool>(op_attr::is_invert_scale)
-                      : false)
-    , with_explicit_mask_(mask_type_ == attn_mask_type::buffer)
-    , with_dropout_(op->get_attr<bool>(op_attr::with_dropout)) {
+sdpa_bwd_executable_t::desc_t sdpa_bwd_executable_t::create_desc(
+        std::shared_ptr<op_t> &op, const dnnl::engine &p_engine,
+        pd_cache_t &pd_cache, const graph_attr_t &graph_attr,
+        bool use_block_layout) {
+    UNUSED(use_block_layout);
+    const auto it = pd_cache.find(op.get());
+    if (it != pd_cache.end())
+        return {graph::utils::any_cast<type>(it->second), true};
+
+    const auto mask_type = static_cast<attn_mask_type_t>(
+            op->get_attr<int64_t>(op_attr::mask_type));
+    const bool is_invert_scale = op->has_attr(op_attr::is_invert_scale)
+            ? op->get_attr<bool>(op_attr::is_invert_scale)
+            : false;
+
     // Op inputs: Q(0) K(1) V(2) dst/O(3) stats(4) diff_dst/dO(5) [scale(6)] [mask(7)]
     // Op outputs: diff_q(0) diff_k(1) diff_v(2) scratchpad(3) [diff_mask/dS(4)]
     auto md_q = make_dnnl_memory_desc(op->get_input_logical_tensor(0));
@@ -261,10 +275,10 @@ sdpa_bwd_executable_t::sdpa_bwd_executable_t(std::shared_ptr<op_t> &op,
     // Optional scale, attn_mask, dS (diff_mask)
     dnnl::memory::desc md_scale, md_attn_mask, md_dS;
     size_t idx = 6;
-    if (with_scale_) {
+    if (op->get_attr<bool>(op_attr::with_scale)) {
         md_scale = make_dnnl_memory_desc(op->get_input_logical_tensor(idx++));
     }
-    if (with_explicit_mask_) {
+    if (mask_type == attn_mask_type::buffer) {
         md_attn_mask
                 = make_dnnl_memory_desc(op->get_input_logical_tensor(idx++));
         if (op->num_outputs() > 4) {
@@ -293,7 +307,7 @@ sdpa_bwd_executable_t::sdpa_bwd_executable_t(std::shared_ptr<op_t> &op,
     // sdpa primitive does not accept non-default apply_to_int.
     set_graph_attributes(attr, graph_attr);
 
-    if (with_dropout_) {
+    if (op->get_attr<bool>(op_attr::with_dropout)) {
         dnnl::memory::desc dropout_mask_desc;
         auto prop_type
                 = ltw(op->get_input_logical_tensor(idx++)).property_type();
@@ -309,32 +323,37 @@ sdpa_bwd_executable_t::sdpa_bwd_executable_t(std::shared_ptr<op_t> &op,
     dnnl_primitive_desc_t hint_pd = nullptr;
     auto ret = sdpa_primitive_desc_create(&hint_pd, p_engine.get(), md_q.get(),
             md_k.get(), md_v.get(), md_dst.get(), md_attn_mask.get(),
-            md_scale.get(), is_invert_scale_, kv_head_number, mask_type_,
+            md_scale.get(), is_invert_scale, kv_head_number, mask_type,
             static_cast<dnnl_alg_kind_t>(softmax_alg), dnnl_forward_training,
             attr.get(), qk_attr.get(), vs_attr.get());
 
-    if (hint_pd && ret == dnnl_success) {
-        hint_pd_.reset(hint_pd);
-    } else {
-        return;
-    }
+    if (!hint_pd || ret != dnnl_success) return {{}, false};
+    dnnl::primitive_desc_base hint_fwd_pd;
+    hint_fwd_pd.reset(hint_pd);
 
     dnnl_primitive_desc_t pd = nullptr;
     ret = sdpa_primitive_desc_create(&pd, p_engine.get(), md_q.get(),
             md_k.get(), md_v.get(), md_dst.get(), md_attn_mask.get(),
             md_scale.get(), md_diff_q.get(), md_diff_k.get(), md_diff_v.get(),
-            md_diff_dst.get(), md_dS.get(), is_invert_scale_, kv_head_number,
-            mask_type_, static_cast<dnnl_alg_kind_t>(softmax_alg), attr.get(),
-            hint_pd_.get());
+            md_diff_dst.get(), md_dS.get(), is_invert_scale, kv_head_number,
+            mask_type, static_cast<dnnl_alg_kind_t>(softmax_alg), attr.get(),
+            hint_fwd_pd.get());
 
+    dnnl::primitive_desc_base result;
     if (pd && ret == dnnl_success) {
-        pd_.reset(pd);
-    } else {
-        return;
+        result.reset(pd);
+        pd_cache.insert({op.get(), result});
     }
+    return {result, false};
+}
 
+sdpa_bwd_executable_t::sdpa_bwd_executable_t(std::shared_ptr<op_t> &op,
+        const dnnl::engine &p_engine, pd_cache_t &pd_cache,
+        const graph_attr_t &graph_attr, bool use_block_layout) {
+    auto pd = create_desc(op, p_engine, pd_cache, graph_attr, use_block_layout);
+    if (!pd.get(true)) return;
     dnnl_primitive_t prim = nullptr;
-    ret = dnnl_primitive_create(&prim, pd_.get());
+    auto ret = dnnl_primitive_create(&prim, pd.get());
     if (prim && ret == dnnl_success) { prim_.reset(prim); }
 }
 

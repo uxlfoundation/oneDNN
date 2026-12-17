@@ -211,7 +211,7 @@ struct brgemm_matmul_conf_utils_t {
     }
 
     inline bool get_blocked_B() const {
-        return bgmmc.use_mmla
+        return (bgmmc.use_mmla && !is_mxfp4())
                 || (blocked_B_layouts_allowed
                         && check_b_layout_blocked_by_n(bgmmc.wei_tag));
     }

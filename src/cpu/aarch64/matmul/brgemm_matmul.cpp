@@ -800,7 +800,8 @@ void brgemm_matmul_t<isa>::copy_b_chunk_in_buffer(
         const dim_t k_end = k_start + (bgmmc.K < bgmmc.K_blk ? bgmmc.K : work);
         for (dim_t k = k_start; k < k_end; k += 32) {
             ctx.src = (void *)brgmm_ctx.get_data_B_ptr(b_idx, k, n);
-            ctx.tr_src = brgmm_ctx.get_mxfp4_buffer_ptr(ithr, k - k_start);
+            ctx.tr_src = brgmm_ctx.get_mxfp4_buffer_ptr(
+                    ithr, n_blk_idx, k - k_start);
             ctx.current_K_start = k;
             ctx.current_K_iters = 32;
             ctx.wei_scales_ptr = brgmm_ctx.get_mxfp4_scales_ptr(k, n);
@@ -1107,9 +1108,7 @@ struct brgemm_matmul_t<isa>::brg_matmul_exec_ctx_t {
 
     const char *get_data_B_ptr(int b, int k, int n) const {
         int cur_b = get_bb_idx(b, bgmmc_.bcast_B_desc);
-        const auto offset = get_data_B_off(cur_b, k, n);
-        assert(IMPLICATION(bgmmc_.is_mxfp4, offset % 2 == 0));
-        return data_B_ptr_ + (bgmmc_.is_mxfp4 ? offset / 2 : offset);
+        return data_B_ptr_ + get_data_B_off(cur_b, k, n);
     }
 
     char *get_data_C_ptr(int b, int m, int n) const {
@@ -1199,11 +1198,12 @@ struct brgemm_matmul_t<isa>::brg_matmul_exec_ctx_t {
                 + k_blk_idx * bgmmc_.buffer_b_chunk_sz;
     }
 
-    char *get_mxfp4_buffer_ptr(int ithr, dim_t k_local) const {
+    char *get_mxfp4_buffer_ptr(
+            int ithr, int n_blk_idx, dim_t k_local) const {
         const dim_t gb = k_local / bgmmc_.K_blk;
         const dim_t k_in_block = k_local % bgmmc_.K_blk;
-        return buf_B_ptr_ + ithr * bgmmc_.buffer_b_per_thread_sz
-                + gb * bgmmc_.buffer_b_chunk_sz
+        // Reuse the common thread/block address; only the group offset differs.
+        return get_buf_B_ptr(ithr, gb, n_blk_idx)
                 + k_in_block * bgmmc_.LDB * bgmmc_.tr_b_dt_sz;
     }
 
@@ -1291,6 +1291,7 @@ struct brgemm_matmul_t<isa>::brg_matmul_exec_ctx_t {
         }
     }
 
+    // Return a byte offset for both packed and byte-addressable weights.
     dim_t get_data_B_off(int b, int k, int n) const {
         using namespace format_tag;
         if (one_of(bgmmc_.wei_tag, acbd, adbc)
@@ -1313,9 +1314,16 @@ struct brgemm_matmul_t<isa>::brg_matmul_exec_ctx_t {
                     : bgmmc_.wei_k_blk;
             int k_idx = bgmmc_.blocked_B ? k / dt_b_k_blk : k;
             int n_idx = bgmmc_.blocked_B ? n / bgmmc_.wei_n_blk : n;
-            return bgmmc_.B_strides[2] * b + bgmmc_.B_strides[1] * k_idx
+            const dim_t offset = bgmmc_.B_strides[2] * b
+                    + bgmmc_.B_strides[1] * k_idx
                     + bgmmc_.B_strides[0] * n_idx
                     + get_data_B_off_within_block(k, n);
+            if (bgmmc_.is_mxfp4) {
+                // Copy-B starts at a whole byte and decodes the low nibble first.
+                assert(offset % 2 == 0);
+                return types::elements_to_bytes(data_type::f4_e2m1, offset);
+            }
+            return offset;
         }
     }
 

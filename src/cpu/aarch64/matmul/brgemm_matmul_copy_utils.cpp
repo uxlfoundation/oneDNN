@@ -24,6 +24,7 @@
 #include "common/nstl.hpp"
 #include "common/type_helpers.hpp"
 #include "common/utils.hpp"
+#include "cpu/aarch64/brgemm/brgemm_utils.hpp"
 #include "cpu/aarch64/jit_generator.hpp"
 #include "xbyak_aarch64/xbyak_aarch64_reg.h"
 
@@ -432,12 +433,14 @@ private:
     const dim_t row_stride_;
     const XReg src_ = x1, dst_ = x2, scales_ = x3, scale_cur_ = x4;
     const XReg k_left_ = x8, ncols_ = x9, row0_ = x11, row1_ = x12;
-    const XReg out_ = x13, n_left_ = x14, weight_lut_ = x16, scale_lut_ = x17;
+    const XReg row2_ = x5, row3_ = x6;
+    const XReg out_ = x13, k_iters_ = x14, weight_lut_ = x16, scale_lut_ = x17;
     const PReg p_cols_ = p4, p_bytes_ = p5;
     const ZReg lut0_ = z16, lut1_ = z17, nibble_mask_ = z18;
     const ZReg data0_ = z20, data1_ = z21, scale_values_ = z22;
     const ZReg raw_ = z23, indices_ = z24, lookup_tmp_ = z25;
     const ZReg packed_ = z26, zero_ = z31;
+    const ZReg packed2_ = z29, combined_ = z30;
 
     void decode(const XReg &ptr, const ZReg &data) {
         ld1b(raw_.h, p_bytes_ / T_z, Xbyak_aarch64::ptr(ptr));
@@ -455,59 +458,74 @@ private:
         lsl(data.s, data.s, 16);
     }
 
-    void emit_columns(int active_cols) {
-        set_preg(p_cols_.s, active_cols, X_TMP_0);
-        set_preg(p_bytes_.h, active_cols / 2, X_TMP_0);
-        decode(row0_, data0_);
-        decode(row1_, data1_);
-        // One E8M0 scale per column for the entire current 32-K group.
-        ld1b(indices_.s, p_cols_ / T_z, ptr(scale_cur_));
-        ld1h(scale_values_.s, P_ALL_ONE / T_z,
-                ptr(scale_lut_, ZRegS(indices_.getIdx()), UXTW, 1));
-        lsl(scale_values_.s, scale_values_.s, 16);
-        fmul(data0_.s, data0_.s, scale_values_.s);
-        fmul(data1_.s, data1_.s, scale_values_.s);
-        bfcvt(packed_.h, P_ALL_ONE / T_z, data0_.s);
-        bfcvtnt(packed_.h, P_ALL_ONE / T_m, data1_.s);
-        st1h(packed_.h, P_ALL_ONE / T_z, ptr(out_));
-        add_imm(row0_, row0_, active_cols / 2, X_TMP_0);
-        add_imm(row1_, row1_, active_cols / 2, X_TMP_0);
-        add_imm(scale_cur_, scale_cur_, active_cols, X_TMP_0);
-        add_imm(out_, out_, columns_ * 2 * sizeof(bfloat16_t), X_TMP_0);
+    void emit_columns(int active_cols, int k_step) {
+        const std::array<XReg, 4> rows = {row0_, row1_, row2_, row3_};
+        const std::array<ZReg, 2> packed = {packed_, packed2_};
+        const ZReg result = conf_->use_mmla ? combined_ : packed_;
+        if (active_cols) {
+            for (int k = 0; k < k_step; k += 2) {
+                decode(rows[k], data0_);
+                decode(rows[k + 1], data1_);
+                fmul(data0_.s, data0_.s, scale_values_.s);
+                fmul(data1_.s, data1_.s, scale_values_.s);
+                bfcvt(packed[k / 2].h, P_ALL_ONE / T_z, data0_.s);
+                bfcvtnt(packed[k / 2].h, P_ALL_ONE / T_m, data1_.s);
+            }
+            if (conf_->use_mmla) {
+                zip1(combined_.s, packed_.s, packed2_.s);
+                zip2(packed2_.s, packed_.s, packed2_.s);
+            }
+        }
+        st1h(active_cols ? result.h : zero_.h, P_ALL_ONE / T_z, ptr(out_));
+        if (conf_->use_mmla) {
+            add_imm(X_DEFAULT_ADDR, out_, cpu_isa_traits<isa>::vlen, X_TMP_0);
+            st1h(active_cols ? packed2_.h : zero_.h, P_ALL_ONE / T_z,
+                    ptr(X_DEFAULT_ADDR));
+        }
     }
 
     void emit_body(int ncolumns) {
-        Label k_loop;
-        L(k_loop);
-        mov(row0_, src_);
-        add_imm(row1_, src_, row_stride_, X_TMP_0);
-        mov(out_, dst_);
-        mov(scale_cur_, scales_);
-        const int full_vectors = ncolumns / columns_;
-        if (full_vectors) {
-            Label n_loop;
-            mov_imm(n_left_, full_vectors);
-            L(n_loop);
-            emit_columns(columns_);
-            subs(n_left_, n_left_, 1);
-            b(NE, n_loop);
+        const int k_step = conf_->use_mmla
+                ? brgemm_utils::mmla_rd_chunk_elems(sizeof(bfloat16_t))
+                : data_type_vnni_granularity(data_type::bf16);
+        // Pack the K values used by each instruction:
+        // two per BFDOT lane, or four per BFMMLA output.
+        // Full column vectors share predicates; only the final tail differs.
+        const std::array<XReg, 4> rows = {row0_, row1_, row2_, row3_};
+        if (ncolumns >= columns_) {
+            set_preg(p_cols_.s, columns_, X_TMP_0);
+            set_preg(p_bytes_.h, columns_ / 2, X_TMP_0);
         }
-        if (ncolumns % columns_) emit_columns(ncolumns % columns_);
-        const int padding_vectors
-                = (conf_->LDB - utils::rnd_up(ncolumns, columns_)) / columns_;
-        if (padding_vectors) {
-            Label padding_loop;
-            mov_imm(n_left_, padding_vectors);
-            L(padding_loop);
-            st1h(zero_.h, P_ALL_ONE / T_z, ptr(out_));
-            add_imm(out_, out_, columns_ * 2 * sizeof(bfloat16_t), X_TMP_0);
-            subs(n_left_, n_left_, 1);
-            b(NE, padding_loop);
+        for (int n = 0; n < conf_->LDB; n += columns_) {
+            const int active_cols
+                    = n < ncolumns ? nstl::min(columns_, ncolumns - n) : 0;
+            add_imm(out_, dst_, n * k_step * sizeof(bfloat16_t), X_TMP_0);
+            mov(k_left_, k_iters_);
+            if (active_cols) {
+                if (active_cols != columns_) {
+                    set_preg(p_cols_.s, active_cols, X_TMP_0);
+                    set_preg(p_bytes_.h, active_cols / 2, X_TMP_0);
+                }
+                add_imm(row0_, src_, n / 2, X_TMP_0);
+                for (int k = 1; k < k_step; ++k)
+                    add_imm(rows[k], rows[k - 1], row_stride_, X_TMP_0);
+                // Reuse each column's scale across the 32-row group.
+                add_imm(scale_cur_, scales_, n, X_TMP_0);
+                ld1b(indices_.s, p_cols_ / T_z, ptr(scale_cur_));
+                ld1h(scale_values_.s, P_ALL_ONE / T_z,
+                        ptr(scale_lut_, ZRegS(indices_.getIdx()), UXTW, 1));
+                lsl(scale_values_.s, scale_values_.s, 16);
+            }
+            Label k_loop;
+            L(k_loop);
+            emit_columns(active_cols, k_step);
+            if (active_cols)
+                for (int k = 0; k < k_step; ++k)
+                    add_imm(rows[k], rows[k], k_step * row_stride_, X_TMP_0);
+            add_imm(out_, out_, conf_->LDB * k_step * sizeof(bfloat16_t), X_TMP_0);
+            sub_imm(k_left_, k_left_, k_step, X_TMP_0);
+            cbnz(k_left_, k_loop);
         }
-        add_imm(src_, src_, 2 * row_stride_, X_TMP_0);
-        add_imm(dst_, dst_, conf_->LDB * 2 * sizeof(bfloat16_t), X_TMP_0);
-        sub_imm(k_left_, k_left_, 2, X_TMP_0);
-        cbnz(k_left_, k_loop);
     }
 
     void generate() override {
@@ -525,7 +543,7 @@ private:
         ldr_imm(src_, param1, GET_OFF(src));
         ldr_imm(dst_, param1, GET_OFF(tr_src));
         ldr_imm(scales_, param1, GET_OFF(wei_scales_ptr));
-        ldr_imm(k_left_, param1, GET_OFF(current_K_iters));
+        ldr_imm(k_iters_, param1, GET_OFF(current_K_iters));
         ldr_imm(ncols_, param1, GET_OFF(current_N_blk));
         Label done;
         if (conf_->N_tail) {

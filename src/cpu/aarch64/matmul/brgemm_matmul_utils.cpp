@@ -194,7 +194,7 @@ brgemm_matmul_conf_utils_t::brgemm_matmul_conf_utils_t(
 status_t brgemm_matmul_conf_utils_t::set_or_check_B_tag(
         memory_desc_t &B_md, bool init_n_tag) const {
     using namespace data_type;
-    if (bgmmc.use_mmla) {
+    if (bgmmc.use_mmla && !is_mxfp4()) {
         auto want_B_md = B_md;
         CHECK(brgemm_utils::init_mmla_wei_md(want_B_md, bgmmc.ndims - 2,
                 bgmmc.ndims - 1, brgemm_utils::mmla_n_block(bgmmc.isa)));
@@ -1041,13 +1041,20 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
                         || weights_md == mmla_weights_md);
     }
 
+    // FP4 weights stay externally plain; copy-B produces the MMLA layout.
+    // Keep DOT for N tails and shapes too small for the existing MMLA tile.
+    if (bgmmc.is_mxfp4 && one_of(isa, sve_128, sve_256)
+            && bgmmc.M >= mmla_m_block && bgmmc.N >= mmla_n_block
+            && bgmmc.N % mmla_n_block == 0 && bgmmc.K % 32 == 0)
+        bgmmc.use_mmla = true;
+
     // Apply the DOT fallback heuristic only to measured plain 2D/3D cases
     // with 'any' weights.
     const bool apply_mmla_heuristic
             = weights_d.format_kind() == format_kind::any && bgmmc.ndims <= 3
             && bm_conf_utils.check_is_plain(bgmmc.src_tag)
             && bm_conf_utils.check_is_plain(bgmmc.dst_tag);
-    if (bgmmc.use_mmla && apply_mmla_heuristic) {
+    if (bgmmc.use_mmla && !bgmmc.is_mxfp4 && apply_mmla_heuristic) {
         const double work = static_cast<double>(bgmmc.batch) * bgmmc.M * bgmmc.N
                 * bgmmc.K;
         bgmmc.use_mmla = brgemm_utils::has_sufficient_mmla_work(
@@ -1061,7 +1068,8 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     VCONDCHECK_BG(!is_small_shapes, VERBOSE_SMALL_SHAPES);
 
     // required granularity for k dimension
-    bgmmc.required_k_granularity = bgmmc.use_mmla ? mmla_k_block : 1;
+    bgmmc.required_k_granularity
+            = bgmmc.is_mxfp4 ? 32 : (bgmmc.use_mmla ? mmla_k_block : 1);
     VCONDCHECK_BG(bgmmc.required_k_granularity > 0, VERBOSE_BLOCKING_FAIL, "");
     // Non-MMLA weight tags pack 16 groups of VNNI elements along K.
     bgmmc.wei_k_blk = bgmmc.use_mmla
@@ -1181,7 +1189,9 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
             VERBOSE_BLOCKING_FAIL, "");
 
     VCONDCHECK_BG(IMPLICATION(bgmmc.is_mxfp4,
-                          bgmmc.K_blk % 32 == 0 && bgmmc.wei_k_blk == 32
+                          bgmmc.K_blk % 32 == 0
+                                  && bgmmc.wei_k_blk
+                                          == (bgmmc.use_mmla ? mmla_k_block : 32)
                                   && bgmmc.N_blk % 2 == 0),
             VERBOSE_BLOCKING_FAIL, "MXFP4 requires whole 32-element K groups");
 

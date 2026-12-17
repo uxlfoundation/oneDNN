@@ -618,6 +618,10 @@ status_t memory_desc_reshape(memory_desc_t &out_memory_desc,
     };
 
     CHECK(memory_desc_sanity_check(in_memory_desc));
+    // The sanity check accepts zero ndims as an empty md, while a reshape
+    // result must describe the same non-empty tensor.
+    VCHECK_MEMORY(
+            ndims > 0, invalid_arguments, VERBOSE_BAD_NDIMS, "tensor", ndims);
     CHECK(memory_desc_sanity_check(
             ndims, dims, in_memory_desc.data_type, in_memory_desc.format_kind));
     VCHECK_MEMORY(one_of(in_memory_desc.format_kind, format_kind::any,

@@ -796,6 +796,7 @@ gen_nocopy_desc_t::select_kernel(const compute::device_info_t &dev_info,
                     default: return {0x674c};
                 }
             }
+            if (product_.family == ngen::ProductFamily::NVLP) return {0x674f};
             return {};
         };
 

@@ -60,6 +60,8 @@
 
 #define VERBOSE_INVALID_BROADCAST "invalid broadcast semantic on %s:%d"
 #define VERBOSE_INVALID_DATATYPE "invalid datatype for %s"
+#define VERBOSE_INVALID_TERNARY_POSTOP \
+    "ternary post-ops are allowed only for matmul"
 
 #define VERBOSE_EMPTY_TENSOR "tensor %s has no elements"
 #define VERBOSE_INCONSISTENT_DIM "dimension %s:%d is inconsistent with %s:%d"

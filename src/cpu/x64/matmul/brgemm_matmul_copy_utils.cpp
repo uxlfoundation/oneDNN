@@ -5975,7 +5975,7 @@ bool jit_brgemm_matmul_copy_b_transposed_t<Vmm>::preload_4bit(const Xmm &xmm_in,
 
     // The case when the kernel is grouped over K and need to load odd or even columns
     const auto preload_for_k_1_blk
-            = is_src_int4_ && is_wei_grouped_over_k_ && columns_tail == 1;
+            = is_src_4bit_ && is_wei_grouped_over_k_ && columns_tail == 1;
     if (preload_for_k_1_blk) {
         // Unconditionally load 1 byte, then shift if odd index
         load_bytes(xmm_in, addr, 1);
@@ -6793,6 +6793,18 @@ void jit_brgemm_matmul_copy_b_transposed_t<Vmm>::generate() {
         }
 
         Label compute_body_done;
+        if (conf_->is_xf16_with_f4_wei && grouped_k % k_blk_step_ != 0) {
+            Label no_group_tail;
+            test(reg_K_iters, k_blk_step_ - 1);
+            jz(no_group_tail, T_NEAR);
+            compute_N_loop(static_cast<int>(grouped_k % k_blk_step_),
+                    is_first_K_iter, is_last_K_iter);
+            jmp(compute_body_done, T_NEAR);
+            L(no_group_tail);
+            compute_N_loop(0, is_first_K_iter, is_last_K_iter);
+            L(compute_body_done);
+            return;
+        }
         if (conf_->K_tail > 0 && K_blk_tail != K_tail_tail) {
             Label not_K_tail;
             cmp(reg_K_iters, k_blk);

@@ -778,6 +778,12 @@ status_t infer_pool_output_shape(op_t *n,
 
     const dims src_dims = in0.vdims();
 
+    // Both data formats keep two non spatial dims, so a source with fewer dims
+    // has no spatial part to split off.
+    VCHECK_INVALID_SHAPE(in0.ndims() > 2,
+            "%s, src should have at least three dims, given: %d",
+            op_t::kind2str(n->get_kind()).c_str(), in0.ndims());
+
     dims src_sp = in0.get_src_spatial_dims(src_format);
 
     // if paddings are empty vectors?
@@ -785,6 +791,20 @@ status_t infer_pool_output_shape(op_t *n,
     if (new_pads_begin.empty()) { new_pads_begin.assign(src_sp.size(), 0); }
     dims new_pads_end(pads_end);
     if (new_pads_end.empty()) { new_pads_end.assign(src_sp.size(), 0); }
+
+    // The loops below index these by the spatial dims of src, so each of them
+    // has to cover that many entries. dilations also arrives as the
+    // DNNL_MAX_NDIMS long default of MaxPool, which covers any source rank.
+    const auto invalid_spatial_attr_size
+            = (strides.size() != src_sp.size() || kernel.size() != src_sp.size()
+                    || dilations.size() < src_sp.size()
+                    || new_pads_begin.size() != src_sp.size()
+                    || new_pads_end.size() != src_sp.size());
+    VCHECK_INVALID_SHAPE(!invalid_spatial_attr_size,
+            "%s, strides, kernel, dilations and paddings should cover the "
+            "spatial dims of src ",
+            op_t::kind2str(n->get_kind()).c_str());
+
     if (n->has_attr(op_attr::auto_pad)
             && n->get_attr<std::string>(op_attr::auto_pad) != "None") {
         std::string auto_pad = n->get_attr<std::string>(op_attr::auto_pad);
@@ -886,6 +906,13 @@ status_t infer_pool_bwd_output_shape(op_t *n,
 
     // out0 is the diff_src, has same shape with src
     const dims src_dims = out0.vdims();
+
+    // Both data formats keep two non spatial dims, so a diff_src with fewer
+    // dims has no spatial part to split off.
+    VCHECK_INVALID_SHAPE(out0.ndims() > 2,
+            "%s, diff_src should have at least three dims, given: %d",
+            op_t::kind2str(n->get_kind()).c_str(), out0.ndims());
+
     dims src_sp = out0.get_src_spatial_dims(src_format);
 
     // if paddings are empty vectors?
@@ -893,6 +920,21 @@ status_t infer_pool_bwd_output_shape(op_t *n,
     if (new_pads_begin.empty()) { new_pads_begin.assign(src_sp.size(), 0); }
     dims new_pads_end(pads_end);
     if (new_pads_end.empty()) { new_pads_end.assign(src_sp.size(), 0); }
+
+    // The auto padding loop below indexes these by the spatial dims of
+    // diff_src, so each of them has to cover that many entries. dilations also
+    // arrives as the DNNL_MAX_NDIMS long default of MaxPoolBackward, which
+    // covers any source rank.
+    const auto invalid_spatial_attr_size
+            = (strides.size() != src_sp.size() || kernel.size() != src_sp.size()
+                    || dilations.size() < src_sp.size()
+                    || new_pads_begin.size() != src_sp.size()
+                    || new_pads_end.size() != src_sp.size());
+    VCHECK_INVALID_SHAPE(!invalid_spatial_attr_size,
+            "%s, strides, kernel, dilations and paddings should cover the "
+            "spatial dims of diff_src ",
+            op_t::kind2str(n->get_kind()).c_str());
+
     if (n->has_attr(op_attr::auto_pad)
             && n->get_attr<std::string>(op_attr::auto_pad) != "None") {
         std::string auto_pad = n->get_attr<std::string>(op_attr::auto_pad);

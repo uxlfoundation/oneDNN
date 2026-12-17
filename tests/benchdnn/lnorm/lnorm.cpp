@@ -65,6 +65,8 @@ int fill_mean(const prb_t *prb, const cfg_t &cfg, dnn_mem_t &mem_fp,
             int64_t mean_val_shift = n % 7;
             // Bump mean for u8 to keep src values in non-negative range
             if (prb->dt[0] == dnnl_u8 && mean_val_shift < 2) mean_val_shift = 2;
+            // Keep `mean +/- val_coeff * {1, 4}` exact in fp8 source.
+            if (is_fp8_dt(prb->dt[0])) mean_val_shift %= 3;
             val = val_coeff * (1LL << mean_val_shift);
         }
         mem_fp.set_f32_elem(n, val);

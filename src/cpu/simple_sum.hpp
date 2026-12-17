@@ -29,10 +29,10 @@ namespace impl {
 namespace cpu {
 
 struct sum_xf16_params_t {
-    dim_t ws_cvt_elements_per_thread_;
-    dim_t ws_acc_elements_per_thread_;
-    dim_t ws_elements_per_thread_;
-    dim_t acc_loop_step_;
+    dim_t ws_cvt_elements_per_thread_ = 0;
+    dim_t ws_acc_elements_per_thread_ = 0;
+    dim_t ws_elements_per_thread_ = 0;
+    dim_t acc_loop_step_ = 0;
 };
 
 struct simple_sum_t : public primitive_t {

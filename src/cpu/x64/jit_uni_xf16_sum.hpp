@@ -30,18 +30,18 @@ namespace cpu {
 namespace x64 {
 
 struct jit_sum_conf_t {
-    int num_srcs;
-    cpu_isa_t isa;
-    data_type_t src_dt;
-    data_type_t dst_dt;
-    int unroll_reg_count;
-    int is_bf16_dst;
-    int typesize_in;
-    int typesize_out;
-    int loop_unroll;
-    int size_blocking; /* minimum recommended data blocking size as this
-                          number of elements computes main unrolled loop
-                          in jit kernel per iteration */
+    int num_srcs = 0;
+    cpu_isa_t isa = isa_undef;
+    data_type_t src_dt = data_type::undef;
+    data_type_t dst_dt = data_type::undef;
+    int unroll_reg_count = 0;
+    int is_bf16_dst = 0;
+    int typesize_in = 0;
+    int typesize_out = 0;
+    int loop_unroll = 0;
+    // Minimum recommended data blocking size as this number of elements
+    // computes main unrolled loop in jit kernel per iteration.
+    int size_blocking = 0;
 };
 
 struct jit_sum_call_t {

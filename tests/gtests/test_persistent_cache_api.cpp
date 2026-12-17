@@ -30,10 +30,11 @@ namespace dnnl {
 
 class persistent_cache_api_test_t : public ::testing::Test {};
 
-// Both engine and primitive blobs start with the version: three ints and the
-// length-prefixed hash.
-size_t serialized_version_size() {
-    return 3 * sizeof(int) + sizeof(size_t) + std::strlen(dnnl_version()->hash);
+// Both engine and primitive blobs start with a 4-byte magic value followed by
+// the version: three ints and the length-prefixed hash.
+size_t serialized_header_size() {
+    return sizeof(uint32_t) + 3 * sizeof(int) + sizeof(size_t)
+            + std::strlen(dnnl_version()->hash);
 }
 
 void check_engine_usable(const engine &eng) {
@@ -51,10 +52,10 @@ void check_engine_usable(const engine &eng) {
     strm.wait();
 }
 
-// The engine blob continues with the runtime kind after the version.
+// The engine blob header is followed by the runtime kind.
 std::vector<uint8_t> change_engine_blob_runtime(
         std::vector<uint8_t> cache_blob) {
-    cache_blob.at(serialized_version_size())++;
+    cache_blob.at(serialized_header_size())++;
     return cache_blob;
 }
 
@@ -90,18 +91,17 @@ HANDLE_EXCEPTIONS_FOR_TEST(
         ASSERT_NO_THROW(p = convolution_forward(pd, cache_blob));
         ASSERT_EQ(cache_blob, p.get_cache_blob());
 
-        // The blob starts with the oneDNN version.
-        auto corrupted_blob = cache_blob;
-        corrupted_blob[0] ^= 0xFF;
-        EXPECT_ANY_THROW(convolution_forward(pd, corrupted_blob));
-
-        // The version is followed by the device identity.
-        corrupted_blob = cache_blob;
-        corrupted_blob.at(serialized_version_size()) ^= 0xFF;
-        EXPECT_ANY_THROW(convolution_forward(pd, corrupted_blob));
+        // The blob starts with the magic value and the oneDNN version followed
+        // by the device identity.
+        for (size_t offset :
+                {size_t(0), sizeof(uint32_t), serialized_header_size()}) {
+            auto corrupted_blob = cache_blob;
+            corrupted_blob.at(offset) ^= 0xFF;
+            EXPECT_ANY_THROW(convolution_forward(pd, corrupted_blob));
+        }
 
         const std::vector<uint8_t> truncated_blob(cache_blob.begin(),
-                cache_blob.begin() + serialized_version_size());
+                cache_blob.begin() + serialized_header_size());
         EXPECT_ANY_THROW(convolution_forward(pd, truncated_blob));
     }
 }
@@ -130,16 +130,27 @@ HANDLE_EXCEPTIONS_FOR_TEST(
     ASSERT_TRUE(!cache_blob.empty());
     ASSERT_TRUE(!cache_blob_id.empty());
 
-    // The blob starts with the oneDNN version.
-    auto corrupted_blob = cache_blob;
-    corrupted_blob[0] ^= 0xFF;
-    EXPECT_ANY_THROW(make_engine(
-            get_device(test_engine), get_context(test_engine), corrupted_blob));
+    // The blob starts with the magic value followed by the oneDNN version.
+    for (size_t offset : {size_t(0), sizeof(uint32_t)}) {
+        auto corrupted_blob = cache_blob;
+        corrupted_blob.at(offset) ^= 0xFF;
+        EXPECT_ANY_THROW(make_engine(get_device(test_engine),
+                get_context(test_engine), corrupted_blob));
+    }
 
     const std::vector<uint8_t> truncated_blob(cache_blob.begin(),
-            cache_blob.begin() + serialized_version_size() - 1);
+            cache_blob.begin() + serialized_header_size() - 1);
     EXPECT_ANY_THROW(make_engine(
             get_device(test_engine), get_context(test_engine), truncated_blob));
+
+    // Engine and primitive blobs carry the same oneDNN version, so each must be
+    // rejected where the other is expected.
+    memory::desc md({4, 4}, memory::data_type::f32, memory::format_tag::ab);
+    const matmul::primitive_desc pd {test_engine, md, md, md};
+    const auto primitive_blob = matmul(pd).get_cache_blob();
+    EXPECT_ANY_THROW(make_engine(
+            get_device(test_engine), get_context(test_engine), primitive_blob));
+    EXPECT_ANY_THROW(matmul(pd, cache_blob));
 
     EXPECT_ANY_THROW(make_engine(get_device(test_engine),
             get_context(test_engine), change_engine_blob_runtime(cache_blob)));
@@ -178,16 +189,28 @@ HANDLE_EXCEPTIONS_FOR_TEST(
     ASSERT_TRUE(!cache_blob.empty());
     ASSERT_TRUE(!cache_blob_id.empty());
 
-    // The blob starts with the oneDNN version.
-    auto corrupted_blob = cache_blob;
-    corrupted_blob[0] ^= 0xFF;
-    EXPECT_ANY_THROW(make_engine(get_driver(test_engine),
-            get_device(test_engine), get_context(test_engine), corrupted_blob));
+    // The blob starts with the magic value followed by the oneDNN version.
+    for (size_t offset : {size_t(0), sizeof(uint32_t)}) {
+        auto corrupted_blob = cache_blob;
+        corrupted_blob.at(offset) ^= 0xFF;
+        EXPECT_ANY_THROW(
+                make_engine(get_driver(test_engine), get_device(test_engine),
+                        get_context(test_engine), corrupted_blob));
+    }
 
     const std::vector<uint8_t> truncated_blob(cache_blob.begin(),
-            cache_blob.begin() + serialized_version_size() - 1);
+            cache_blob.begin() + serialized_header_size() - 1);
     EXPECT_ANY_THROW(make_engine(get_driver(test_engine),
             get_device(test_engine), get_context(test_engine), truncated_blob));
+
+    // Engine and primitive blobs carry the same oneDNN version, so each must be
+    // rejected where the other is expected.
+    memory::desc md({4, 4}, memory::data_type::f32, memory::format_tag::ab);
+    const matmul::primitive_desc pd {test_engine, md, md, md};
+    const auto primitive_blob = matmul(pd).get_cache_blob();
+    EXPECT_ANY_THROW(make_engine(get_driver(test_engine),
+            get_device(test_engine), get_context(test_engine), primitive_blob));
+    EXPECT_ANY_THROW(matmul(pd, cache_blob));
 
     EXPECT_ANY_THROW(make_engine(get_driver(test_engine),
             get_device(test_engine), get_context(test_engine),

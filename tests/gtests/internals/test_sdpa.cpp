@@ -3258,6 +3258,25 @@ INSTANTIATE_TEST_SUITE_P(AllMaskTypes_D128, sdpa_test_datatypes,
                 ),
         &print_to_string2);
 
+INSTANTIATE_TEST_SUITE_P(split_kv_decode, sdpa_test_datatypes,
+        testing::Combine(::testing::Values(1),
+                ::testing::Values(num_heads_t {8, 2}),
+                ::testing::Values(seq_len_size_t {1, 4097}),
+                ::testing::Values(head_group_size_t {128, 128, 128}),
+                ::testing::Values(tensor_type_t("Q", mdt::f16)),
+                ::testing::Values(tensor_type_t("K", mdt::f16)),
+                ::testing::Values(tensor_type_t("V", mdt::f16)),
+                ::testing::Values(quantize_type::no_quantization),
+                ::testing::Values(dnnl::memory::format_tag::abdc),
+                ::testing::Values(mask_config_t {mask_type::no_mask}, mask_config_t {mask_type::twoD}),
+                ::testing::Values(default_scale_type),
+                ::testing::Values(accumulation_t {accumulation_mode::f32, accumulation_mode::f32},
+                        accumulation_t {accumulation_mode::f16, accumulation_mode::f16},
+                        accumulation_t {accumulation_mode::f32, accumulation_mode::f16},
+                        accumulation_t {accumulation_mode::f16, accumulation_mode::f32}),
+                ::testing::Values(no_dropout)),
+        &print_to_string2);
+
 INSTANTIATE_TEST_SUITE_P(f16_accumulation, sdpa_test_datatypes,
         testing::Combine(::testing::Values(1), // mb
                 ::testing::Values(num_heads_t {16, 16}, num_heads_t {12, 2}), // hd_num
@@ -3859,7 +3878,8 @@ static void test_fp8_sdpa(memory::dim mb, memory::dim H_q, memory::dim H_kv,
         memory::dim S_q, memory::dim S_kv, mdt dst_dt, float tolerance,
         bool with_probs_scales = false,
         float probs_quant_scale = default_probs_scale,
-        float probs_dequant_scale = default_probs_scale) {
+        float probs_dequant_scale = default_probs_scale,
+        bool distinct_split_maxima = false) {
     using namespace dnnl::impl;
 
     SKIP_IF(engine::get_count(engine::kind::gpu) == 0,
@@ -3884,6 +3904,15 @@ static void test_fp8_sdpa(memory::dim mb, memory::dim H_q, memory::dim H_kv,
     fill_random(q_raw, memory::desc(q_sz, mdt::f16, abcd));
     fill_random(k_raw, memory::desc(k_sz, mdt::f16, abcd));
     fill_random(v_raw, memory::desc(v_sz, mdt::f16, abcd));
+    if (distinct_split_maxima) {
+        ASSERT_EQ(mb * H_q * S_q, 1);
+        std::fill(q_raw.begin(), q_raw.end(), 0.f);
+        q_raw[0] = 2.f;
+        std::fill(k_raw.begin(), k_raw.end(), 0.f);
+        std::fill_n(k_raw.begin(), S_kv / 2, 2.f);
+        std::fill(v_raw.begin(), v_raw.end(), 1.f);
+        std::fill_n(v_raw.begin(), S_kv / 2 * D, 0.f);
+    }
 
     // Round-trip through fp8 so the reference uses the values actually
     // stored, not a model of e4m3 rounding
@@ -3997,6 +4026,21 @@ TEST(sdpa_fp8, E4M3MultiTileKeys) {
 // Softmax output quantization: the kernel rounds exp(s - max) / s_q to e4m3
 // and applies s_d with the normalization. The key tile can be smaller than
 // S_kv, so all cases use the multi-tile bound.
+TEST(sdpa_probs_scales, DecodeUnequalScales) {
+    test_fp8_sdpa(
+            1, 2, 2, 1, 4097, mdt::f16, 0.125f, true, 1.f / 256.f, 1.f / 128.f);
+}
+
+TEST(sdpa_probs_scales, DecodeSaturatingScales) {
+    test_fp8_sdpa(1, 1, 1, 1, 4096, mdt::bf16, 0.01f, true, 1.f / 1024.f,
+            1.f / 1024.f, true);
+}
+
+TEST(sdpa_probs_scales, DecodeE4M3MaxScales) {
+    test_fp8_sdpa(1, 1, 1, 1, 4096, mdt::bf16, 0.125f, true, 1.f / 448.f,
+            1.f / 448.f, true);
+}
+
 TEST(sdpa_probs_scales, PyTorchScales) {
     test_fp8_sdpa(/* mb = */ 2, /* H_q = */ 4, /* H_kv = */ 4, /* S_q = */ 128,
             /* S_kv = */ 128, mdt::bf16, /* tolerance = */ 0.125f,

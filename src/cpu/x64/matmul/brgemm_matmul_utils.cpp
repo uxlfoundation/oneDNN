@@ -1072,6 +1072,8 @@ struct matmul_avx512_blocking_params_t {
         const size_t cur_nthr = nthr / nthr_k;
 
         size_t parallel_work = get_parallel_work();
+        // For xf16 with FP4 weights, estimate parallel imbalance as the
+        // fraction of idle work slots across all scheduling rounds.
         const size_t scheduled_work = rnd_up(parallel_work, cur_nthr);
         const float parallel_work_disb = amortize_decompression
                 ? static_cast<float>(scheduled_work - parallel_work)
@@ -1095,15 +1097,15 @@ struct matmul_avx512_blocking_params_t {
                 ? (static_cast<float>(nthr) - cur_nthr * nthr_k) / nthr
                 : 0;
 
-        // FP4 decompression takes about eight vector operations for each
-        // BF16 dot-product's worth of B. Reusing the panel amortizes this cost.
+        // Estimate FP4 decompression at eight vector operations per xf16
+        // dot product. Reusing the B panel across M amortizes this cost.
         const float copy_overhead
                 = amortize_decompression ? 8.f / (8.f + m_blk * m_chunks) : 0.f;
         const float score
                 = (parallel_work_disb + m_blk_disbalance + n_chunk_disbalance
                           + thread_allocation_disb + disbalance_nthr_k
                           + copy_overhead)
-                / 5;
+                / (amortize_decompression ? 6.f : 5.f);
 
         return score;
     }

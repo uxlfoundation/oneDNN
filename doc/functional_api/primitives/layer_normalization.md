@@ -178,10 +178,10 @@ primitive:
 
 The operation supports the following combinations of data types:
 
-| Propagation | Source                      | Destination                                   | Scale and Shift|
-|:------------|:----------------------------|:----------------------------------------------|----------------|
-| forward     | f32, bf16, f16, u8, s8, f64 | f32, bf16, f16, u8, s8, f8_e5m2, f8_e4m3, f64 | f32, bf16, f16 |
-| backward    | f32, bf16, f16, f64         | f32, bf16, f16, f64                           | f32, bf16, f16 |
+| Propagation | Source                                        | Destination                                   | Scale and Shift|
+|:------------|:----------------------------------------------|:----------------------------------------------|----------------|
+| forward     | f32, bf16, f16, u8, s8, f8_e5m2, f8_e4m3, f64 | f32, bf16, f16, u8, s8, f8_e5m2, f8_e4m3, f64 | f32, bf16, f16 |
+| backward    | f32, bf16, f16, f64                           | f32, bf16, f16, f64                           | f32, bf16, f16 |
 
 Mean and Variance data types are always `f32` and independent of Source and
 Destination data types.

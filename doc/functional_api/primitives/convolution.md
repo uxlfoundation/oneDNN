@@ -443,7 +443,8 @@ of Winograd algorithm implementations.
    - Depthwise post-op is not supported
    - `f8` implementation uses Intel XMX cores only on Intel GPUs based on
      Xe-HPC and Xe2-LPG, and Xe2-HPG uArch.
-   - `f64` supports only eltwise and binary post-ops in forward propagation.
+   - `f64` supports only eltwise and binary post-ops in forward propagation
+     of convolution and deconvolution.
      Optimized implementations support eltwise `relu`, `linear`, `clip`,
      `clip_v2`, `abs`, `square`, `hardsigmoid`, and `hardswish` algorithms,
      and binary `add`, `sub`, `mul`, `min`, `max`, and comparison algorithms

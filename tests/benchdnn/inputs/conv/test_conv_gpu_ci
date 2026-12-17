@@ -27,3 +27,12 @@
 --dir=BWD_D,BWD_W
 --dt=f64,f32,bf16
 --batch=shapes_ci_gpu
+
+# f64 with post-ops
+--reset
+--dt=f64
+--dir=FWD_B
+--stag=axb
+--dtag=axb
+--attr-post-ops=relu,add:f64:per_oc,lt:f64+clip:-1:1
+--batch=shapes_ci_gpu

@@ -967,6 +967,7 @@ bool f64_post_ops_ok(const problem_t &prb) {
     const auto *attr = prb.attr;
     const auto &post_ops = attr->post_ops_;
     if (!attr->has_default_values(sm::post_ops)) return false;
+    // Backward data receives post-ops from deconvolution forward.
     if (prb.is_bwd_w) return post_ops.len() == 0;
     for (int i = 0; i < post_ops.len(); i++) {
         const auto &po = post_ops.entry_[i];

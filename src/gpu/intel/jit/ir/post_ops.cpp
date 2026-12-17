@@ -160,8 +160,10 @@ post_op_context_t::post_op_context_t(const primitive_attr_t &attr,
     for (int i = 0; i < attr.post_ops_.len(); i++) {
         auto &po = attr.post_ops_.entry_[i];
         if (po.is_eltwise()) {
+            auto compute_type = cp_view().type().is_f64() ? ngen::DataType::df
+                                                          : ngen::DataType::f;
             auto func = eltwise_t::make(po.eltwise.alg, po.eltwise.scale,
-                    po.eltwise.alpha, po.eltwise.beta);
+                    po.eltwise.alpha, po.eltwise.beta, compute_type);
             post_ops_.emplace_back(c, c, func);
         } else if (po.is_sum(/*require_scale_one=*/false,
                            /*require_zp_zero=*/false)) {

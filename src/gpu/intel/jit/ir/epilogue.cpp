@@ -521,10 +521,13 @@ public:
             dim_t lhs_size = size_bytes(lhs_tensor.reg_layout());
             dim_t lhs_elems = lhs_size / int(sizeof(float));
             auto &eltwise_func = post_op_.eltwise().as<eltwise_t>();
-            if (lhs_tensor.reg_layout().type().is_f64()) {
-                return eltwise_t::make_with_type(
-                        eltwise_func, ngen::DataType::df)
-                        .call({expr_t(lhs_size / int(sizeof(double))),
+            const bool is_f64 = lhs_tensor.reg_layout().type().is_f64();
+            gpu_assert(
+                    is_f64 == (eltwise_func.compute_type == ngen::DataType::df))
+                    << "Eltwise compute type must match accumulator type.";
+            if (is_f64) {
+                return post_op_.eltwise().call(
+                        {expr_t(lhs_size / int(sizeof(double))),
                                 lhs_tensor.reg_buf()});
             }
             if (eltwise_func.alg_kind == alg_kind::eltwise_stochastic_round) {

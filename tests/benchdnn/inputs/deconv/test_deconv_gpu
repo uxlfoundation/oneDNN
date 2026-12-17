@@ -9,6 +9,8 @@
 --dt=f64
 --attr-post-ops=
 --batch=set_all
+--attr-post-ops=relu:0.5+add:f64:per_oc,linear:2:-1+clip:-1:1,mul:f64+tanh
+--batch=shapes_ci
 
 
 #run backward without post ops

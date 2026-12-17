@@ -48,11 +48,10 @@ public:
             alg_kind_t alg_kind, float scale, float alpha, float beta) {
         return func_t(new eltwise_t(alg_kind, scale, alpha, beta));
     }
-    static func_t make_with_type(
-            const eltwise_t &base, ngen::DataType data_type) {
-        auto *ret = new eltwise_t(
-                base.alg_kind, base.scale, base.alpha, base.beta);
-        ret->data_type = data_type;
+    static func_t make(alg_kind_t alg_kind, float scale, float alpha,
+            float beta, ngen::DataType compute_type) {
+        auto *ret = new eltwise_t(alg_kind, scale, alpha, beta);
+        ret->compute_type = compute_type;
         return func_t(ret);
     }
 
@@ -111,7 +110,8 @@ public:
     float beta;
     expr_t seed;
     ngen::DataType dst_dt = ngen::DataType::invalid;
-    ngen::DataType data_type = ngen::DataType::f;
+    // Type used to apply the post-op: f32 or f64 (eltwise_f64_is_supported).
+    ngen::DataType compute_type = ngen::DataType::f;
 
 private:
     eltwise_t(alg_kind_t alg_kind, float scale, float alpha, float beta,

@@ -191,6 +191,8 @@ struct ref_bwd_data_t : public primitive_t {
 
             const bool is_f64 = utils::one_of(
                     f64, diff_src_md()->data_type, dst_md()->data_type);
+            // Post-ops come from deconvolution forward, which is implemented
+            // via convolution backward data.
             VDISPATCH_CONV(IMPLICATION(is_f64,
                                    intel_engine->mayiuse(
                                            compute::device_ext_t::khr_fp64)),

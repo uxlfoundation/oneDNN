@@ -37,18 +37,24 @@ void eltwise_f64(ngen_generator_t &host, ir::ngen_register_scope_t &scope,
     const int grf_size = GRF::bytes(hw);
     const int max_simd = 2 * grf_size / int(sizeof(double));
 
-    auto c = scope.alloc();
-    auto zero = c.df(0), one = c.df(1), alpha = c.df(2), beta = c.df(3),
-         scale = c.df(4);
+    // Constants may not fit into a single GRF (e.g. 32-byte GRFs).
+    const int consts_per_grf = grf_size / int(sizeof(double));
+    const int nconsts = 5;
+    auto consts = scope.alloc_range(utils::div_up(nconsts, consts_per_grf));
+    auto get_const = [&](int idx) {
+        return consts[idx / consts_per_grf].df(idx % consts_per_grf);
+    };
+    auto zero = get_const(0), one = get_const(1), alpha = get_const(2),
+         beta = get_const(3), scale = get_const(4);
     host.mov(1, zero, Immediate(0.0));
     host.mov(1, one, Immediate(1.0));
     host.mov(1, alpha, Immediate(double(func.alpha)));
     host.mov(1, beta, Immediate(double(func.beta)));
     host.mov(1, scale, Immediate(double(func.scale)));
-    auto tmp = scope.alloc_range(2)[0].df();
+    auto tmp_range = scope.alloc_range(2);
     auto flag = scope.alloc_flag(max_simd);
 
-    // NaN-propagating clamps.
+    // NaN-propagating clamps: a NaN input fails the comparison and is kept.
     auto clamp_lo = [&](int simd, const RegData &x, const Subregister &lo) {
         host.cmp(simd | host.lt | flag, x, lo);
         host.sel(simd | flag, x, lo, x);
@@ -68,6 +74,8 @@ void eltwise_f64(ngen_generator_t &host, ir::ngen_register_scope_t &scope,
         while (off + simd * int(sizeof(double)) > 2 * grf_size)
             simd /= 2;
         auto x = data_rd.format(i, simd, 1, DataType::df).reg_data();
+        // 64-bit operations require operands at the same register offset.
+        RegData tmp = tmp_range[0].df(off / int(sizeof(double)))(1);
         switch (func.alg_kind) {
             case eltwise_relu:
                 host.cmp(simd | host.le | flag, x, zero);
@@ -81,6 +89,8 @@ void eltwise_f64(ngen_generator_t &host, ir::ngen_register_scope_t &scope,
             case eltwise_linear: linear(simd, x, x); break;
             case eltwise_clip:
             case eltwise_clip_v2:
+                // max/min return the non-NaN operand, matching fmax/fmin in
+                // the reference implementation.
                 host.max_(simd, x, x, alpha);
                 host.min_(simd, x, x, beta);
                 break;
@@ -108,7 +118,7 @@ template <typename ngen_generator_t>
 void eltwise(ngen_generator_t &host, ir::ngen_register_scope_t &scope,
         const dsl::hw_t &hw, const eltwise_t &func,
         const std::vector<ir::ngen_operand_t> &args) {
-    if (func.data_type == ngen::DataType::df) {
+    if (func.compute_type == ngen::DataType::df) {
         eltwise_f64(host, scope, hw, func, args);
         return;
     }

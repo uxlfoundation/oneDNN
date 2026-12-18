@@ -394,10 +394,7 @@ status_t zen_grouped_matmul_t::execute(const exec_ctx_t &ctx) const {
         p.dtypes.dst = zdst;
         p.dtypes.bias = zbia;
         p.dtypes.compute = zd::f32;
-        if (wei_packed) {
-            p.mem_format_b = 'r';
-            p.lowoha_algo = zendnnl::ops::matmul_algo_t::aocl_dlp_blocked;
-        }
+        if (wei_packed) { p.mem_format_b = 'r'; }
         p.postop_ = postop_template_;
         // Patch this expert's dense [M_g, N] src1 slice into each binary_mul
         // entry (ZenDNN applies it as a per-element MATRIX_MUL).

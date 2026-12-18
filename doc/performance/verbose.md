@@ -33,6 +33,7 @@ the type of tracing information to display.
 | \                          | `profile_exec`      | primitive execution timings                       |
 | \                          | `profile`           | primitive creation and execution timings          |
 | \                          | `dispatch`          | primitive dispatching information                 |
+| \                          | `trace`             | creation and execution trace markers              |
 | \                          | `all`               | enables all above flags but `none`                |
 | \                          | `debuginfo=<level>` | enables internal debug printing (for developers)  |
 | `ONEDNN_VERBOSE_TIMESTAMP` | **0**               | **display timestamps disabled (default)**         |
@@ -178,6 +179,48 @@ created while `profile_exec` is enabled; enabling it later with
 @ref dnnl::set_verbose falls back to host-measured times for existing streams.
 For the asynchronous threadpool, it can be enabled or disabled at any time.
 
+### Identifying a crashing primitive with `trace` markers
+
+`ONEDNN_VERBOSE=trace` prints start and end trace markers around each
+primitive creation and execution, compiled partition execution, and
+`dnnl_*gemm` call. For the graph API, partition compilation is not traced.
+Instrumented failure return paths also print an end marker. A start marker
+without a matching end marker is a candidate for a crash or hang, but does not
+by itself identify the cause.
+
+~~~sh
+ONEDNN_VERBOSE=trace ./benchdnn --matmul 3x128x256:3x256x512
+~~~
+
+This produces the following output (shortened for brevity):
+
+~~~sh
+onednn_verbose,v1,primitive,create:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,start_id:1
+onednn_verbose,v1,primitive,create:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,end_id:1
+onednn_verbose,v1,primitive,exec:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,start_id:2
+onednn_verbose,v1,primitive,exec:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,end_id:2
+~~~
+
+The start and end markers of the same call share a trace ID (`start_id:<id>`
+and `end_id:<id>`). With `ONEDNN_VERBOSE=trace,profile`, the profile record of
+a traced call carries the same trace ID before the time, e.g.
+`onednn_verbose,v1,primitive,exec,<...>,trace_id:2,0.0151367`, so it can be
+matched to the markers of its call even when concurrent calls interleave.
+
+For crash and hang investigation, prefer `ONEDNN_VERBOSE=trace` without
+profiling. On the blocking path, streams are waited before and after execution
+where supported, so the earliest unmatched start can help narrow down the
+culprit on a single in-order stream. The wait can serialize execution, add
+overhead, and hide timing-dependent issues.
+
+With asynchronous verbose profiling, the profiler emits the end marker when
+it detects completion in a post-execution poll or during profiler destruction.
+A stream wait does not poll the profiler, so a completed call can remain
+unmatched and its start can precede that of a hung call. Even on the blocking
+path, concurrent calls, multiple or out-of-order streams, unsupported waits,
+or interrupted logging can make attribution ambiguous. Markers do not identify
+the stream.
+
 ### Understanding why a given implementation is dispatched
 
 When performance is lower than expected, it is usually likely due to
@@ -261,7 +304,8 @@ line from left to right:
   this number represents amount of milliseconds since the last system start.
 * API kind: `primitive|graph|common` for API information
 * operation: `exec|create:<cache_hit|cache_miss|kernel_cache_hit|persistent_cache_hit|nested_primitive_cache_hit|compiled_partition_cache_hit>` for
-  profiling information, `error|check|dispatch` for other information.
+  profiling information, `error|warn|check|dispatch` for other information,
+  `create:trace|exec:trace` for trace markers.
 * engine kind: `cpu` or `gpu` (`cpu2gpu` or `gpu2cpu` for cross-engine reorder)
 * primitive name: `convolution`, `reorder`, `sum`, etc
 * primitive implementation
@@ -270,7 +314,11 @@ line from left to right:
 * primitive attributes
 * auxiliary information like algorithm name or number of inputs
 * a problem description in [benchdnn format](@ref dev_guide_benchdnn)
-* execution time in milliseconds
+* trace ID of the call in the form `trace_id:<id>` (profiling records of
+  traced calls only)
+* execution time in milliseconds (profiling records only)
+* trace ID in the form `<start|end>_id:<id>` (trace markers only), shared by
+  the start and end markers of the same call
 
 The information about a particular operation tensors has the following format:
 `tensor_name`_`data_type`:`properties`:`format_kind`:`format_tag`:`strides`:`extra_flags`,

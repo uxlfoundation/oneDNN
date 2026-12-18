@@ -170,20 +170,25 @@ struct compute_path_conf_t {
 // A stage of the output path. Each one acts on the complete sum, so it runs
 // only on a post-ops call.
 //
-//   src_wei_scale       - multiplies by the common source scale times the
-//                         common weights scale
-//   src_wei_scale_per_n - multiplies by the common source scale times the
-//                         weights scale of each output column
-//   bias                - adds the bias of each output column
-//   injector_postops    - applies the attribute post-ops (eltwise, binary, sum)
-//                         through the post-ops injector
-//   dst_scale           - multiplies by the common destination scale
+//   src_wei_scale            - multiplies by the common source scale times
+//                              the common weights scale
+//   src_wei_scale_per_n      - multiplies by the common source scale times
+//                              the weights scale of each output column
+//   src_wei_scale_bias       - `src_wei_scale` and `bias` with one
+//                              multiply-add
+//   src_wei_scale_per_n_bias - `src_wei_scale_per_n` and `bias` with one
+//                              multiply-add
+//   bias                     - adds the bias of each output column
+//   injector_postops         - applies the attribute post-ops (eltwise,
+//                              binary, sum) through the post-ops injector
+//   dst_scale                - multiplies by the common destination scale
 //
-// A scale the call does not have counts as 1 in `src_wei_scale` and
-// `src_wei_scale_per_n`.
+// A scale the call does not have counts as 1 in the `src_wei_scale*` stages.
 enum class output_stage_t {
     src_wei_scale,
     src_wei_scale_per_n,
+    src_wei_scale_bias,
+    src_wei_scale_per_n_bias,
     bias,
     injector_postops,
     dst_scale,
@@ -249,6 +254,27 @@ struct store_conf_t {
 
     bool has_stage(output_stage_t stage) const {
         return std::find(stages.begin(), stages.end(), stage) != stages.end();
+    }
+
+    // True if a stage reads the source and weights scales the call has.
+    bool reads_src_wei_scales() const {
+        return has_stage(output_stage_t::src_wei_scale)
+                || has_stage(output_stage_t::src_wei_scale_per_n)
+                || has_stage(output_stage_t::src_wei_scale_bias)
+                || has_stage(output_stage_t::src_wei_scale_per_n_bias);
+    }
+
+    // True if a stage reads the weights scale of each output column.
+    bool reads_per_n_wei_scale() const {
+        return has_stage(output_stage_t::src_wei_scale_per_n)
+                || has_stage(output_stage_t::src_wei_scale_per_n_bias);
+    }
+
+    // True if a stage reads the bias.
+    bool reads_bias() const {
+        return has_stage(output_stage_t::bias)
+                || has_stage(output_stage_t::src_wei_scale_bias)
+                || has_stage(output_stage_t::src_wei_scale_per_n_bias);
     }
 };
 
@@ -318,7 +344,7 @@ struct conf_t {
     int dt_sz_d() const { return (int)types::data_type_size(output.dt_d); }
     int dt_sz_bias() const {
         const store_conf_t &store_cfg = nest_with_post_ops.store;
-        return store_cfg.has_stage(output_stage_t::bias)
+        return store_cfg.reads_bias()
                 ? (int)types::data_type_size(output.dt_bias)
                 : 0;
     }
@@ -326,7 +352,7 @@ struct conf_t {
     // which is never indexed.
     int dt_sz_wei_scales() const {
         const store_conf_t &store_cfg = nest_with_post_ops.store;
-        return store_cfg.has_stage(output_stage_t::src_wei_scale_per_n)
+        return store_cfg.reads_per_n_wei_scale()
                 ? (int)types::data_type_size(output.dt_wei_scales)
                 : 0;
     }

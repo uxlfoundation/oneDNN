@@ -105,8 +105,7 @@ public:
                 dsl_assert(si.promote_to_dpasw == di.promote_to_dpasw)
                         << "Both send and dpas must be updated.";
                 if (di.update_applied) {
-                    stub("Can it happen?");
-                    continue;
+                    unexpected("DPAS instruction updated more than once.");
                 }
                 auto new_call = di.new_call;
                 new_call = substitute(new_call, dpas_t::arg_src2(new_call),
@@ -227,14 +226,14 @@ private:
     send_info_t &find_send_info(const stmt_t &s) {
         for (auto &si : send_infos_)
             if (si.call.is_same(s)) return si;
-        stub();
+        unexpected("Missing send information in DPASW transformation.");
         return send_infos_.front();
     }
 
     dpas_info_t &find_dpas_info(const stmt_t &s) {
         for (auto &si : dpas_infos_)
             if (si.call.is_same(s)) return si;
-        stub();
+        unexpected("Missing DPAS information in DPASW transformation.");
         return dpas_infos_.front();
     }
     static bool is_send(const stmt_t &s, send_info_t &info) {

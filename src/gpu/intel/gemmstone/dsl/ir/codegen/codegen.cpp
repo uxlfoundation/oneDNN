@@ -71,7 +71,7 @@ inline ngen::ConditionModifier cmp_op_to_ngen(op_kind_t op_kind) {
         case op_kind_t::_gt: return ngen::ConditionModifier::gt;
         case op_kind_t::_le: return ngen::ConditionModifier::le;
         case op_kind_t::_lt: return ngen::ConditionModifier::lt;
-        default: stub();
+        default: unexpected("Invalid comparison operator.");
     }
     return ngen::ConditionModifier::none;
 }
@@ -1068,7 +1068,7 @@ public:
         // - All boolean values in IR must be expressed by shuffle_t objects
         // - _visit(shuffle_t *) must properly handle vector of booleans -> flag
         //   register lowering
-        stub();
+        unexpected("Scalar Boolean reached nGEN lowering.");
     }
 
     void _visit(const cast_t &obj) override {
@@ -1284,7 +1284,7 @@ public:
                         src0_op.reg_data(), src1_op.reg_data(),
                         src2_op.reg_data());
                 break;
-            default: stub();
+            default: unexpected("Invalid ternary operator in nGEN lowering.");
         }
         bind(obj, dst_op);
     }

@@ -1667,7 +1667,8 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
 
     ls.analyze();
 
-    if (ls.getUnroll() != unrollK) stub();  // Auto-calculated unroll should match unrollK from strategy.
+    if (ls.getUnroll() != unrollK)
+        unexpected("Auto-calculated unroll should match unrollK from strategy.");
 
     // Prepare to save off loops for periodic barriers, if needed.
     Subregister outerK;

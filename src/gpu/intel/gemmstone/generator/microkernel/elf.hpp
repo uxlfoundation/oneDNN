@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "gemmstone/config.hpp"
+#include "internal/utils.hpp"
 
 GEMMSTONE_NAMESPACE_START
 namespace microkernel {
@@ -119,7 +120,7 @@ inline bool isZebin(const std::vector<uint8_t> &binary) {
 }
 
 inline FileHeader fileHeader(const std::vector<uint8_t> &binary) {
-    if (!isZebin(binary)) throw std::runtime_error("Invalid zebin file header");
+    if (!isZebin(binary)) unexpected("Invalid zebin file header");
     FileHeader header;
     std::memcpy(&header, binary.data(), sizeof(header));
     return header;
@@ -128,7 +129,7 @@ inline FileHeader fileHeader(const std::vector<uint8_t> &binary) {
 inline void storeFileHeader(
         std::vector<uint8_t> &binary, const FileHeader &header) {
     if (binary.size() < sizeof(header))
-        throw std::runtime_error("Invalid zebin file header");
+        unexpected("Invalid zebin file header");
     std::memcpy(binary.data(), &header, sizeof(header));
 }
 
@@ -146,7 +147,7 @@ inline SectionHeader sectionHeader(
         const std::vector<uint8_t> &binary, std::size_t index) {
     auto header = fileHeader(binary);
     if (index >= header.sectionCount)
-        throw std::runtime_error("Invalid zebin section index");
+        unexpected("Invalid zebin section index");
     SectionHeader section;
     std::memcpy(&section,
             binary.data() + header.sectionTableOff
@@ -159,7 +160,7 @@ inline void storeSectionHeaders(std::vector<uint8_t> &binary,
         const std::vector<SectionHeader> &sections) {
     auto header = fileHeader(binary);
     if (sections.size() != header.sectionCount)
-        throw std::runtime_error("Invalid zebin section table");
+        unexpected("Invalid zebin section table");
     if (!sections.empty())
         std::memcpy(binary.data() + header.sectionTableOff, sections.data(),
                 sections.size() * sizeof(SectionHeader));
@@ -177,7 +178,7 @@ inline const char *elfString(const std::vector<uint8_t> &binary,
     if (!sectionInBounds(binary, strings) || offset >= strings.size
             || !std::memchr(binary.data() + strings.offset + offset, 0,
                     strings.size - offset))
-        throw std::runtime_error("Invalid zebin string table entry");
+        unexpected("Invalid zebin string table entry");
     return reinterpret_cast<const char *>(
             binary.data() + strings.offset + offset);
 }
@@ -194,7 +195,7 @@ std::vector<T> sectionEntries(
     auto section = sectionHeader(binary, index);
     if (section.entrySize != sizeof(T) || section.size % sizeof(T) != 0
             || !sectionInBounds(binary, section))
-        throw std::runtime_error("Invalid zebin section entries");
+        unexpected("Invalid zebin section entries");
     std::vector<T> entries(section.size / sizeof(T));
     if (!entries.empty())
         std::memcpy(entries.data(), binary.data() + section.offset,
@@ -208,7 +209,7 @@ void storeSectionEntries(std::vector<uint8_t> &binary, std::size_t index,
     auto section = sectionHeader(binary, index);
     if (section.size != entries.size() * sizeof(T)
             || !sectionInBounds(binary, section))
-        throw std::runtime_error("Invalid zebin section entries");
+        unexpected("Invalid zebin section entries");
     if (!entries.empty())
         std::memcpy(binary.data() + section.offset, entries.data(),
                 section.size);
@@ -222,10 +223,10 @@ inline void spliceSection(std::vector<uint8_t> &binary, std::size_t s,
     auto fheader = fileHeader(binary);
     auto sheaders = sectionHeaders(binary);
     if (s >= sheaders.size())
-        throw std::runtime_error("Invalid zebin section index");
+        unexpected("Invalid zebin section index");
     if (!sectionInBounds(binary, sheaders[s]) || offset > sheaders[s].size
             || removed > sheaders[s].size - offset)
-        throw std::runtime_error("Invalid zebin section splice");
+        unexpected("Invalid zebin section splice");
     auto start = sheaders[s].offset + offset;
     auto end = start + removed;
     auto sizeAdjust = int64_t(count) - int64_t(removed);

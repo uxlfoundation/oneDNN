@@ -167,7 +167,7 @@ int type_t::size() const {
         case kind_t::qword: return 8;
         case kind_t::oword: return 16;
         case kind_t::hword: return 32;
-        default: stub();
+        default: unexpected("Cannot compute size for an invalid DSL type.");
     }
     return 0;
 }
@@ -186,7 +186,9 @@ int type_t::mantissa_bits() const {
         case kind_t::bf8: return 2;
         case kind_t::f4_e2m1: return 1;
         case kind_t::e8m0: return 0;
-        default: stub();
+        default:
+            unexpected(
+                    "Unhandled floating-point type in mantissa calculation.");
     }
     return 0;
 }

@@ -200,8 +200,8 @@ private:
     status_t execute_m_axis(const exec_ctx_t &ctx) const;
     // Creates the kernels of the first microkernel candidate whose kernels
     // can be created, storing the candidate in conf.ukernel
-    bool select_ukernel(impl::engine_t *engine, grouped_micro_params_t &conf,
-            compute::kernel_bundle_t &bundle);
+    status_t select_ukernel(impl::engine_t *engine,
+            grouped_micro_params_t &conf, compute::kernel_bundle_t &bundle);
 
     // Classification of each post-op entry
     std::array<po_kind_t, 3> po_chain

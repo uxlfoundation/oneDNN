@@ -162,7 +162,7 @@ RegData CopyOperand::ngen() const
 {
     if (kind == Null)
         return ngen::NullRegister().sub(offset, type)(stride);
-    if (kind != GRF || temp) stub("Invalid operation");
+    if (kind != GRF || temp) unexpected("Expected a non-temporary GRF operand.");
 
     auto sub = ngen::GRF(grf).sub(offset, type);
     RegData rd;
@@ -179,7 +179,7 @@ RegData CopyOperand::ngen() const
 // Convert an immediate CopyOperand to an nGEN object.
 Immediate CopyOperand::ngenImmediate() const
 {
-    if (kind != Immediate) stub("Invalid operation");
+    if (kind != Immediate) unexpected("Expected an immediate operand.");
     ngen::Immediate imm = value;
     imm.setType(type);
     return imm;
@@ -188,7 +188,7 @@ Immediate CopyOperand::ngenImmediate() const
 // Convert a flag CopyOperand to an nGEN object.
 FlagRegister CopyOperand::ngenFlag() const
 {
-    if (kind != Flag || temp) stub("Invalid operation");
+    if (kind != Flag || temp) unexpected("Expected a non-temporary flag operand.");
     auto flag = FlagRegister::createFromIndex(grf + (offset >> 4));
     flag.setType(type);
     if (neg) flag = ~flag;
@@ -3011,7 +3011,7 @@ void CopyPlan::checkNoSubbytes()
         if ((is4(i.dst.type) && i.op != Opcode::dnscl) || is4(i.src0.type) || is4(i.src1.type) || is4(i.src2.type)
             || isInt2(i.dst.type) || isInt2(i.src0.type) || isInt2(i.src1.type) || isInt2(i.src2.type)
             || isInt3(i.dst.type) || isInt3(i.src0.type) || isInt3(i.src1.type) || isInt3(i.src2.type))
-            stub("Unexpected sub-byte type");
+            unexpected("Unexpected sub-byte type in legalized copy plan.");
 }
 
 // Pass to legalize SIMD lengths.

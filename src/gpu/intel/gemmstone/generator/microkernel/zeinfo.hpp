@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "gemmstone/config.hpp"
+#include "internal/utils.hpp"
 
 GEMMSTONE_NAMESPACE_START
 namespace microkernel {
@@ -71,7 +72,7 @@ public:
         friend class ZeInfo;
 
         void check() const {
-            if (!present) throw std::runtime_error(".ze_info has no " + path);
+            if (!present) unexpected(".ze_info has no " + path);
         }
 
         T v {};

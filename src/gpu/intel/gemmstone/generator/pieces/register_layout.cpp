@@ -1293,7 +1293,7 @@ int RegisterBlock::addrGRFs(const MatrixAddressing &atype, const MatrixAddressin
         case AccessType::Block2DVNNI:
             return 1;
     }
-    stub("Invalid addressing.");
+    unexpected("Invalid access type in RegisterBlock::addrGRFs.");
 }
 
 /**************************/

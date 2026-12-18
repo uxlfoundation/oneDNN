@@ -452,14 +452,22 @@ bool GEMMSelector::finish(const kcatalog::Entry *entry, GEMMCandidate &candidate
     /* Allow caller to adjust strategy further */
     if (strategyAdjuster) strategyAdjuster(strategy);
 
-    try {
-        strategy.preflight(hw, problem);
-    } catch (const std::runtime_error &ex) {
-        if (getVerbose(gemmstone::GEMMVerbose::DebugInfo) >= 2) {
+    auto reject = [&](const std::exception &ex) {
+        if (getVerbose(gemmstone::GEMMVerbose::DebugInfo) >= 4) {
             std::cout << "preflight failed(" << ex.what() << "):"
                       << strategyToString(hw, problem, strategy) << std::endl;
         }
         return false;
+    };
+
+    try {
+        strategy.preflight(hw, problem);
+    } catch (const unexpected_exception &) {
+        throw;
+    } catch (const gemmstone_error &ex) {
+        return reject(ex);
+    } catch (const ngen::out_of_registers_exception &ex) {
+        return reject(ex);
     }
 
     /* Update problem from strategy */
@@ -501,7 +509,7 @@ static Package generatePackage(const GEMMOptions &options, HostPayload host, HWI
         REG_XE2_ISA(ARCH_DISPATCH(Xe2))
         REG_XE3_ISA(ARCH_DISPATCH(Xe3))
         REG_XE3P_ISA(ARCH_DISPATCH(Xe3p))
-        default: throw std::runtime_error("Unsupported architecture");
+        default: unexpected("Unsupported architecture");
     }
     #undef ARCH_DISPATCH
 }
@@ -533,19 +541,25 @@ Package selectGEMM(const GEMMOptions &options, HostPayload host, HWInformation h
     GEMMSelector selector(effOptions, host, hwInfo, sizes, problem, reqs, strategyAdjuster);
 
     GEMMCandidate candidate;
+    auto logFailure = [&](const std::exception &ex) {
+        if (getVerbose(gemmstone::GEMMVerbose::DebugInfo) >= 4) {
+            auto hw = getCore(npack::decodeHWIPVersion(hwInfo.gmdid).family);
+            std::cout << "strategy failed(" << ex.what() << "):"
+                      << strategyToString(hw, candidate.problem, candidate.strategy) << std::endl;
+        }
+    };
     while (selector.next(candidate)) {
         try {
             return generatePackage(options, host, hwInfo, candidate, transC);
-        } catch (const std::runtime_error &ex) {
-            /* Try next strategy */
-            if (getVerbose(gemmstone::GEMMVerbose::DebugInfo) >= 2) {
-                auto hw = getCore(npack::decodeHWIPVersion(hwInfo.gmdid).family);
-                std::cout << "strategy failed(" << ex.what() << "):"
-                          << strategyToString(hw, candidate.problem, candidate.strategy) << std::endl;
-            }
+        } catch (const unexpected_exception &) {
+            throw;
+        } catch (const gemmstone_error &ex) {
+            logFailure(ex);
+        } catch (const ngen::out_of_registers_exception &ex) {
+            logFailure(ex);
         }
     }
-    throw std::runtime_error("No matching kernel");
+    stub("No matching kernel");
 }
 
 Package selectGEMM(const GEMMOptions &options, HWInformation hwInfo, SizeParams sizes,

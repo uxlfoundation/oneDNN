@@ -189,7 +189,7 @@ public:
         if (get_grf_buf_index() + end_off >= reg_buf_->regs()) {
             if (verify_access) {
                 dsl_error() << "Invalid access";
-                throw std::runtime_error("Internal error");
+                unexpected("Internal error");
             }
             return false;
         }
@@ -313,7 +313,7 @@ private:
         for (int i = 0; i < reg_buf_->regs(); i++) {
             if (reg_buf_->base(i) == rd_.getBase()) return i;
         }
-        stub();
+        unexpected("Register is not in its register buffer.");
         return -1;
     }
 

@@ -318,20 +318,46 @@ status_t dnnl_graph_compiled_partition_execute_v2(
         outs.emplace_back(**(outputs + i));
     }
 
-    if (get_verbose(dnnl::impl::verbose_t::exec_profile,
-                dnnl::impl::component_t::graph)) {
-        const bool block_on_wait = stream->is_syncable();
-        if (block_on_wait) stream->wait();
-        double start_ms = dnnl::impl::get_msec();
+    const bool trace_enabled = get_verbose(
+            dnnl::impl::verbose_t::trace, dnnl::impl::component_t::graph);
+    const bool profile_enabled
+            = get_verbose(dnnl::impl::verbose_t::exec_profile,
+                    dnnl::impl::component_t::graph);
+    // Trace and profiling both wait so that the end trace marker and the
+    // profile record follow completion.
+    const bool block_on_wait = stream->is_syncable();
+
+    if (!trace_enabled && !profile_enabled) {
         CHECK(compiled_partition->execute(stream, ins, outs, scratchpad));
-        if (block_on_wait) stream->wait();
-        double duration_ms = dnnl::impl::get_msec() - start_ms;
-        auto info = compiled_partition->exec_info(scratchpad != nullptr);
-        VPROF(start_ms, graph, exec, VERBOSE_profile, info.c_str(),
-                duration_ms);
-    } else {
-        CHECK(compiled_partition->execute(stream, ins, outs, scratchpad));
+        return status::success;
     }
+
+    if (block_on_wait) stream->wait();
+    const auto info = compiled_partition->exec_info(scratchpad != nullptr);
+    const uint64_t trace_id
+            = trace_enabled ? dnnl::impl::verbose_t::next_trace_id() : 0;
+
+    if (trace_enabled) VTRACE(start, graph, exec, trace_id, info.c_str());
+    // Taken after the start trace marker so that computing the partition
+    // info and printing the marker are not included in the profiled time.
+    const double start_ms = dnnl::impl::get_msec();
+
+    // The end trace marker is printed on every return path, so that an
+    // unmatched start trace marker only indicates a crash or a hang.
+    const status_t exec_status
+            = compiled_partition->execute(stream, ins, outs, scratchpad);
+    if (exec_status != status::success) {
+        if (trace_enabled) VTRACE(end, graph, exec, trace_id, info.c_str());
+        return exec_status;
+    }
+
+    if (block_on_wait) stream->wait();
+    if (profile_enabled) {
+        const double duration_ms = dnnl::impl::get_msec() - start_ms;
+        VPROF_TRACE(start_ms, graph, exec, VERBOSE_profile, info.c_str(),
+                trace_id, duration_ms);
+    }
+    if (trace_enabled) VTRACE(end, graph, exec, trace_id, info.c_str());
     return status::success;
 }
 
@@ -371,40 +397,69 @@ status_t dnnl_graph_sycl_interop_compiled_partition_execute_v2(
     for (size_t i = 0; i < num_outputs; ++i) {
         outs.emplace_back(**(outputs + i));
     }
-    if (get_verbose(dnnl::impl::verbose_t::exec_profile,
-                dnnl::impl::component_t::graph)) {
-        bool use_profiler = stream->is_verbose_profiler_enabled();
-        if (!use_profiler) stream->wait();
-        double start_ms = dnnl::impl::get_msec();
+
+    const bool trace_enabled = get_verbose(
+            dnnl::impl::verbose_t::trace, dnnl::impl::component_t::graph);
+    const bool profile_enabled
+            = get_verbose(dnnl::impl::verbose_t::exec_profile,
+                    dnnl::impl::component_t::graph);
+    // Unless the asynchronous verbose profiler is used, trace and profiling
+    // both wait so that the end trace marker and the profile record follow
+    // completion.
+    const bool block_on_wait = !stream->is_verbose_profiler_enabled();
+
+    if (trace_enabled || profile_enabled) {
+        if (block_on_wait) stream->wait();
+        const auto info = compiled_partition->exec_info(scratchpad != nullptr);
+        const uint64_t trace_id
+                = trace_enabled ? dnnl::impl::verbose_t::next_trace_id() : 0;
+        if (trace_enabled) VTRACE(start, graph, exec, trace_id, info.c_str());
+        // Taken after the start trace marker so that computing the partition
+        // info and printing the marker are not included in the profiled time.
+        const double start_ms = dnnl::impl::get_msec();
+
+        // The end trace marker is printed on every return path, so that an
+        // unmatched start trace marker only indicates a crash or a hang.
+        status_t exec_status = status::success;
         if (deps != nullptr) {
             const auto &sycl_deps = *(const std::vector<::sycl::event> *)deps;
-            CHECK(compiled_partition->execute_sycl(stream, ins, outs,
+            exec_status = compiled_partition->execute_sycl(stream, ins, outs,
                     scratchpad, sycl_deps,
-                    static_cast<::sycl::event *>(sycl_event)));
+                    static_cast<::sycl::event *>(sycl_event));
         } else {
-            CHECK(compiled_partition->execute_sycl(stream, ins, outs,
-                    scratchpad, {}, static_cast<::sycl::event *>(sycl_event)));
+            exec_status = compiled_partition->execute_sycl(stream, ins, outs,
+                    scratchpad, {}, static_cast<::sycl::event *>(sycl_event));
         }
-        auto info = compiled_partition->exec_info(scratchpad != nullptr);
-        if (!use_profiler) {
-            stream->wait();
-            double duration_ms = dnnl::impl::get_msec() - start_ms;
-            VPROF(start_ms, graph, exec, VERBOSE_profile, info.c_str(),
-                    duration_ms);
+        if (exec_status != status::success) {
+            if (trace_enabled) VTRACE(end, graph, exec, trace_id, info.c_str());
+            return exec_status;
+        }
+
+        if (stream->is_verbose_profiler_enabled()) {
+            exec_status = stream->run_verbose_profiler(info, start_ms,
+                    static_cast<uint64_t>(dnnl::impl::component_t::graph),
+                    trace_id);
+            if (exec_status != status::success) {
+                if (trace_enabled)
+                    VTRACE(end, graph, exec, trace_id, info.c_str());
+                return exec_status;
+            }
         } else {
-            CHECK(stream->run_verbose_profiler(info, start_ms,
-                    static_cast<uint64_t>(dnnl::impl::component_t::graph)));
+            if (block_on_wait) stream->wait();
+            if (profile_enabled) {
+                const double duration_ms = dnnl::impl::get_msec() - start_ms;
+                VPROF_TRACE(start_ms, graph, exec, VERBOSE_profile,
+                        info.c_str(), trace_id, duration_ms);
+            }
+            if (trace_enabled) VTRACE(end, graph, exec, trace_id, info.c_str());
         }
+    } else if (deps != nullptr) {
+        const auto &sycl_deps = *(const std::vector<::sycl::event> *)deps;
+        CHECK(compiled_partition->execute_sycl(stream, ins, outs, scratchpad,
+                sycl_deps, static_cast<::sycl::event *>(sycl_event)));
     } else {
-        if (deps != nullptr) {
-            const auto &sycl_deps = *(const std::vector<::sycl::event> *)deps;
-            CHECK(compiled_partition->execute_sycl(stream, ins, outs,
-                    scratchpad, sycl_deps,
-                    static_cast<::sycl::event *>(sycl_event)));
-        } else {
-            CHECK(compiled_partition->execute_sycl(stream, ins, outs,
-                    scratchpad, {}, static_cast<::sycl::event *>(sycl_event)));
-        }
+        CHECK(compiled_partition->execute_sycl(stream, ins, outs, scratchpad,
+                {}, static_cast<::sycl::event *>(sycl_event)));
     }
 
     return status::success;
@@ -466,31 +521,59 @@ status_t dnnl_graph_ocl_interop_compiled_partition_execute_v2(
     }
 
     ocl_event_t ret_event;
+    const bool trace_enabled = get_verbose(
+            dnnl::impl::verbose_t::trace, dnnl::impl::component_t::graph);
+    const bool profile_enabled
+            = get_verbose(dnnl::impl::verbose_t::exec_profile,
+                    dnnl::impl::component_t::graph);
+    // Unless the asynchronous verbose profiler is used, trace and profiling
+    // both wait so that the end trace marker and the profile record follow
+    // completion.
+    const bool block_on_wait = !stream->is_verbose_profiler_enabled();
 
-    if (get_verbose(dnnl::impl::verbose_t::exec_profile,
-                dnnl::impl::component_t::graph)) {
-        bool use_profiler = stream->is_verbose_profiler_enabled();
-        if (!use_profiler) stream->wait();
-        double start_ms = dnnl::impl::get_msec();
+    if (!trace_enabled && !profile_enabled) {
         CHECK(compiled_partition->execute_ocl(
                 stream, ins, outs, scratchpad, wrapped_deps, ret_event));
-        // Transfer ownership to caller.
         if (ocl_event) *ocl_event = ret_event.release();
-        auto info = compiled_partition->exec_info(scratchpad != nullptr);
-        if (!use_profiler) {
-            stream->wait();
-            double duration_ms = dnnl::impl::get_msec() - start_ms;
-            VPROF(start_ms, graph, exec, VERBOSE_profile, info.c_str(),
-                    duration_ms);
-        } else {
-            CHECK(stream->run_verbose_profiler(info, start_ms,
-                    static_cast<uint64_t>(dnnl::impl::component_t::graph)));
+        return status::success;
+    }
+
+    if (block_on_wait) stream->wait();
+    const auto info = compiled_partition->exec_info(scratchpad != nullptr);
+    const uint64_t trace_id
+            = trace_enabled ? dnnl::impl::verbose_t::next_trace_id() : 0;
+    if (trace_enabled) VTRACE(start, graph, exec, trace_id, info.c_str());
+    // Taken after the start trace marker so that computing the partition
+    // info and printing the marker are not included in the profiled time.
+    const double start_ms = dnnl::impl::get_msec();
+
+    // The end trace marker is printed on every return path, so that an
+    // unmatched start trace marker only indicates a crash or a hang.
+    status_t exec_status = compiled_partition->execute_ocl(
+            stream, ins, outs, scratchpad, wrapped_deps, ret_event);
+    if (exec_status != status::success) {
+        if (trace_enabled) VTRACE(end, graph, exec, trace_id, info.c_str());
+        return exec_status;
+    }
+    // Transfer ownership to caller.
+    if (ocl_event) *ocl_event = ret_event.release();
+
+    if (stream->is_verbose_profiler_enabled()) {
+        exec_status = stream->run_verbose_profiler(info, start_ms,
+                static_cast<uint64_t>(dnnl::impl::component_t::graph),
+                trace_id);
+        if (exec_status != status::success) {
+            if (trace_enabled) VTRACE(end, graph, exec, trace_id, info.c_str());
+            return exec_status;
         }
     } else {
-        CHECK(compiled_partition->execute_ocl(
-                stream, ins, outs, scratchpad, wrapped_deps, ret_event));
-        // Transfer ownership to caller.
-        if (ocl_event) *ocl_event = ret_event.release();
+        if (block_on_wait) stream->wait();
+        if (profile_enabled) {
+            const double duration_ms = dnnl::impl::get_msec() - start_ms;
+            VPROF_TRACE(start_ms, graph, exec, VERBOSE_profile, info.c_str(),
+                    trace_id, duration_ms);
+        }
+        if (trace_enabled) VTRACE(end, graph, exec, trace_id, info.c_str());
     }
 
     return status::success;

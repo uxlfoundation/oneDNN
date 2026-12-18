@@ -295,6 +295,15 @@ void emit(backend_t &be, const ir_t &ir, const reg_alloc_result_t &alloc,
                 if (spilled(op.dst)) spill_store(op.dst, d);
                 break;
             }
+            case op_kind_t::vfma: { // dst is one of the sources
+                int a = vec_use(op.s0);
+                int b = vec_use(op.s1);
+                int c = vec_use(op.s2);
+                int d = reg_of(op.dst);
+                be.vfma(d, a, b, c, dt_of(op.dst));
+                if (spilled(op.dst)) spill_store(op.dst, d);
+                break;
+            }
             case op_kind_t::vadd: { // rmw: reads and writes dst
                 int d = vec_use(op.dst);
                 int s = vec_use(op.s0);

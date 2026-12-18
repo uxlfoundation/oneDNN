@@ -57,7 +57,7 @@ struct deserialized_lt_t {
 
     logical_tensor::property_type get_property_type() const;
 
-    logical_tensor create() const;
+    logical_tensor create(bool hide_dims = false) const;
 
     void load(utils::json::json_reader_t *reader);
     // Outputs the information about lt from operator<< into a string.
@@ -79,7 +79,7 @@ struct deserialized_op_t {
     std::vector<deserialized_lt_t> in_lts_;
     std::vector<deserialized_lt_t> out_lts_;
 
-    op create() const;
+    op create(const std::unordered_set<size_t> &hidden_dims_ids) const;
 
     dnnl_driver_t opkind2driver() const;
 

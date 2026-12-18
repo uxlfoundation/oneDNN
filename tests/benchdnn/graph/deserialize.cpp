@@ -109,13 +109,19 @@ logical_tensor::property_type deserialized_lt_t::get_property_type() const {
     }
 }
 
-logical_tensor deserialized_lt_t::create() const {
+logical_tensor deserialized_lt_t::create(bool hide_dims) const {
+    // The rank and strides stay known: the library takes user strides as is,
+    // so the graph and reference memories keep a common layout, while dims
+    // come only from the library shape inference.
+    const logical_tensor::dims dims = hide_dims
+            ? logical_tensor::dims(shape_.size(), DNNL_GRAPH_UNKNOWN_DIM)
+            : shape_;
     if (layout_type_ == "any") {
-        return logical_tensor(id_, get_data_type(), shape_,
+        return logical_tensor(id_, get_data_type(), dims,
                 logical_tensor::layout_type::any, get_property_type());
     } else {
         return logical_tensor(
-                id_, get_data_type(), shape_, stride_, get_property_type());
+                id_, get_data_type(), dims, stride_, get_property_type());
     }
 }
 
@@ -147,7 +153,8 @@ void deserialized_op_t::load(utils::json::json_reader_t *reader) {
     helper.read_fields(reader);
 }
 
-op deserialized_op_t::create() const {
+op deserialized_op_t::create(
+        const std::unordered_set<size_t> &hidden_dims_ids) const {
     op aop(id_, opstr2kind(kind_), name_);
     for (auto it = attrs_.begin(); it != attrs_.end(); ++it) {
         const auto &attr = attrstr2kind(it->first);
@@ -175,10 +182,10 @@ op deserialized_op_t::create() const {
     }
 
     for (const auto &lt : in_lts_) {
-        aop.add_input(lt.create());
+        aop.add_input(lt.create(hidden_dims_ids.count(lt.id_) > 0));
     }
     for (const auto &lt : out_lts_) {
-        aop.add_output(lt.create());
+        aop.add_output(lt.create(hidden_dims_ids.count(lt.id_) > 0));
     }
 
     return aop;
@@ -685,11 +692,22 @@ int deserialized_graph_t::to_graph(dnnl::graph::graph &g,
             fpmath_mode.apply_to_int_);
     g.set_deterministic(deterministic);
 
+    // Graph inputs carry user shapes, while the rest are left for the library
+    // shape inference to validate it against the benchdnn one. `Wildcard`
+    // outputs keep their dims as the library can't infer them.
+    std::unordered_set<size_t> hidden_dims_ids;
+    for (const auto &aop : ops_) {
+        if (aop.kind_ == "Wildcard") continue;
+        for (const auto &lt : aop.out_lts_)
+            hidden_dims_ids.insert(lt.id_);
+    }
+
     for (const auto &aop : ops_) {
         // `NEED_CLEANUP` keeps control here to report the op the library
         // rejected: the library names neither the op nor the reason in the
         // error, and the reason is only available through its verbose.
-        DNN_GRAPH_SAFE(g.add_op(aop.create()), (WARN | NEED_CLEANUP), res);
+        DNN_GRAPH_SAFE(g.add_op(aop.create(hidden_dims_ids)),
+                (WARN | NEED_CLEANUP), res);
         if (res->state == UNTESTED) continue;
         // A skip is not an error and is already reported by the macro.
         if (res->state == SKIPPED) return FAIL;

@@ -2648,11 +2648,27 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
             weights_d.dims(), dst_d.dims(), bgmmc.batch_ndims, bgmmc.batch);
 
     // The vector int8 kernels subtract the wei zero points (and the s4 shift)
-    // on every brgemm call, using the sums of A over the K of the call. The
-    // zero points have the int4 data type of the weights, see the check above.
-    const bool is_wei_zp_per_call_dt_ok = bgmmc.is_wei_zp_per_n
-            && !bgmmc.is_runtime_N && bgmmc.N % 2 == 0
-            && one_of(bgmmc.wei_zp_dt, s4, u4);
+    // on every brgemm call, using the sums of A over the K of the call.
+    const bool is_wei_zp_per_call_dt_ok
+            = bm_conf_utils.is_wei_zp_per_call_dt_ok();
+
+    // For a small M the vector int8 kernels that read the int4 weights
+    // without copy B are faster than the AMX ones: leave such problems to
+    // the vector ISAs. The vector ISA next to an AMX one has s8s8 from
+    // avx10_2 on. The threshold is measured with the vector ISA on an
+    // AMX-capable CPU.
+    constexpr dim_t amx_grouped_int8_min_M = 13;
+    const bool is_int4_b_in_vector_kernel_ok
+            = bm_conf_utils.int4_b_in_vector_kernel_attrs_ok(
+                      is_superset(bgmmc.isa, avx10_2))
+            && bm_conf_utils.is_B_layout_read_by_kernel(weights_d);
+    VCONDCHECK_BG(
+            !(bgmmc.is_amx && !bgmmc.is_ace
+                    && bgmmc.with_int8_grouped_quantization
+                    && is_int4_b_in_vector_kernel_ok && !bgmmc.is_runtime_M
+                    && get_M_per_B(bgmmc) < amx_grouped_int8_min_M),
+            VERBOSE_SMALL_SHAPES);
+
     bgmmc.with_wei_zp_per_call = bgmmc.with_per_mn_compensation
             && !bgmmc.has_zero_point_a && !bgmmc.s8s8_compensation_required
             && IMPLICATION(bgmmc.has_zero_point_b, is_wei_zp_per_call_dt_ok)

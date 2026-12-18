@@ -786,7 +786,8 @@ void jit_sve_512_x8s8s32x_fwd_kernel_t::icb_loop(
         Label common_ker, end_ker;
 
         if (jcp.is_depthwise)
-            cmp(reg_oc_blocks, jcp.nb_ch - jcp.nb_ch_blocking);
+            cmp_imm(reg_oc_blocks, jcp.nb_ch - jcp.nb_ch_blocking,
+                    reg_tmp0_imm);
         else
             cmp(reg_icb, 1); // The last IC block
         b(NE, common_ker);
@@ -821,9 +822,11 @@ void jit_sve_512_x8s8s32x_fwd_kernel_t::icb_loop(
         Label common_store, end_store;
 
         if (jcp.is_depthwise)
-            cmp(reg_oc_blocks, jcp.nb_ch - jcp.nb_ch_blocking);
+            cmp_imm(reg_oc_blocks, jcp.nb_ch - jcp.nb_ch_blocking,
+                    reg_tmp0_imm);
         else
-            cmp(reg_oc_blocks, jcp.nb_oc - jcp.nb_oc_blocking);
+            cmp_imm(reg_oc_blocks, jcp.nb_oc - jcp.nb_oc_blocking,
+                    reg_tmp0_imm);
 
         b(NE, common_store);
 
@@ -1053,13 +1056,14 @@ void jit_sve_512_x8s8s32x_fwd_kernel_t::generate() {
 
         // set number of iteration for oi-loop
         if (n_oi_last_ow_block != n_oi_not_last_ow_block) {
-            cmp(reg_owb, jcp.nb_ow - 1); // last ow-block ?
+            cmp_imm(reg_owb, jcp.nb_ow - 1, reg_tmp0_imm); // last ow-block ?
             mov_imm(reg_oi, n_oi_last_ow_block);
             b(EQ, oi_loop_label);
         }
 
         if (n_oi_next_last_ow_block != n_oi_not_last_ow_block) {
-            cmp(reg_owb, jcp.nb_ow - 2); // next to last ow-block ?
+            cmp_imm(reg_owb, jcp.nb_ow - 2,
+                    reg_tmp0_imm); // next to last ow-block ?
 
             mov_imm(reg_oi, n_oi_next_last_ow_block);
             b(EQ, oi_loop_label);
@@ -1089,7 +1093,8 @@ void jit_sve_512_x8s8s32x_fwd_kernel_t::generate() {
         else
             b(EQ, end_label);
 
-        cmp(reg_owb, jcp.nb_ow - 2); // next to last ow-block ?
+        cmp_imm(reg_owb, jcp.nb_ow - 2,
+                reg_tmp0_imm); // next to last ow-block ?
         b(LT, end_label);
         if (next_last_ow_block_padded)
             b(EQ, last_oi_label);
@@ -1106,7 +1111,7 @@ void jit_sve_512_x8s8s32x_fwd_kernel_t::generate() {
         adds_imm(reg_out, reg_out, out_shift, reg_tmp0_imm);
 
         ldr(reg_owb, ptr(reg_param1, GET_OFF(owb)));
-        cmp(reg_owb, jcp.nb_ow - 1); // last ow_block?
+        cmp_imm(reg_owb, jcp.nb_ow - 1, reg_tmp0_imm); // last ow_block?
         b(LT, end_label);
 
         // ur_w tail

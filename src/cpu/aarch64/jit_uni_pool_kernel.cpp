@@ -1105,7 +1105,7 @@ void jit_uni_pool_kernel_t<isa>::generate() {
                 process_oi(ur_w, ur_bc, 0, 0, with_c_tail_processing);
                 if (no_pad_full_n_oi_iters > 1) {
                     adds(oi_iter, oi_iter, 1);
-                    cmp(oi_iter, no_pad_full_n_oi_iters);
+                    cmp_imm(oi_iter, no_pad_full_n_oi_iters, X_TMP_0);
                     b(LT, ow_loop);
                 }
             }
@@ -1134,7 +1134,7 @@ void jit_uni_pool_kernel_t<isa>::generate() {
         /* get mem address */
         ldr(tmp_gpr, ptr(reg_param, GET_OFF(b_c)));
         add(tmp_gpr, tmp_gpr, reg_nbc);
-        cmp(tmp_gpr, jpp.nb_c);
+        cmp_imm(tmp_gpr, jpp.nb_c, X_TMP_0);
         b(EQ, c_tail_processing_label);
     }
 

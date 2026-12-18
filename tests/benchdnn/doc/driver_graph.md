@@ -59,6 +59,9 @@ dimension of the supplied shape; the remaining dimensions and layout come from
 Overrides the shape or layout of graph boundary tensors. Despite the option
 name, both graph inputs and graph outputs may be named; internal tensors may
 not. Internal and unspecified output shapes are inferred after rewriting.
+The library receives only graph input shapes; the shapes it infers for the
+outputs of each partition must match the benchdnn ones, otherwise the test
+fails. Layouts of all tensors are passed to the library as is.
 Graph inputs and outputs are taken after `--op-kind` removals: a shape set for a
 tensor that removals leave out of the graph is ignored, and a tensor taking
 over the output of a removed operation is a graph output.

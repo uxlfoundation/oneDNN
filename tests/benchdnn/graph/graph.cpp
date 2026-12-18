@@ -26,6 +26,7 @@
 #include "graph.hpp"
 #include "ref_partition.hpp"
 #include "utils/compare.hpp"
+#include "utils/dims.hpp"
 #include "utils/execution_mode.hpp"
 #include "utils/parser.hpp"
 #include "utils/stream_kind.hpp"
@@ -808,6 +809,24 @@ int doit(const prb_t *prb, res_t *res) {
                     "Error: partition #%zu compiled with conflicting input "
                     "dims of op %s.",
                     i, op_str.c_str());
+            return res->state = FAILED, FAIL;
+        }
+
+        for (const auto &out : outputs) {
+            const size_t id = out.get_id();
+            const auto &aop = dg.get_op_by_out_lt(id);
+            const auto it = std::find_if(aop.out_lts_.begin(),
+                    aop.out_lts_.end(),
+                    [id](const deserialized_lt_t &lt) { return lt.id_ == id; });
+            assert(it != aop.out_lts_.end());
+            const auto lib_dims
+                    = c_partitions.back().query_logical_tensor(id).get_dims();
+            if (lib_dims == it->shape_) continue;
+            BENCHDNN_PRINTF(0,
+                    "Error: partition #%zu inferred dims %s of output tensor "
+                    "%zu, while benchdnn inferred %s.",
+                    i, dims2str(lib_dims).c_str(), id,
+                    dims2str(it->shape_).c_str());
             return res->state = FAILED, FAIL;
         }
 

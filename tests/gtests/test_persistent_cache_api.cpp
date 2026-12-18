@@ -224,17 +224,40 @@ HANDLE_EXCEPTIONS_FOR_TEST(
 
         // serialization
         size_t size;
-        dnnl_memory_desc_get_blob(nullptr, &size, c_wei_desc);
+        ASSERT_EQ(dnnl_memory_desc_get_blob(nullptr, &size, c_wei_desc),
+                dnnl_success);
         std::vector<uint8_t> serialized_wei_desc(size);
-        dnnl_memory_desc_get_blob(
-                serialized_wei_desc.data(), &size, c_wei_desc);
+        size_t small_size = size - 1;
+        ASSERT_EQ(dnnl_memory_desc_get_blob(
+                          serialized_wei_desc.data(), &small_size, c_wei_desc),
+                dnnl_invalid_arguments);
+        ASSERT_EQ(dnnl_memory_desc_get_blob(
+                          serialized_wei_desc.data(), &size, c_wei_desc),
+                dnnl_success);
 
         // deserialization
         dnnl_memory_desc_t deserialized_wei_desc;
-        dnnl_memory_desc_create_with_blob(
-                &deserialized_wei_desc, serialized_wei_desc.data());
+        ASSERT_EQ(dnnl_memory_desc_create_with_blob(
+                          &deserialized_wei_desc, serialized_wei_desc.data()),
+                dnnl_success);
 
-        ASSERT_EQ(pd.weights_desc(), deserialized_wei_desc);
+        // A comparison with `memory::desc` would wrap the C handle into a
+        // temporary that takes its ownership and destroys it.
+        ASSERT_EQ(dnnl_memory_desc_equal(c_wei_desc, deserialized_wei_desc), 1);
+        dnnl_memory_desc_destroy(deserialized_wei_desc);
+
+        // The header holds a 4-byte magic value, the oneDNN version as three
+        // ints, and the memory descriptor size.
+        const size_t header_size
+                = sizeof(uint32_t) + 3 * sizeof(int) + sizeof(size_t);
+        for (size_t offset : {size_t(0), sizeof(uint32_t), header_size - 1}) {
+            auto corrupted_blob = serialized_wei_desc;
+            corrupted_blob.at(offset) ^= 0xFF;
+            dnnl_memory_desc_t corrupted_desc = nullptr;
+            EXPECT_EQ(dnnl_memory_desc_create_with_blob(
+                              &corrupted_desc, corrupted_blob.data()),
+                    dnnl_invalid_arguments);
+        }
     }
 
     // C++ API check
@@ -246,6 +269,10 @@ HANDLE_EXCEPTIONS_FOR_TEST(
         auto deserialized_desc = memory::desc(serialized_wei_desc);
 
         ASSERT_EQ(pd.weights_desc(), deserialized_desc);
+
+        auto corrupted_blob = serialized_wei_desc;
+        corrupted_blob[0] ^= 0xFF;
+        EXPECT_ANY_THROW(memory::desc {corrupted_blob});
     }
 }
 
@@ -307,5 +334,39 @@ HANDLE_EXCEPTIONS_FOR_TEST(
     set_primitive_cache_capacity(saved_capacity);
 }
 #endif
+
+void fill_stack(uint8_t pattern) {
+    volatile uint8_t buf[4096];
+    for (auto &b : buf)
+        b = pattern;
+}
+
+HANDLE_EXCEPTIONS_FOR_TEST(persistent_cache_api_test_t,
+        TestPersistentCacheAPIMemoryDescBlobIsDeterministic) {
+    // Only MemorySanitizer reliably reports uninitialized bytes in a blob.
+    // Elsewhere the checks below are best effort, since the stack and heap
+    // contents they rely on aren't controlled by the test.
+    //
+    // A call through a volatile pointer can't be inlined, so the pattern lands
+    // in the stack area used by the descriptor creation that follows it.
+    void (*volatile fill)(uint8_t) = fill_stack;
+    const auto make_desc = [&](uint8_t pattern) {
+        fill(pattern);
+        return memory::desc({2, 16, 7, 7}, memory::data_type::f32,
+                memory::format_tag::nchw);
+    };
+
+    // Padding bytes inside a memory descriptor are part of its blob, so they
+    // must not depend on the stack contents left by earlier calls.
+    auto md = make_desc(0xAB);
+    EXPECT_EQ(md.get_blob(), make_desc(0xCD).get_blob());
+
+    // The clone is created by the copy constructor, which must carry the
+    // padding bytes over as well.
+    dnnl_memory_desc_t c_cloned_md = nullptr;
+    ASSERT_EQ(dnnl_memory_desc_clone(&c_cloned_md, md.get()), dnnl_success);
+    memory::desc cloned_md(c_cloned_md);
+    EXPECT_EQ(md.get_blob(), cloned_md.get_blob());
+}
 
 } // namespace dnnl

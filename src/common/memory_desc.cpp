@@ -14,7 +14,9 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
 #include <cctype>
+#include <cstring>
 
 #include "oneapi/dnnl/dnnl.h"
 
@@ -22,6 +24,7 @@
 #include "common/math_utils.hpp"
 #include "common/memory_desc.hpp"
 #include "common/memory_desc_wrapper.hpp"
+#include "common/serialization.hpp"
 #include "common/type_helpers.hpp"
 #include "common/utils.hpp"
 
@@ -1209,15 +1212,45 @@ status_t dnnl_memory_desc_clone(memory_desc_t **memory_desc,
     return success;
 }
 
+namespace {
+// A blob holds a raw copy of `memory_desc_t`, which layout depends on the
+// oneDNN version and on the build configuration. The header lets such a blob
+// be rejected instead of being read as a different structure. The magic value
+// tells a blob without the header apart and doesn't match when read with the
+// other byte order.
+serialization_stream_t md_blob_header() {
+    const uint32_t magic = 0x444d4e4f;
+    const auto *version = dnnl_version();
+    return serialization_stream_t(magic, version->major, version->minor,
+            version->patch, sizeof(memory_desc_t));
+}
+} // namespace
+
 status_t dnnl_memory_desc_get_blob(
         uint8_t *blob, size_t *size, const memory_desc_t *md) {
-    if (md == nullptr || (blob == nullptr && size == nullptr))
-        return invalid_arguments;
-    if (blob != nullptr)
-        memcpy(blob, md, *size);
-    else if (size != nullptr)
-        *size = sizeof(memory_desc_t);
+    if (any_null(md, size)) return invalid_arguments;
 
+    const auto header = md_blob_header();
+    const auto &header_data = header.get_data();
+    const size_t blob_size = header_data.size() + sizeof(memory_desc_t);
+    if (blob == nullptr) {
+        *size = blob_size;
+        return success;
+    }
+
+    VCHECK_MEMORY(*size >= blob_size, invalid_arguments,
+            "memory descriptor blob size %zu is smaller than %zu", *size,
+            blob_size);
+    memcpy(blob, header_data.data(), header_data.size());
+    // A raw copy keeps the loading side trivial. Its trade-off is that the
+    // blob also holds padding, array entries beyond `ndims`, and inactive
+    // union bytes. Zero-initialization in `memory_desc_t` makes the blob
+    // deterministic for descriptors built the same way, but not across
+    // different construction paths or struct layouts. A field-wise stream,
+    // similar to the cache key one in primitive_serialization.cpp, would be
+    // canonical. It would require a lossless writer and a validating reader
+    // kept in sync with every `memory_desc_t` change.
+    memcpy(blob + header_data.size(), md, sizeof(memory_desc_t));
     return success;
 }
 
@@ -1225,8 +1258,15 @@ status_t dnnl_memory_desc_create_with_blob(
         memory_desc_t **md, const uint8_t *blob) {
     if (one_of(nullptr, md, blob)) return invalid_arguments;
 
+    const auto header = md_blob_header();
+    const auto &header_data = header.get_data();
+    VCHECK_MEMORY(std::equal(header_data.begin(), header_data.end(), blob),
+            invalid_arguments,
+            "memory descriptor blob was created by a different oneDNN version "
+            "or build configuration");
+
     *md = new memory_desc_t();
-    memcpy(*md, blob, sizeof(memory_desc_t));
+    memcpy(*md, blob + header_data.size(), sizeof(memory_desc_t));
     return success;
 }
 

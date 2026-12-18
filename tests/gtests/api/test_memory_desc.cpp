@@ -130,6 +130,16 @@ TEST(c_api_host_scalar_md, TestHostScalarF32) {
     DNNL_CHECK(dnnl_memory_desc_destroy(scalar_md));
 }
 
+TEST(c_api_fmt_kind2str, TestPublicFormatKinds) {
+    EXPECT_STREQ(dnnl_fmt_kind2str(dnnl_format_kind_undef), "undef");
+    EXPECT_STREQ(dnnl_fmt_kind2str(dnnl_format_kind_any), "any");
+    EXPECT_STREQ(dnnl_fmt_kind2str(dnnl_blocked), "blocked");
+    EXPECT_STREQ(dnnl_fmt_kind2str(dnnl_format_kind_opaque), "opaque");
+    EXPECT_STREQ(dnnl_fmt_kind2str(dnnl_format_kind_sparse), "sparse");
+    EXPECT_STREQ(
+            dnnl_fmt_kind2str(dnnl_format_kind_host_scalar), "host_scalar");
+}
+
 TEST(c_api_host_scalar_md, TestHostScalarInvalidType) {
     dnnl_memory_desc_t scalar_md = nullptr;
 

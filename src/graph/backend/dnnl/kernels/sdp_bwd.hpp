@@ -59,12 +59,12 @@ public:
 
         if (enable_ukernel) {
             kernel = std::make_shared<sdp_bwd_primitive_kernel_t>();
-            ret = kernel->compile_impl(part, eng, inputs, outputs);
+            ret = kernel->compile(part, eng, inputs, outputs);
         }
 
         if (ret != status::success) {
             kernel = std::make_shared<larger_partition_kernel_t>();
-            ret = kernel->compile_impl(part, eng, inputs, outputs);
+            ret = kernel->compile(part, eng, inputs, outputs);
         }
         if (ret == status::success)
             VDISPATCH_GRAPH_SDP_BWD(

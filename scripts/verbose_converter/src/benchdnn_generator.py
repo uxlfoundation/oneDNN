@@ -390,11 +390,10 @@ class StridesMixin:
         strides = []
         for arg in self.strides_args:
             md = md_map.get(arg)
-            if md is None:
+            # Verbose shows the strides of a sparse md only for grouped ones,
+            # which take their layout from a tag
+            if md is None or md.format_kind == "sparse":
                 strides.append("")
-                continue
-            if md.format_kind == "sparse":
-                strides.append(md.strides)
                 continue
             tag = self._get_strides_tag(arg, md)
             is_plain = tag != "any" and tag.lower() == tag
@@ -429,8 +428,10 @@ class PerTensorTagStridesMixin(StridesMixin):
         tags = []
         for arg, arg_strides in zip(self.strides_args, strides):
             md = md_map.get(arg)
+            if md is None or arg_strides:
+                continue
             # Sparse md keeps its encoding in the tag field.
-            if md is None or md.format_kind == "sparse" or arg_strides:
+            if md.format_kind == "sparse" and md.tag != "grouped":
                 continue
             tags.append(f"--{arg[0]}tag={self._get_strides_tag(arg, md)}")
         return " ".join(tags + [self._strides_flag(strides)]).strip()
@@ -722,7 +723,7 @@ class MatmulConverter(
         for md in self.entry.mds:
             if md.arg not in counts:
                 continue
-            if md.format_kind != "sparse" or md.grouped:
+            if md.format_kind != "sparse" or md.is_grouped:
                 continue
             count = counts[md.arg]
             nnz = max(200, count // 100)
@@ -735,24 +736,54 @@ class MatmulConverter(
 
     @property
     def grouped(self) -> str:
-        # grouped params come from the src variable dim
-        src_md = next((md for md in self.entry.mds if md.arg == "src"), None)
-        desc = src_md.grouped if src_md is not None else None
-        if desc is None:
+        # grouped src is {G, *, K} with grouped dst, or {G, M, *} with grouped
+        # wei, and its dims show the size summed over all groups at `*`
+        grouped_args = {md.arg for md in self.entry.mds if md.is_grouped}
+        if "src" not in grouped_args:
             return ""
-        var_idx, count = desc.variable_dim_idx, desc.group_count
-        # verbose omits per-group sizes, so split the src dim evenly
+        var_idx = 0 if "dst" in grouped_args else 1
         src_dims = self.entry.shapes.split(":")[0].split("x")
-        total_dim = int(src_dims[var_idx])
-        group_size, remainder = divmod(total_dim, count)
-        sizes = [group_size] * count
+        count, total_dim = int(src_dims[0]), int(src_dims[var_idx + 1])
+        # verbose omits per-group sizes, so split the src dim evenly, for
+        # variable K in units of the scales K group that every size must
+        # be a multiple of
+        unit = self._scales_k_group() if var_idx == 1 else 1
+        if total_dim % unit:
+            unit = 1
+        group_units, remainder = divmod(total_dim // unit, count)
+        sizes = [group_units * unit] * count
         for i in range(remainder):
-            sizes[i] += 1
+            sizes[i] += unit
         group_sizes = "+".join(map(str, sizes))
         grouped = f"--grouped={var_idx}:{count}:{group_sizes}"
         # exec lines carry the max group size hint, `*` means no hint
         hint = self.entry.aux.get("hint_max_group_size", "*")
         return grouped if hint == "*" else f"{grouped}:{hint}"
+
+    def _scales_k_group(self) -> int:
+        # the coarsest K group of src (MxK groups) and wei (KxN groups) scales
+        unit = 1
+        for arg, scale in (self.entry.exts.scales or {}).items():
+            if not scale.groups:
+                continue
+            groups = [int(g) for g in scale.groups.split("x")]
+            unit = max(unit, groups[-1] if arg.startswith("src") else groups[0])
+        return unit
+
+    def _get_strides_tag(self, arg: str, md: ir.MemoryDescriptor) -> str:
+        if md.tag != "grouped":
+            return super()._get_strides_tag(arg, md)
+        # benchdnn `abc` gives strides {*, cols, 1} and `acb` {*, 1, rows}
+        # for the [rows, cols] matrix of a grouped operand, unit extents may
+        # make both strides 1
+        src, wei = (s.split("x") for s in self.entry.shapes.split(":")[:2])
+        dims = {"src": src[1:], "wei": wei[1:], "dst": [src[1], wei[2]]}
+        rows, cols = dims[arg]
+        matrix_strides = md.strides.split("x")[1:]
+        if matrix_strides == ["1", rows] and matrix_strides != [cols, "1"]:
+            return "acb"
+        # otherwise the contiguous dim picks the layout
+        return "abc" if matrix_strides[-1] == "1" else "acb"
 
     @property
     def aux(self):

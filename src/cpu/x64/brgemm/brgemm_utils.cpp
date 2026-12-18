@@ -276,13 +276,16 @@ int calculate_max_bcast_block(brgemm_desc_t *brg, const int adj_ld_block2) {
     const int f4_decompress_regs
             = brg->is_f4_fused_decompress_non_amx() ? 2 : 0;
 
+    // see vmm_int4_tmp() in brgemm kernel
+    const int b_int4_regs = brg->is_b_int4_non_amx() ? 1 : 0;
+
     max_isa_regs -= b_vnni_regs + non_int8_vnni_regs + fp8_emu_regs
-            + f4_decompress_regs;
+            + f4_decompress_regs + b_int4_regs;
 
     // --------------- microkernel ---------------
     // see vmm_inp_shift() in brgemm kernel
     const int compensation_regs = brg->req_src_s8_shift
-                    || brg->int8_b_shift != 0
+                    || (brg->int8_b_shift != 0 && !brg->is_b_int4_non_amx())
                     || brg->zp_type_a != brgemm_broadcast_t::none
             ? 1
             : 0;
@@ -313,9 +316,13 @@ int calculate_max_bcast_block(brgemm_desc_t *brg, const int adj_ld_block2) {
             brg->is_bf16_emu, is_superset(brg->isa_impl, avx512_core)));
     const int bf16_emu_regs = brg->is_bf16_emu ? 4 : 0;
 
+    // see apply_b_zp_per_call() in brgemm kernel
+    const int b_zp_per_call_regs = brg->with_b_zp_per_call ? 2 : 0;
+
     const auto store_regs = nstl::max(beta_regs,
-            nstl::max(
-                    postops_regs, nstl::max(compensation_regs, bf16_emu_regs)));
+            nstl::max(postops_regs,
+                    nstl::max(compensation_regs,
+                            nstl::max(bf16_emu_regs, b_zp_per_call_regs))));
 
     const auto store_max_reg_count = max_isa_regs - store_regs;
 
@@ -982,8 +989,9 @@ status_t brgemm_blocking_vmm(brgemm_desc_t *brg) {
             = brg->brgattr.hint_loop_order == brgemm_lo_bl_1load;
     for (int try_ld_block2 = 4; try_ld_block2 > 0; --try_ld_block2) {
         adj_ld_block2 = calculate_ldb_params(brg, try_ld_block2);
-        brg->n_bcast_1_load
-                = (few_regs && adj_ld_block2 == 4) || hint_n_bcast_1_load;
+        // B in the k8 layout is supported by the load-all-B loop only.
+        brg->n_bcast_1_load = !brg->is_b_int4_k8()
+                && ((few_regs && adj_ld_block2 == 4) || hint_n_bcast_1_load);
         max_bcast_block = calculate_max_bcast_block(brg, adj_ld_block2);
         const int bdb_tail = brg->bcast_dim % max_bcast_block;
         min_bcast_block = bdb_tail > 0 ? bdb_tail : max_bcast_block;
@@ -1085,6 +1093,12 @@ status_t brgemm_blocking(brgemm_desc_t *brg) {
 
     if (!IMPLICATION(brg->brgattr.LDB2 == 0, brg->load_dim <= brg->LDB))
         return status::invalid_arguments;
+
+    if (brg->b_int4_k8
+            && !(brg->is_b_int4_k8() && brg->LDB == brg->ld_block
+                    && brg->brgattr.LDB2 != 0 && brg->reduce_dim % 8 == 0
+                    && brg->rd_block % 8 == 0))
+        return status::unimplemented;
 
     brg->LDA2 = (brg->brgattr.LDA2 != 0) ? brg->brgattr.LDA2 : brg->LDA;
     brg->LDB2 = (brg->brgattr.LDB2 != 0) ? brg->brgattr.LDB2 : brg->LDB;

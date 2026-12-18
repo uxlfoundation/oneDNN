@@ -58,6 +58,7 @@ const impl_list_item_t *get_reorder_impl_list(const reorder_desc_t *) {
     // clang-format off
     static const impl_list_item_t the_list[] = REG_REORDER_P({
             CPU_INSTANCE_X64_ZEN(x64::zen::reorder::zen_reorder_t)
+            CPU_INSTANCE_X64(x64::brgemm_matmul_int4_k8_reorder_t)
             CPU_INSTANCE_X64(x64::brgemm_matmul_copy_reorder_t)
             CPU_INSTANCE_X64(x64::jit_uni_reorder_direct_copy_t)
             CPU_INSTANCE_X64(x64::jit_blk_reorder_t)

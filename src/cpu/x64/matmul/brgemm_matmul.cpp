@@ -110,7 +110,9 @@ int get_brg_kernel_index(const brgemm_matmul_conf_t &bgmmc, bool is_bs_tail,
         if (is_transA_strategy && !is_runtime_value(bgmmc.LDC) && bgmmc.LDC > 1)
             return -1;
     } else {
-        if (bgmmc.LDA < vK || (bgmmc.LDB < vN && !bgmmc.is_amx)
+        // In the k8 layout LDB is the panel width, panels are LDB2 apart.
+        if (bgmmc.LDA < vK
+                || (bgmmc.LDB < vN && !bgmmc.is_amx && !bgmmc.is_b_int4_k8)
                 || ((bgmmc.LDC < vN && !bgmmc.is_amx)
                         && !is_runtime_value(bgmmc.LDC)))
             return -1;
@@ -416,8 +418,40 @@ status_t brgemm_matmul_base_t::pd_t::init(
             brg.skip_zp_a_compensation = true;
             brg.skip_zp_b_compensation = true;
         }
+        // An int8 brgemm with an f32 accumulator (e.g. int4 weights) must
+        // convert the int32 sums on every call: without scales and post-ops
+        // nothing converts them later.
+        if (one_of(bgmmc_.orig_src_dt, s8, u8) && bgmmc_.acc_dt == f32)
+            brg.req_f32_acc = true;
         if (bgmmc_.with_wei_decompression && bgmmc_.has_zero_point_b)
             brg.skip_zp_b_compensation = true;
+        // The kernel subtracts zp_b(n) * sum_k(A(m, k)) on every call, the
+        // sums are computed by the driver.
+        if (bgmmc_.with_wei_zp_per_call) {
+            brg.with_b_zp_per_call = true;
+            brg.dt_b_zp = bgmmc_.has_zero_point_b ? bgmmc_.wei_zp_dt
+                                                  : data_type::undef;
+            brg.a_sums_m_stride
+                    = bgmmc_.wei_zp_a_sums_n_slots() * sizeof(int32_t);
+            brg.skip_zp_b_compensation = true;
+        }
+        if (bgmmc_.with_k_group_per_batch) {
+            brg.with_k_group_per_batch = true;
+            if (bgmmc_.has_zero_point_b && bgmmc_.is_wei_zp_per_k) {
+                const dim_t zp_n = bgmmc_.is_wei_zp_per_n ? bgmmc_.N : 1;
+                const bool zp_4bit = utils::one_of(
+                        bgmmc_.wei_zp_dt, data_type::u4, data_type::s4);
+                brg.k_group_b_zp_stride = zp_4bit
+                        ? zp_n / 2
+                        : zp_n * types::data_type_size(bgmmc_.wei_zp_dt);
+            }
+            if (bgmmc_.is_wei_scale_per_k && !bgmmc_.apply_scales_in_buffer_b)
+                brg.k_group_wei_scales_stride = bgmmc_.N
+                        * types::data_type_size(bgmmc_.wei_scales_dt);
+            if (bgmmc_.is_src_scale_per_k)
+                brg.k_group_src_scales_stride
+                        = types::data_type_size(bgmmc_.src_scales_dt);
+        }
 
         if (bgmmc_.is_gemv) {
             const bool swap_a_b = bgmmc_.gemv_swap_a_b;
@@ -441,7 +475,8 @@ status_t brgemm_matmul_base_t::pd_t::init(
                     brgemm_row_major, alpha, vbeta, LDA, bgmmc_.LDB, bgmmc_.LDC,
                     vM, vN, vK, nullptr));
         }
-        if (bgmmc_.with_per_mn_compensation) brg.req_s8s8_compensation = false;
+        if (bgmmc_.with_per_mn_compensation || bgmmc_.with_wei_zp_per_call)
+            brg.req_s8s8_compensation = false;
 
         auto LDD = bgmmc_.LDD;
         brg.skip_wei_scales = bgmmc_.apply_scales_in_buffer_b;
@@ -467,6 +502,11 @@ status_t brgemm_matmul_base_t::pd_t::init(
             }
         }
         brg.is_f4_fused_decompress = bgmmc_.is_f4_fused_decompress;
+        // The blocking may still choose copy B, which widens int4 to int8.
+        if (bgmmc_.is_int4_b_in_kernel && !bgmmc_.use_buffer_b) {
+            brg.dt_b_int4 = bgmmc_.orig_wei_dt;
+            brg.b_int4_k8 = bgmmc_.is_b_int4_k8;
+        }
         CHECK(brgemm_desc_set_postops(
                 &brg, attr(), &dst_md_, LDD, bgmmc_.bia_dt));
 
@@ -529,6 +569,8 @@ status_t brgemm_matmul_base_t::pd_t::init(
                                                         : brgemm_hint_nt_false;
             }
         }
+        // B in the k8 layout has 16 columns per panel, panels are LDB2 apart.
+        if (brg.b_int4_k8) brgattr.LDB2 = bgmmc_.LDB2;
 
         CHECK(brgemm_desc_set_attr(&brg, brgattr));
         CHECK(brgemm_desc_finalize(&brg));
@@ -754,6 +796,11 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
                           key_brgemm_primitive_per_mn_comp_v)
                 : nullptr;
 
+        wei_zp_a_sums_ptr_ = bgmmc.with_wei_zp_per_call
+                ? scratchpad.template get<int32_t>(
+                          key_brgemm_primitive_wei_zp_a_sums)
+                : nullptr;
+
         post_ops_binary_rhs_arg_vec_ = binary_injector::prepare_binary_args(
                 pd->attr()->post_ops_, ctx);
         base_brg_ker_idx_
@@ -931,6 +978,11 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
         }
 
         B_ptr_shift_b_ = bgmmc.B_ptr_shift_b;
+        data_B_k_blk_ = init_data_B_k_blk();
+        // The k8 layout has no K block of 16 above the innermost one.
+        data_B_vnni_factor_ = bgmmc_.is_b_int4_k8 ? data_B_k_blk_
+                : bgmmc_.blocked_B ? data_B_k_blk_ / get_wei_k_blk(f32)
+                                   : vnni_factor;
         copy_B_wei_stride_ = is_runtime_value(bgmmc_.copy_B_wei_stride)
                 ? helper.get_b_stride(bgmmc.ndims - 2) * bgmmc.b_dt_sz
                 : bgmmc_.copy_B_wei_stride;
@@ -1054,7 +1106,11 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
         return batch_ptr + A_strides_[1] * m + A_strides_[0] * k;
     }
 
-    dim_t get_data_B_k_blk() const {
+    dim_t get_data_B_k_blk() const { return data_B_k_blk_; }
+
+    dim_t get_data_B_vnni_factor() const { return data_B_vnni_factor_; }
+
+    dim_t init_data_B_k_blk() const {
         if (!bgmmc_.blocked_B) return bgmmc_.wei_k_blk;
 
         const auto &blocking = wei_d_.blocking_desc();
@@ -1068,11 +1124,6 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
             }
         }
         return has_k_block ? k_blk : bgmmc_.wei_k_blk;
-    }
-
-    dim_t get_data_B_vnni_factor() const {
-        if (!bgmmc_.blocked_B) return vnni_factor;
-        return get_data_B_k_blk() / get_wei_k_blk(f32);
     }
 
     dim_t get_data_B_kn_off(dim_t k, dim_t n) const {
@@ -1548,6 +1599,14 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
                 bgmmc_, per_mn_comp_v_ptr_, b_idx, kk);
     }
 
+    // Sums of A row `m` over the K range of brgemm call `slot`: slot 2 * k_blk
+    // is the main call of K block k_blk and slot 2 * k_blk + 1 its K tail.
+    // With K groups per batch element, slot g is K group g.
+    int32_t *get_wei_zp_a_sums_ptr(dim_t b_idx, dim_t m, dim_t slot) const {
+        const dim_t n_slots = bgmmc_.wei_zp_a_sums_n_slots();
+        return wei_zp_a_sums_ptr_ + (b_idx * bgmmc_.M + m) * n_slots + slot;
+    }
+
     const void *get_wei_zp_base() const { return wei_zp_ptr_; }
     // Element index of the wei zero point for (b_idx, k, n).
     dim_t get_wei_zp_elem_idx(dim_t b_idx, dim_t k, dim_t n) const {
@@ -1911,6 +1970,7 @@ private:
     // U and V factors of the per-(M, N) compensation
     float *per_mn_comp_u_ptr_;
     float *per_mn_comp_v_ptr_;
+    int32_t *wei_zp_a_sums_ptr_;
 
     const void *src_zp_ptr_;
     const void *wei_zp_ptr_;
@@ -1949,6 +2009,8 @@ private:
     dim_t A_ptr_shift_b_;
     dim_t copy_A_src_stride_;
     dim_t B_strides_[3];
+    dim_t data_B_k_blk_;
+    dim_t data_B_vnni_factor_;
     dim_t B_ptr_shift_b_;
     dim_t C_strides_[3];
     dim_t C_ptr_shift_b_;
@@ -2047,6 +2109,7 @@ status_t brgemm_matmul_base_t::execute_body(const exec_ctx_t &ctx) const {
             = std::make_shared<brg_matmul_exec_ctx_t>(ctx, pd(), helper);
 
     prepare_per_mn_comp(brgmm_ctx_ptr);
+    prepare_wei_zp_a_sums(brgmm_ctx_ptr);
 
     const int num_threads
             = brgmm_ctx_ptr->get_num_threads_for_parallelization();
@@ -2282,17 +2345,28 @@ void brgemm_matmul_base_t::compute_kernel(
     // epilogue go through the post-ops API. The `do_only_*` flags map to
     // {do_post_ops, do_apply_comp} as {0,1} (comp only) and {1,1} (epilogue).
     auto execute_brgemm = [&](const brgemm_kernel_t *kernel, const int brg_idx,
-                                  const dim_t bs, const bool need_postops) {
+                                  const dim_t bs, const bool need_postops,
+                                  const bool is_K_tail_call) {
         const bool per_k_scales = bgmmc.is_src_scale_per_k
                 || (bgmmc.is_wei_scale_per_k
                         && !bgmmc.apply_scales_in_buffer_b);
         const auto k = k_blk_idx * bgmmc.K_blk * bgmmc.brgemm_batch_size;
         const auto m = brgmm_ctx.get_M_idx(m_blk_idx, true);
+        // The wei zero points are applied by the kernel on every call.
+        const void *b_zp_values = nullptr;
+        const void *a_sums = nullptr;
+        if (bgmmc.with_wei_zp_per_call) {
+            b_zp_values = brgmm_ctx.get_wei_zp_ptr(b_idx, k, n);
+            a_sums = brgmm_ctx.get_wei_zp_a_sums_ptr(b_idx, m,
+                    bgmmc.with_k_group_per_batch
+                            ? k / bgmmc.K_blk
+                            : 2 * k_blk_idx + (is_K_tail_call ? 1 : 0));
+        }
 
         if (!need_postops) {
             // Intermediate K-block: plain accumulation unless per-K scales
-            // must be applied during accumulation.
-            if (!per_k_scales) {
+            // or wei zero points must be applied during accumulation.
+            if (!per_k_scales && !bgmmc.with_wei_zp_per_call) {
                 void *scratch
                         = is_brg_amx(brg_idx) ? (void *)wsp_tile : nullptr;
                 brgemm_kernel_execute(kernel, bs, addr_batch, (void *)ptr_C,
@@ -2309,7 +2383,7 @@ void brgemm_matmul_base_t::compute_kernel(
                     ? brgmm_ctx.get_wei_scales_ptr(b_idx, k, n)
                     : nullptr;
             void *scratch = is_brg_amx(brg_idx) ? (void *)wsp_tile : nullptr;
-            const brgemm_post_ops_data_t post_ops_data {/*bias=*/nullptr,
+            brgemm_post_ops_data_t post_ops_data {/*bias=*/nullptr,
                     /*binary_post_ops_rhs=*/nullptr, /*oc_logical_off=*/0,
                     /*dst_row_logical_off=*/0, /*data_C_ptr_=*/nullptr,
                     /*first_mb_matrix_addr_off=*/0,
@@ -2319,6 +2393,8 @@ void brgemm_matmul_base_t::compute_kernel(
                     /*do_only_comp=*/false,
                     /*do_only_zp_a_val=*/true, src_scales, wei_scales,
                     /*dst_scales=*/nullptr};
+            post_ops_data.b_zp_values = b_zp_values;
+            post_ops_data.a_sums = a_sums;
             brgemm_kernel_execute_postops(kernel, bs, addr_batch, (void *)ptr_C,
                     (void *)ptr_D, post_ops_data, scratch, &leading_dimensions);
             return;
@@ -2345,7 +2421,7 @@ void brgemm_matmul_base_t::compute_kernel(
         const size_t first_mb_matrix_addr_off
                 = batch_first_dim_idx * (M * N) + (dst_row_logical_off * N + n);
 
-        const brgemm_post_ops_data_t post_ops_data {
+        brgemm_post_ops_data_t post_ops_data {
                 /*bias=*/static_cast<const void *>(ptr_bias),
                 /*binary_post_ops_rhs=*/post_ops_binary_rhs_arg_vec.data(),
                 /*oc_logical_off=*/static_cast<size_t>(n), dst_row_logical_off,
@@ -2357,6 +2433,8 @@ void brgemm_matmul_base_t::compute_kernel(
                 /*skip_accumulation=*/false, /*zp_a_val=*/1,
                 /*do_only_comp=*/false, /*do_only_zp_a_val=*/false, src_scales,
                 wei_scales, dst_scales};
+        post_ops_data.b_zp_values = b_zp_values;
+        post_ops_data.a_sums = a_sums;
 
         brgemm_kernel_execute_postops(kernel, bs, addr_batch, (void *)ptr_C,
                 (void *)ptr_D, post_ops_data, scratch, &leading_dimensions);
@@ -2373,7 +2451,8 @@ void brgemm_matmul_base_t::compute_kernel(
                 n_blk_idx);
         const bool need_postops
                 = post_ops_applicable && is_last_K_blk && !is_K_tail;
-        execute_brgemm(brg_kernel, brg_ker_idx, gemm_batch, need_postops);
+        execute_brgemm(brg_kernel, brg_ker_idx, gemm_batch, need_postops,
+                /*is_K_tail_call=*/false);
 
         maybe_reduce_A(brgmm_ctx, ithr, gemm_batch, m_blk_idx, n_blk_idx,
                 k_blk_idx, do_init, is_K_tail, /* do_K_tail */ false);
@@ -2394,8 +2473,8 @@ void brgemm_matmul_base_t::compute_kernel(
                 is_brg_amx(brg_ker_idx), prev_ker_idx, brg_ker_idx);
         const auto brg_kernel_k_tail = brg_kernels_[brg_ker_idx].get();
 
-        execute_brgemm(
-                brg_kernel_k_tail, brg_ker_idx, /*bs=*/1, post_ops_applicable);
+        execute_brgemm(brg_kernel_k_tail, brg_ker_idx, /*bs=*/1,
+                post_ops_applicable, /*is_K_tail_call=*/true);
 
         maybe_reduce_A(brgmm_ctx, ithr, gemm_batch, m_blk_idx, n_blk_idx,
                 k_blk_idx, do_init, is_K_tail,
@@ -2434,6 +2513,60 @@ void brgemm_matmul_base_t::prepare_per_mn_comp(
     ctx->U = brgmm_ctx_ptr->get_per_mn_comp_u_ptr(0, 0);
     ctx->V = brgmm_ctx_ptr->get_per_mn_comp_v_ptr(0, 0);
     per_mn_comp_.prepare(bgmmc, ctx);
+}
+
+void brgemm_matmul_base_t::prepare_wei_zp_a_sums(
+        const std::shared_ptr<brg_matmul_exec_ctx_t> &brgmm_ctx_ptr) const {
+    const auto &bgmmc = pd()->get_brgemm_matmul_conf();
+    if (!bgmmc.with_wei_zp_per_call) return;
+
+    // K range of every brgemm call, see compute_kernel().
+    const dim_t K = bgmmc.K;
+    const dim_t K_chunk = bgmmc.K_blk * bgmmc.brgemm_batch_size;
+    const bool is_signed = bgmmc.orig_src_dt == data_type::s8;
+    // Capture by value, see CONTEXT_SHARED_PTR_ASYNC; bgmmc is owned by pd().
+    auto sum_row = [=, &bgmmc](dim_t b, dim_t m) {
+        const auto &brgmm_ctx = *brgmm_ctx_ptr;
+        const char *A_batch = brgmm_ctx.get_data_A_batch_ptr(b);
+        const char *A = brgmm_ctx.get_data_A_mk_ptr(A_batch, m, 0);
+        const dim_t K_stride
+                = K > 1 ? brgmm_ctx.get_data_A_mk_ptr(A_batch, m, 1) - A : 1;
+        auto sum = [&](dim_t k_beg, dim_t k_end) {
+            int32_t s = 0;
+            if (is_signed)
+                for (dim_t k = k_beg; k < k_end; k++)
+                    s += reinterpret_cast<const int8_t *>(A)[k * K_stride];
+            else
+                for (dim_t k = k_beg; k < k_end; k++)
+                    s += reinterpret_cast<const uint8_t *>(A)[k * K_stride];
+            return s;
+        };
+        int32_t *S = brgmm_ctx.get_wei_zp_a_sums_ptr(b, m, 0);
+        if (bgmmc.with_k_group_per_batch) {
+            for (dim_t g = 0; g < K / bgmmc.K_blk; g++)
+                S[g] = sum(g * bgmmc.K_blk, (g + 1) * bgmmc.K_blk);
+            return;
+        }
+        for (dim_t k_blk = 0; k_blk < bgmmc.num_K_blocks; k_blk++) {
+            const dim_t k0 = k_blk * K_chunk;
+            const dim_t k_main_end = nstl::min(K,
+                    k0 + brgmm_ctx.get_brgemm_batch_size(k_blk) * bgmmc.K_blk);
+            const dim_t k_end = nstl::min(K, k0 + K_chunk);
+            S[2 * k_blk] = sum(k0, k_main_end);
+            S[2 * k_blk + 1] = sum(k_main_end, k_end);
+        }
+    };
+    const dim_t batch = bgmmc.batch, M = bgmmc.M;
+    // Avoid the threading overhead for the small problems, e.g. M = 1. The
+    // task still goes through parallel() to keep the threadpool order.
+    if (batch * M * K <= (1 << 16)) {
+        parallel(1, [=](int, int) {
+            for_(dim_t b = 0; b < batch; b++)
+            for (dim_t m = 0; m < M; m++)
+                sum_row(b, m);
+        });
+    } else
+        parallel_nd(batch, M, sum_row);
 }
 
 void brgemm_matmul_base_t::maybe_reduce_A(
@@ -2804,8 +2937,8 @@ void brgemm_matmul_base_t::copy_a_chunk_in_buffer(
     // Note: instead of passing an address to a stack variable, a kernel may be
     // changed to take just zp_b value and perform negation itself, but updating
     // kernels is not straightforward for all platforms.
-    const bool use_legacy_zp_a_path
-            = !bgmmc.with_wei_decompression && !bgmmc.with_per_mn_compensation;
+    const bool use_legacy_zp_a_path = !bgmmc.with_wei_decompression
+            && !bgmmc.with_per_mn_compensation && !bgmmc.with_wei_zp_per_call;
     int32_t neg_zp_b = use_legacy_zp_a_path ? brgmm_ctx.get_neg_zp_b() : 0;
     int32_t neg_zp_ab_comp = static_cast<int32_t>(
             use_legacy_zp_a_path ? bgmmc.K * brgmm_ctx.get_neg_zp_a() : 0);

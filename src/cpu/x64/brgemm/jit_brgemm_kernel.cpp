@@ -192,6 +192,9 @@ private:
     Xbyak::Label avx_tail_mask_;
     Xbyak::Label f16_perm_even_table_;
     Xbyak::Label f16_perm_odd_table_;
+    Xbyak::Label b_zp_table_;
+    Xbyak::Label int4_b_table_;
+    Xbyak::Label int4_k8_a_perm_;
     using reg64_t = const Xbyak::Reg64;
 
     registry_scratchpad_t regscratchpad_ {*this, brg.isa_impl};
@@ -251,6 +254,9 @@ private:
     const reg64_savable_t reg_zp_c_values {regscratchpad_, rbx, r31};
     const reg64_savable_t reg_aux_zp_c_values {regscratchpad_, rbx};
     const reg64_savable_t reg_D_shift_bytes {regscratchpad_, rbx};
+    const reg64_savable_t reg_b_zp {regscratchpad_, rbx};
+    const reg64_savable_t reg_aux_b_zp {regscratchpad_, r10};
+    const reg64_savable_t reg_a_sums {regscratchpad_, rbx};
 
     const reg64_savable_t reg_aux_src_scales {regscratchpad_, r10};
     const reg64_savable_t reg_aux_wei_scales {regscratchpad_, r10};
@@ -289,6 +295,57 @@ private:
     const reg64_savable_t reg64_fp8_aux {regscratchpad_, r13};
 
     bool is_ldb_loop_ = false;
+
+    // Per batch element K groups: the wei zero points and the scales are
+    // applied after every batch element. The f32 sum of the groups is kept in
+    // k_group_sum() registers when they are free, else in buffer C.
+    bool with_k_group_per_batch() const {
+        const bool on = brg.with_k_group_per_batch && brg.brgattr.max_bs > 1;
+        assert(IMPLICATION(on,
+                brg.is_int8 && !brg.is_tmm && !brg.is_gemv
+                        && brg.type != brgemm_static_offs && !brg.is_runtime_ldc
+                        && brg.typesize_C == 4 && brg.alpha == 1.f
+                        && utils::one_of(brg.beta, 0.f, 1.f)));
+        return on;
+    }
+    Vmm k_group_sum(int i) const { return Vmm(4 + i); }
+    bool k_group_sums_in_regs(int n_sums) const {
+        const int first_used = max_effective_vregs
+                - brg.ld_block2 * brg.bd_block
+                - (brg.n_bcast_1_load ? brg.bd_block : brg.ld_block2);
+        return 4 + n_sums <= first_used;
+    }
+    // Moves the K group pointers to the next group (to_next = true) or back
+    // by reg_BS groups (to_next = false). Uses rbx.
+    void shift_k_group_ptrs(bool to_next) {
+        auto shift = [&](const reg64_savable_t &r, dim_t stride) {
+            if (stride == 0) return;
+            // A pointer kept in an r16-r31 register has no scratchpad slot,
+            // so it is shifted in the register itself.
+            const auto shift_by = [&](const Xbyak::Operand &op) {
+                if (to_next) {
+                    add(op, static_cast<int>(stride));
+                } else {
+                    mov(rbx, reg_BS);
+                    imul(rbx, rbx, static_cast<int>(stride));
+                    sub(op, rbx);
+                }
+            };
+            if (r.savable())
+                shift_by(qword[r.getStoragePtr().getRegExp()]);
+            else
+                shift_by(r);
+        };
+        if (brg.with_b_zp_per_call) {
+            if (brg.dt_b_zp != data_type::undef)
+                shift(reg_aux_b_zp, brg.k_group_b_zp_stride);
+            shift(reg_a_sums, sizeof(int32_t));
+        }
+        if (brg.is_per_k_wei_scales)
+            shift(reg_aux_wei_scales, brg.k_group_wei_scales_stride);
+        if (brg.is_per_k_src_scales)
+            shift(reg_src_scales, brg.k_group_src_scales_stride);
+    }
     bool with_binary_non_scalar_bcast_ = false;
     const int max_effective_vregs;
 
@@ -342,6 +399,7 @@ private:
             used_vregs += 2;
         // Fused f4: LUT + permd table.
         if (brg.is_f4_fused_decompress_non_amx()) used_vregs += 2;
+        if (brg.is_b_int4_non_amx()) used_vregs += 1;
         return isa_num_vregs(brg.isa_impl) - used_vregs;
     }
 
@@ -451,6 +509,9 @@ private:
         return Vmm(isa_num_vregs(brg.isa_impl) - 2);
     }
 
+    // The lowest reserved register, below the non-VNNI int8 ones.
+    Vmm vmm_int4_tmp() const noexcept { return Vmm(max_effective_vregs); }
+
     // fp8 emulation convert
     Vmm vmm_fp8_emu_aux1() const noexcept {
         return Vmm(isa_num_vregs(brg.isa_impl) - 1);
@@ -542,6 +603,7 @@ private:
     void apply_scales(int bd_block, int ld_block2, bool is_ld_tail);
     void apply_scales_and_bias(int bd_block, int ld_block2, bool is_ld_tail,
             bool dq2ps_required, bool &dq2ps_cvt_done);
+    void apply_b_zp_per_call(int bd_block, int ld_block2, bool is_ld_tail);
     void apply_post_ops(int bd_block, int ld_block2, dim_t ldb_and_bdb_offset,
             bool is_ld_tail, bool is_bdb_tail);
     void gemv_apply_bias(int bd_block, bool is_bdb_tail);
@@ -639,6 +701,7 @@ private:
     dim_t bdb_zp_comp_b_offset(
             int bd_block2, bool is_tail = false) const noexcept;
     dim_t zp_c_values_offset(int ld, bool is_tail = false) const noexcept;
+    dim_t b_zp_offset(int ld, bool is_tail = false) const noexcept;
 
     dim_t buf_A_offset(int bd, int rd) const noexcept;
 
@@ -700,6 +763,10 @@ dim_t jit_brgemm_kernel_t<Wmm>::B_offset(
     if (brg.is_f4_fused_decompress_non_amx()) {
         return (rd * brg.LDB + ld * brg.ld_block) / 2;
     }
+    // Both rd steps of a K block of 8 share one load, see load_B.
+    if (brg.is_b_int4_k8()) return (rd / 8 * 8 * brg.LDB + ld * brg.LDB2) / 2;
+    // Int4 B has the int8 layout with two elements per byte.
+    const dim_t int4_div = brg.is_b_int4_non_amx() ? 2 : 1;
     if (is_amx) {
         return brg.typesize_B * (brg.rd_step * ld * brg.ld_block);
     } else {
@@ -709,7 +776,8 @@ dim_t jit_brgemm_kernel_t<Wmm>::B_offset(
         // hence no `rd % brg.ld_step`
         return brg.typesize_B
                 * (rdb0 * brg.ld_step * brg.LDB
-                        + brg.ld_step * ld * brg.ld_block);
+                        + brg.ld_step * ld * brg.ld_block)
+                / int4_div;
     }
 }
 
@@ -744,6 +812,7 @@ dim_t jit_brgemm_kernel_t<Wmm>::rdb_B_offset() const noexcept {
         return static_cast<dim_t>(brg.rd_block) * brg.typesize_B;
     if (brg.is_f4_fused_decompress_non_amx())
         return static_cast<dim_t>(brg.rd_block) * brg.LDB / 2;
+    if (brg.is_b_int4_non_amx()) return brg.rd_block_B_size() * brg.LDB / 2;
     return brg.rd_block_B_size() * brg.LDB;
 }
 
@@ -753,10 +822,13 @@ dim_t jit_brgemm_kernel_t<Wmm>::ldb_B_offset(
     if (brg.is_f4_fused_decompress_non_amx())
         return (is_tail) ? brg.ldb_tail * brg.ld_step / 2
                          : ld_block2 * brg.ld_block * brg.ld_step / 2;
+    if (brg.is_b_int4_k8()) return (is_tail ? 1 : ld_block2) * brg.LDB2 / 2;
     // For TMM/AMX with blocked format, use rd_step instead of ld_step
     const auto step = brg.is_tmm ? brg.rd_step : brg.ld_step;
-    return (is_tail) ? brg.typesize_B * brg.ldb_tail * step
-                     : brg.typesize_B * ld_block2 * brg.ld_block * step;
+    const dim_t int4_div = brg.is_b_int4_non_amx() ? 2 : 1;
+    return (is_tail)
+            ? brg.typesize_B * brg.ldb_tail * step / int4_div
+            : brg.typesize_B * ld_block2 * brg.ld_block * step / int4_div;
 }
 
 template <typename Wmm>
@@ -905,6 +977,14 @@ dim_t jit_brgemm_kernel_t<Wmm>::zp_c_values_offset(
     }
 
     return 0;
+}
+
+template <typename Wmm>
+dim_t jit_brgemm_kernel_t<Wmm>::b_zp_offset(
+        int ld, bool is_tail) const noexcept {
+    if (brg.dt_b_zp == data_type::undef) return 0;
+    const dim_t ld_offset = is_tail ? brg.ldb_tail : ld * brg.ld_block;
+    return ld_offset * types::data_type_bits(brg.dt_b_zp) / 8;
 }
 
 template <typename Wmm>
@@ -1121,6 +1201,12 @@ void jit_brgemm_kernel_t<Wmm>::ldb_regs_shift(int ld_block2, bool is_tail) {
                           : zp_c_values_offset(ld_block2));
         reg_aux_zp_c_values.save();
     }
+    if (brg.with_b_zp_per_call) {
+        reg_aux_b_zp.restore();
+        add(reg_aux_b_zp,
+                (is_tail) ? b_zp_offset(1, true) : b_zp_offset(ld_block2));
+        reg_aux_b_zp.save();
+    }
 }
 
 template <typename Wmm>
@@ -1178,6 +1264,11 @@ void jit_brgemm_kernel_t<Wmm>::copy_post_ops_stack_values_to_aux(
         if (brg.zp_type_c != brgemm_broadcast_t::none) {
             reg_zp_c_values.restore();
             reg_zp_c_values.saveTo(reg_aux_zp_c_values);
+        }
+
+        if (brg.with_b_zp_per_call) {
+            reg_b_zp.restore();
+            reg_b_zp.saveTo(reg_aux_b_zp);
         }
     }
     if (brg.zp_type_b != brgemm_broadcast_t::none) {
@@ -1242,6 +1333,13 @@ void jit_brgemm_kernel_t<Wmm>::read_params() {
     if (brg.zp_type_c != brgemm_broadcast_t::none) {
         mov(reg_zp_c_values, ptr[param1 + GET_OFF(c_zp_values)]);
         reg_zp_c_values.save();
+    }
+
+    if (brg.with_b_zp_per_call) {
+        mov(reg_b_zp, ptr[param1 + GET_OFF(b_zp_values)]);
+        reg_b_zp.save();
+        mov(reg_a_sums, ptr[param1 + GET_OFF(a_sums)]);
+        reg_a_sums.save();
     }
 
     if (brg.with_dst_scales) {
@@ -1951,6 +2049,67 @@ void jit_brgemm_kernel_t<Wmm>::apply_src_scales_per_k(int bd_block,
         }
     }
     dq2ps_cvt_done = true;
+}
+
+// Subtracts a_sums[m] * (b_zp[n] + int8_b_shift) from the int32 accumulators
+// on every call, see brgemm_desc_t::with_b_zp_per_call.
+template <typename Wmm>
+void jit_brgemm_kernel_t<Wmm>::apply_b_zp_per_call(
+        int bd_block, int ld_block2, bool is_ld_tail) {
+    assert(brg.with_b_zp_per_call && brg.is_int8 && !brg.is_tmm);
+    assert(is_superset(brg.isa_impl, avx512_core));
+    const bool with_zp = brg.dt_b_zp != data_type::undef;
+    const int simd = vreg_traits_t<Vmm>::vlen / sizeof(int32_t);
+    const Vmm vmm_zp = vmm_tmp(0);
+    const Vmm vmm_prod = vmm_tmp(1);
+    const Xmm xmm_zp = Xmm(vmm_zp.getIdx());
+
+    if (with_zp) reg_aux_b_zp.restore();
+    reg_a_sums.restore();
+    for (int ld = 0; ld < ld_block2; ld++) {
+        const bool is_tail = is_ld_tail && ld + 1 == ld_block2;
+        const auto addr = ptr[reg_aux_b_zp + b_zp_offset(ld)];
+        const Vmm vmm_zp_masked
+                = vmm_mask(vmm_zp, is_tail, false, ld_tail_mask);
+        switch (brg.dt_b_zp) {
+            case data_type::undef:
+                vpbroadcastd(vmm_zp, ptr[rip + b_zp_table_ + 72]);
+                break;
+            case data_type::s32: vmovdqu32(vmm_zp_masked, addr); break;
+            case data_type::s8: vpmovsxbd(vmm_zp_masked, addr); break;
+            case data_type::u8: vpmovzxbd(vmm_zp_masked, addr); break;
+            case data_type::s4:
+            case data_type::u4: {
+                // Two nibbles per byte: duplicate every byte into a dword
+                // pair and shift the odd dwords to take the high nibble.
+                const int n_elems = is_tail ? brg.ldb_tail : simd;
+                const int n_bytes = utils::div_up(n_elems, 2);
+                if (n_bytes == 8)
+                    vmovq(xmm_zp, addr);
+                else
+                    load_bytes(xmm_zp, addr, n_bytes);
+                vpunpcklbw(xmm_zp, xmm_zp, xmm_zp);
+                vpmovzxbd(vmm_zp, xmm_zp);
+                vpsrlvd(vmm_zp, vmm_zp, ptr[rip + b_zp_table_]);
+                vpandd(vmm_zp, vmm_zp, ptr_b[rip + b_zp_table_ + 64]);
+                if (brg.dt_b_zp == data_type::s4) {
+                    vpxord(vmm_zp, vmm_zp, ptr_b[rip + b_zp_table_ + 68]);
+                    vpsubd(vmm_zp, vmm_zp, ptr_b[rip + b_zp_table_ + 68]);
+                }
+                break;
+            }
+            default: assert(!"unsupported b zero point data type");
+        }
+        if (with_zp && brg.int8_b_shift != 0)
+            vpaddd(vmm_zp, vmm_zp, ptr_b[rip + b_zp_table_ + 72]);
+
+        for (int bd = 0; bd < bd_block; bd++) {
+            const auto vmm = accm(ld_block2, bd, ld);
+            vpmulld(vmm_prod, vmm_zp,
+                    ptr_b[reg_a_sums + bd * brg.a_sums_m_stride]);
+            vpsubd(vmm, vmm, vmm_prod);
+        }
+    }
 }
 
 // Sibling stage to post-ops; called every brgemm K-call when per-K scales
@@ -2737,7 +2896,12 @@ void jit_brgemm_kernel_t<Wmm>::store_accumulators(int bd_block2,
             L_aligned(label_store_without_comp);
         }
 
-        if (brg.has_per_call_acc())
+        // With K groups per batch element they are applied in the bs loop.
+        if (brg.with_b_zp_per_call && !skip_accumulation
+                && !with_k_group_per_batch())
+            apply_b_zp_per_call(bd_block, ld_block2, is_ld_tail);
+
+        if (brg.has_per_call_acc() && !with_k_group_per_batch())
             apply_scales(bd_block, ld_block2, is_ld_tail);
 
         if (need_to_apply_alpha_beta)
@@ -3572,12 +3736,17 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel(int bd_block2, bool is_bdb_tail,
     } else
         rd_loop = brg.rd_block;
 
-    if (brg.req_src_s8_shift || brg.int8_b_shift != 0) {
+    // The int4 B loads apply int8_b_shift themselves.
+    if (brg.req_src_s8_shift
+            || (brg.int8_b_shift != 0 && !brg.is_b_int4_non_amx())) {
         reg_bdb_loop.save();
         mov(reg_s8_input_shift, brg.req_src_s8_shift ? 128 : brg.int8_b_shift);
         uni_vpbroadcastb(vmm_inp_shift(), reg_s8_input_shift.cvt8());
         reg_bdb_loop.restore();
     }
+
+    if (brg.is_b_int4_k8())
+        vpbroadcastd(vmm_int4_tmp(), ptr[rip + int4_b_table_]);
 
     auto broadcast_A
             = [this, rd_tail_size, is_rd_tail, rd_loop, rows_for_rd_tail, bd_e](
@@ -3599,7 +3768,15 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel(int bd_block2, bool is_bdb_tail,
                 && brg.fp8_with_f16_vnni_block;
         const auto is_tail
                 = have_to_load_bytes && bd_by_load_bytes && !is_pre_process_fp8;
-        if (is_tail) {
+        if (brg.is_b_int4_k8()) {
+            // Match B of load_B: K 0, 2, 4, 6 of a K block of 8 in the even
+            // rd step, K 1, 3, 5, 7 in the odd one. K has no tail here.
+            const int rd_in_k8 = rd % 8;
+            vpbroadcastq(
+                    vmm_bcast, ptr[reg_aux_A + A_offset(bd, rd - rd_in_k8)]);
+            vpshufb(vmm_bcast, vmm_bcast,
+                    ptr[rip + int4_k8_a_perm_ + (rd_in_k8 ? 64 : 0)]);
+        } else if (is_tail) {
             Xmm xmm_tmp = Xmm(vmm_bcast.getIdx());
             load_bytes(
                     xmm_tmp, reg_aux_A, offset, rd_tail_size * brg.typesize_A);
@@ -3653,6 +3830,38 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel(int bd_block2, bool is_bdb_tail,
             vpsrld(vmm_out | f4_k_hi_mask, vmm_out, 4);
             // ZMM vpermps uses only the low four index bits.
             vpermps(vmm_out, vmm_out, vmm_f4_lut());
+            return;
+        }
+        if (brg.is_b_int4_k8()) {
+            // A K block of 8 of a column is one dword: the even rd step reads
+            // the low nibbles, the odd one the high nibbles. vmm_int4_tmp()
+            // holds the nibble mask.
+            const Vmm vmm_out = load(vmm_load_idx);
+            const auto addr = ptr[reg_aux_B + B_offset(ld, rd)];
+            if (rd % 8 == 0) {
+                vpandd(vmm_out, vmm_int4_tmp(), addr);
+            } else {
+                vpsrlw(vmm_out, addr, 4);
+                vpandd(vmm_out, vmm_out, vmm_int4_tmp());
+            }
+            if (brg.dt_b_int4 == data_type::s4)
+                vpxord(vmm_out, vmm_out, ptr_b[rip + int4_b_table_ + 4]);
+            return;
+        }
+        if (brg.is_b_int4_non_amx()) {
+            // Every byte holds two K neighbours of a VNNI group, the low
+            // nibble first: widen bytes to words and move the high nibble
+            // to the high byte. The blocked B is padded, so the N tail needs
+            // no mask.
+            const Vmm vmm_out = load(vmm_load_idx);
+            const Vmm vmm_t = vmm_int4_tmp();
+            vpmovzxbw(vmm_out, ptr[reg_aux_B + B_offset(ld, rd)]);
+            vpsllw(vmm_t, vmm_out, 4);
+            // (out | t) & 0x0f
+            vpternlogd(vmm_out, vmm_t, ptr_b[rip + int4_b_table_], 0xa8);
+            // s4 + 8, see int8_b_shift.
+            if (brg.dt_b_int4 == data_type::s4)
+                vpxord(vmm_out, vmm_out, ptr_b[rip + int4_b_table_ + 4]);
             return;
         }
         const bool mem_advice_B = brg.read_shared_B()
@@ -3967,6 +4176,38 @@ void jit_brgemm_kernel_t<Wmm>::bs_loop(int bd_block2, bool is_bdb_tail,
             mov(reg_stride_ldb, brg.rd_step * brg.typesize_B * brg.LDB);
         }
 
+        const bool k_grp = with_k_group_per_batch();
+        const int grp_bd = is_bdb_tail ? brg.bdb_tail : brg.bd_block;
+        const bool sums_in_regs
+                = k_grp && k_group_sums_in_regs(grp_bd * ld_block2);
+        const auto is_tail_ld
+                = [&](int ld) { return is_ld_tail && ld + 1 == ld_block2; };
+        auto c_addr = [&](int bd, int ld) {
+            return ptr[reg_aux_C + C_offset(bd, ld)];
+        };
+        auto load_c = [&](const Vmm &v, int bd, int ld) {
+            if (is_tail_ld(ld))
+                vmovups(v | ld_tail_mask | T_z, c_addr(bd, ld));
+            else
+                vmovups(v, c_addr(bd, ld));
+        };
+        auto store_c = [&](const Vmm &v, int bd, int ld) {
+            if (is_tail_ld(ld))
+                vmovups(c_addr(bd, ld) | ld_tail_mask, v);
+            else
+                vmovups(c_addr(bd, ld), v);
+        };
+        if (sums_in_regs) {
+            for (int i = 0; i < grp_bd * ld_block2; i++)
+                vpxord(k_group_sum(i), k_group_sum(i), k_group_sum(i));
+        } else if (k_grp && brg.beta == 0.f) {
+            const Vmm zero = vmm_tmp(0);
+            vpxord(zero, zero, zero);
+            for_(int ld = 0; ld < ld_block2; ld++)
+            for (int bd = 0; bd < grp_bd; bd++)
+                store_c(zero, bd, ld);
+        }
+
         if (brg.brgattr.max_bs > 1) mov(reg_BS_loop, reg_BS);
         L_aligned(BS_loop_label, 64);
         {
@@ -4011,10 +4252,44 @@ void jit_brgemm_kernel_t<Wmm>::bs_loop(int bd_block2, bool is_bdb_tail,
             } else {
                 bs_loop_body(0);
             }
+            if (k_grp) {
+                // The next bs iteration reloads rbx and r10.
+                if (brg.with_b_zp_per_call)
+                    apply_b_zp_per_call(grp_bd, ld_block2, is_ld_tail);
+                apply_scales(grp_bd, ld_block2, is_ld_tail);
+                for_(int ld = 0; ld < ld_block2; ld++)
+                for (int bd = 0; bd < grp_bd; bd++) {
+                    const auto vmm = accm(ld_block2, bd, ld);
+                    if (sums_in_regs) {
+                        const auto s = k_group_sum(bd * ld_block2 + ld);
+                        vaddps(s, s, vmm);
+                    } else {
+                        const Vmm t = vmm_tmp(0);
+                        load_c(t, bd, ld);
+                        vaddps(t, t, vmm);
+                        store_c(t, bd, ld);
+                    }
+                    vpxord(vmm, vmm, vmm);
+                }
+                shift_k_group_ptrs(true);
+            }
             if (brg.brgattr.max_bs > 1) {
                 dec(reg_BS_loop);
                 cmp(reg_BS_loop, 0);
                 jg(BS_loop_label, T_NEAR);
+            }
+        }
+        if (k_grp) {
+            shift_k_group_ptrs(false);
+            // The store adds buffer C when beta == 1, so the sum kept in
+            // buffer C is moved to the accumulators only when beta == 0.
+            for_(int ld = 0; ld < ld_block2; ld++)
+            for (int bd = 0; bd < grp_bd; bd++) {
+                const auto vmm = accm(ld_block2, bd, ld);
+                if (sums_in_regs)
+                    vmovups(vmm, k_group_sum(bd * ld_block2 + ld));
+                else if (brg.beta == 0.f)
+                    load_c(vmm, bd, ld);
             }
         }
     }
@@ -4140,6 +4415,12 @@ void jit_brgemm_kernel_t<Wmm>::bdb_loop() {
                         src_scales_offset);
             else
                 add(reg_src_scales, src_scales_offset);
+        }
+
+        if (brg.with_b_zp_per_call) {
+            const auto adj_bd_block = is_bdb_tail ? brg.bdb_tail : brg.bd_block;
+            add(qword[reg_a_sums.getStoragePtr().getRegExp()],
+                    adj_bd_block * bd_block2 * brg.a_sums_m_stride);
         }
 
         if (brg.is_gemv && brg.treat_y_as_row) {
@@ -4489,6 +4770,35 @@ void jit_brgemm_kernel_t<Wmm>::generate() {
                 dw(uint16_t(2 * i + 1));
             else
                 dw(uint16_t(0));
+    }
+
+    if (brg.with_b_zp_per_call) {
+        // [0]: nibble shifts, [64]: nibble mask, [68]: s4 sign bit,
+        // [72]: int8_b_shift. See apply_b_zp_per_call().
+        align(64);
+        L(b_zp_table_);
+        for (int i = 0; i < 16; ++i)
+            dd(i % 2 ? 4 : 0);
+        dd(0xf);
+        dd(8);
+        dd(brg.int8_b_shift);
+    }
+
+    if (brg.is_b_int4_non_amx()) {
+        // [0]: nibble mask, [4]: s4 sign bit. See load_B in gemm_microkernel.
+        align(64);
+        L(int4_b_table_);
+        dd(0x0f0f0f0f);
+        dd(0x08080808);
+    }
+
+    if (brg.is_b_int4_k8()) {
+        // vpshufb indices of the even and the odd K of 8 broadcast A bytes.
+        align(64);
+        L(int4_k8_a_perm_);
+        for (int odd = 0; odd < 2; ++odd)
+            for (int i = 0; i < 64; ++i)
+                db(2 * (i % 4) + odd);
     }
 }
 

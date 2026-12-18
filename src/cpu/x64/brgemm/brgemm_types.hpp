@@ -404,6 +404,27 @@ struct brgemm_desc_t {
     // shift and no compensation. The caller accounts for the B shift.
     bool int8_b_as_unsigned = false;
     int int8_b_shift = 0;
+    // Int8: every call subtracts a_sums[m] * (b_zp[n] + int8_b_shift) from
+    // the int32 result, a_sums being the sums of A over the K of the call.
+    // b_zp is per N (dt_b_zp) or absent (only int8_b_shift is compensated).
+    bool with_b_zp_per_call = false;
+    data_type_t dt_b_zp = data_type::undef;
+    dim_t a_sums_m_stride = 0; // in bytes
+    // Int8: every batch element is one K group with its own wei zero points,
+    // A sums and scales. The kernel applies them per batch element and moves
+    // the pointers by these strides (in bytes) to the next group.
+    bool with_k_group_per_batch = false;
+    dim_t k_group_b_zp_stride = 0;
+    dim_t k_group_wei_scales_stride = 0;
+    dim_t k_group_src_scales_stride = 0;
+    // Int8: B is VNNI-blocked s4 or u4 (two K neighbours per byte, the low
+    // nibble first) and is widened to int8 by the vector kernel. s4 requires
+    // int8_b_as_unsigned with int8_b_shift = 8.
+    data_type_t dt_b_int4 = data_type::undef;
+    // k8 layout: int4 B is blocked by 8 K per column (BA16b8a): the low nibbles
+    // hold the even K and the high nibbles the odd K. N panels of LDB columns
+    // are brgattr.LDB2 elements apart. Requires LDB == 16 and K % 8 == 0.
+    bool b_int4_k8 = false;
     // `with_weights_scale_adjust` is controlled by the implementation and not
     // by kernel API.
     bool with_weights_scale_adjust = false;
@@ -621,6 +642,12 @@ struct brgemm_desc_t {
     bool is_f4_fused_decompress_non_amx() const {
         return is_f4_fused_decompress && is_zmm;
     }
+
+    bool is_b_int4_non_amx() const {
+        return dt_b_int4 != data_type::undef && is_zmm;
+    }
+
+    bool is_b_int4_k8() const { return b_int4_k8 && is_b_int4_non_amx(); }
 
     bool is_input_convert() const { return is_bf32 || is_fp8_via_convert(); }
 
@@ -1028,6 +1055,8 @@ struct brgemm_kernel_params_t {
     const void *b_zp_compensations = nullptr;
     const void *a_zp_values = nullptr;
     const void *c_zp_values = nullptr;
+    const void *b_zp_values = nullptr;
+    const void *a_sums = nullptr;
     size_t skip_accm = 0;
     int32_t zp_a_val = 1;
     dim_t dynamic_LDA = 0;
@@ -1131,6 +1160,9 @@ struct brgemm_post_ops_data_t {
     const void *wei_scales = nullptr;
     const void *dst_scales = nullptr;
     const void *a_zp_values = nullptr;
+    // See brgemm_desc_t::with_b_zp_per_call.
+    const void *b_zp_values = nullptr;
+    const void *a_sums = nullptr;
 };
 
 } // namespace x64

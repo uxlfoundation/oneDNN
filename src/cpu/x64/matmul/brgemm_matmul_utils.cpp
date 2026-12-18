@@ -80,7 +80,9 @@ int get_n_block_from_tag(format_tag_t matrix_b_tag) {
         case aCB16b16c4b:
         case BA16a16b:
         case BA16a16b2a:
-        case BA16a16b4a: return 16;
+        case BA16a16b4a:
+        case aCB16c8b:
+        case BA16b8a: return 16;
         default: return 0;
     }
 }
@@ -679,6 +681,18 @@ status_t brgemm_matmul_conf_utils_t::set_or_check_B_tag(memory_desc_t &B_md,
         const matmul_helper_t &helper, bool init_n_tag) const {
     const memory_desc_wrapper B_d(&B_md);
     if (B_any_layout) {
+        // The k8 layout is chosen once, the N block does not change it.
+        if (init_n_tag && !bgmmc.is_gemv) {
+            // With less weights per thread the k8 layout loses to the
+            // VNNI-blocked one. The thresholds are measured with the vector
+            // ISA on an AMX-capable CPU.
+            constexpr dim_t b_int4_k8_max_M = 4;
+            constexpr dim_t b_int4_k8_min_wei_per_thr = 512 * 1024;
+            bgmmc.is_b_int4_k8 = b_int4_k8_supported()
+                    && get_M_per_B(bgmmc) <= b_int4_k8_max_M
+                    && bgmmc.K * bgmmc.N
+                            >= b_int4_k8_min_wei_per_thr * bgmmc.nthr;
+        }
         if (bgmmc.is_gemv) {
             bgmmc.wei_tag = get_gemv_B_tag(B_md);
             assert(bgmmc.wei_tag != format_tag::undef
@@ -699,7 +713,8 @@ status_t brgemm_matmul_conf_utils_t::set_or_check_B_tag(memory_desc_t &B_md,
                     && !bgmmc.is_runtime_N
                     && (bgmmc.wei_packed_elems_per_byte == 1 || allow_packed_f4
                             || is_int4_blocked_B_supported());
-            bgmmc.wei_tag = allow_blocked
+            bgmmc.wei_tag = bgmmc.is_b_int4_k8 ? b_int4_k8_tag()
+                    : allow_blocked
                     ? this->pick_blocked_B_layout(default_n_block)
                     : bgmmc.wei_packed_elems_per_byte > 1 && bgmmc.N % 2 != 0
                     ? transposed_tensor_layout_tag
@@ -738,6 +753,10 @@ status_t brgemm_matmul_conf_utils_t::set_or_check_B_tag(memory_desc_t &B_md,
             bgmmc.wei_tag = memory_desc_matches_one_of_tag(B_md,
                     blocked_64n_B_layout_tag, blocked_48n_B_layout_tag,
                     blocked_32n_B_layout_tag, blocked_16n_B_layout_tag);
+        } else if (b_int4_k8_supported()
+                && memory_desc_matches_tag(B_md, b_int4_k8_tag())) {
+            bgmmc.is_b_int4_k8 = true;
+            bgmmc.wei_tag = b_int4_k8_tag();
         } else {
             bgmmc.wei_tag = blocked_B_layouts_allowed && !bgmmc.is_runtime_N
                             && (bgmmc.wei_packed_elems_per_byte == 1
@@ -1835,13 +1854,17 @@ dim_t compute_k_group(const brgemm_matmul_conf_t &bgmmc) {
 // The weights are addressed in whole VNNI row groups, so every per-K group,
 // including the ones applied in buffer B, has to start at one.
 bool brgemm_matmul_conf_utils_t::is_int4_blocked_B_supported() const {
+    return is_int4_blocked_B_supported(int4_blocked_B_vnni_granularity());
+}
+
+bool brgemm_matmul_conf_utils_t::is_int4_blocked_B_supported(
+        dim_t vnni_granularity) const {
     if (!bgmmc.is_int4_weights) return false;
     if (!bgmmc.with_int8_grouped_quantization && !is_bf16_with_int_wei())
         return false;
     if (!is_superset(bgmmc.isa, avx512_core) || bgmmc.is_runtime_K)
         return false;
 
-    const dim_t vnni_granularity = int4_blocked_B_vnni_granularity();
     auto is_group_ok = [&](bool is_per_k, dim_t k_group) {
         return !is_per_k || k_group >= bgmmc.K
                 || k_group % vnni_granularity == 0;
@@ -1850,6 +1873,14 @@ bool brgemm_matmul_conf_utils_t::is_int4_blocked_B_supported() const {
             && is_group_ok(bgmmc.is_wei_zp_per_k, bgmmc.wei_zp_k_gsize)
             && is_group_ok(bgmmc.is_src_scale_per_k, bgmmc.src_scales_k_gsize)
             && is_group_ok(bgmmc.is_src_zp_per_k, bgmmc.src_zp_k_gsize);
+}
+
+// The k8 layout needs no K tail: every K group and brgemm K block is a
+// multiple of 8 (see brgemm_desc_t::b_int4_k8).
+bool brgemm_matmul_conf_utils_t::b_int4_k8_supported() const {
+    return int4_b_in_kernel_supported() && !is_bf16_with_int_wei()
+            && is_int4_blocked_B_supported(8) && bgmmc.ndims <= 3
+            && !bgmmc.is_runtime_M && !bgmmc.is_runtime_N && bgmmc.K % 8 == 0;
 }
 
 // Reset the blocking state so a (re-)run of a blocking search starts from a
@@ -1861,24 +1892,67 @@ void reset_blocking_state(brgemm_matmul_conf_t &bgmmc,
     // kernels with tile accumulators address several blocks of the weights
     // layout per call (LDB2). Start from the N block of plain int4 weights
     // rather than from the layout block there. Runtime M is excluded as its
-    // tail kernel uses a non-AMX ISA.
-    if (bgmmc.blocked_B && bgmmc.is_int4_weights && bgmmc.is_amx
-            && !bgmmc.is_runtime_M) {
+    // tail kernel uses a non-AMX ISA. The k8 layout is blocked by 16
+    // columns only, which is too narrow for the vnni kernel too.
+    if (bgmmc.blocked_B && bgmmc.is_int4_weights
+            && ((bgmmc.is_amx && !bgmmc.is_runtime_M) || bgmmc.is_b_int4_k8)) {
         const dim_t default_n_blk
                 = bm_conf_utils.get_default_n_block(format_tag::undef);
         bgmmc.N_blk = nstl::max<dim_t>(
                 bgmmc.wei_n_blk, rnd_dn(default_n_blk, bgmmc.wei_n_blk));
+        // Small M: keep enough N blocks to give every thread work.
+        if (bgmmc.is_b_int4_k8)
+            bgmmc.N_blk = nstl::max<dim_t>(bgmmc.wei_n_blk,
+                    nstl::min<dim_t>(bgmmc.N_blk,
+                            rnd_dn(bgmmc.N / bgmmc.nthr, bgmmc.wei_n_blk)));
     }
     if (!bgmmc.is_runtime_N) bgmmc.N_blk = nstl::min(bgmmc.N_blk, bgmmc.N);
 
     bgmmc.M_chunk_size = bgmmc.N_chunk_size = bgmmc.K_chunk_size = 1;
 }
 
+// The non-AMX int8 brgemm kernel can apply the per-K wei zero points and
+// scales after every batch element when each element is exactly one K group
+// (see brgemm_desc_t::with_k_group_per_batch).
+bool k_group_per_batch_supported(
+        const brgemm_matmul_conf_t &bgmmc, dim_t k_blk) {
+    const bool wei_sc
+            = bgmmc.is_wei_scale_per_k && !bgmmc.apply_scales_in_buffer_b;
+    const bool wei_zp = bgmmc.with_wei_zp_per_call && bgmmc.has_zero_point_b
+            && bgmmc.is_wei_zp_per_k;
+    const bool src_sc = bgmmc.is_src_scale_per_k;
+    const bool zp_4bit = one_of(bgmmc.wei_zp_dt, data_type::u4, data_type::s4);
+    return bgmmc.with_int8_grouped_quantization && bgmmc.is_int4_weights
+            && !bgmmc.is_amx && is_superset(bgmmc.isa, avx512_core)
+            && !bgmmc.is_gemv && !bgmmc.is_runtime_K && !bgmmc.is_runtime_N
+            && !bgmmc.with_per_mn_compensation && !bgmmc.is_src_zp_per_k
+            && (wei_sc || src_sc)
+            && IMPLICATION(
+                    bgmmc.has_zero_point_b && bgmmc.is_wei_zp_per_k, wei_zp)
+            && bgmmc.K % k_blk == 0
+            && IMPLICATION(wei_sc, bgmmc.wei_scales_k_gsize == k_blk)
+            && IMPLICATION(wei_zp, bgmmc.wei_zp_k_gsize == k_blk)
+            && IMPLICATION(src_sc, bgmmc.src_scales_k_gsize == k_blk)
+            && IMPLICATION(wei_zp && zp_4bit && bgmmc.is_wei_zp_per_n,
+                    bgmmc.N % 2 == 0);
+}
+
+// Blocked int4 weights are addressed in whole VNNI row groups (k8: blocks of
+// 8 K), so every brgemm K block has to start at one.
+dim_t blocked_int4_k_granularity(const brgemm_matmul_conf_t &bgmmc) {
+    if (!bgmmc.blocked_B || !bgmmc.is_int4_weights) return 1;
+    return bgmmc.is_b_int4_k8
+            ? 8
+            : brgemm_matmul_conf_utils_t::int4_blocked_B_vnni_granularity();
+}
+
 // Clamp the K blocking so that a single brgemm call never spans more than one
-// per-K quantization group (see `compute_k_group()`).
+// per-K quantization group (see `compute_k_group()`), unless the kernel
+// applies the groups per batch element.
 // Returns true when the resulting blocking forces a C buffer.
 bool apply_per_k_constraints(
         brgemm_matmul_conf_t &bgmmc, dim_t k_group, dim_t actual_ldd) {
+    bgmmc.with_k_group_per_batch = false;
     if (k_group <= 0) return false;
 
     const dim_t prev_chunk_K = bgmmc.K_blk * bgmmc.brgemm_batch_size;
@@ -1887,15 +1961,43 @@ bool apply_per_k_constraints(
                 nstl::min(bgmmc.K, k_group), bgmmc.required_k_granularity);
         bgmmc.brgemm_batch_size = 1;
     } else {
-        const dim_t max_bs = nstl::max<dim_t>(1, k_group / bgmmc.K_blk);
-        if (bgmmc.brgemm_batch_size > max_bs)
-            bgmmc.brgemm_batch_size = static_cast<int>(max_bs);
+        // A call must not cross a group boundary, so the K block and the call
+        // size have to divide the group, e.g. group 1536 with K_blk 1024.
+        // The group is a multiple of the granularity, so the loop ends.
+        const dim_t gran
+                = math::lcm(static_cast<dim_t>(bgmmc.required_k_granularity),
+                        blocked_int4_k_granularity(bgmmc));
+        bgmmc.K_blk = nstl::max(gran, rnd_dn(bgmmc.K_blk, gran));
+        while (bgmmc.K_blk > gran && k_group % bgmmc.K_blk != 0)
+            bgmmc.K_blk -= gran;
+        dim_t bs = nstl::min<dim_t>(
+                bgmmc.brgemm_batch_size, k_group / bgmmc.K_blk);
+        while (bs > 1 && k_group % (bgmmc.K_blk * bs) != 0)
+            bs--;
+        bgmmc.brgemm_batch_size = static_cast<int>(nstl::max<dim_t>(1, bs));
+    }
+
+    if (bgmmc.brgemm_batch_size == 1
+            && k_group_per_batch_supported(bgmmc, bgmmc.K_blk)) {
+        // Several K groups per call reduce the calls and the C traffic.
+        // Chosen by measurements: the gain mostly saturates at 8-16 groups
+        // per call.
+        constexpr dim_t max_k_groups_per_call = 16;
+        const dim_t bs
+                = nstl::min(max_k_groups_per_call, bgmmc.K / bgmmc.K_blk);
+        bgmmc.brgemm_batch_size = static_cast<int>(bs);
+        bgmmc.with_k_group_per_batch = bs > 1;
     }
 
     const dim_t new_chunk_K = bgmmc.K_blk * bgmmc.brgemm_batch_size;
+    // The kernel keeps the f32 sum of the K groups in C when the registers
+    // are not enough, so C must be an f32 buffer, not dst.
+    const bool k_group_per_batch_requires_buffer_c
+            = bgmmc.with_k_group_per_batch
+            && (bgmmc.acc_dt != bgmmc.dst_dt || bgmmc.with_sum);
     const bool per_k_requires_buffer_c
             = (new_chunk_K < prev_chunk_K && new_chunk_K < bgmmc.K)
-            || actual_ldd != bgmmc.N;
+            || actual_ldd != bgmmc.N || k_group_per_batch_requires_buffer_c;
     if (per_k_requires_buffer_c) bgmmc.use_buffer_c = true;
     return per_k_requires_buffer_c;
 }
@@ -2536,6 +2638,40 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     bgmmc.is_runtime_N = is_runtime_value(bgmmc.N);
     bgmmc.is_runtime_K = is_runtime_value(bgmmc.K);
 
+    bgmmc.bcast_A_desc.set_params(
+            src_d.dims(), dst_d.dims(), bgmmc.batch_ndims, bgmmc.batch);
+    bgmmc.bcast_B_desc.set_params(
+            weights_d.dims(), dst_d.dims(), bgmmc.batch_ndims, bgmmc.batch);
+
+    // The vector int8 kernels subtract the wei zero points (and the s4 shift)
+    // on every brgemm call, using the sums of A over the K of the call.
+    const bool is_wei_zp_per_call_dt_ok
+            = bm_conf_utils.is_wei_zp_per_call_dt_ok();
+
+    // For a small M the vector int8 kernels that read the int4 weights
+    // without copy B are faster than the AMX ones: leave such problems to
+    // the vector ISAs. The vector ISA next to an AMX one has s8s8 from
+    // avx10_2 on. The threshold is measured with the vector ISA on an
+    // AMX-capable CPU.
+    constexpr dim_t amx_grouped_int8_min_M = 13;
+    const bool is_int4_b_in_vector_kernel_ok
+            = bm_conf_utils.int4_b_in_vector_kernel_attrs_ok(
+                      is_superset(bgmmc.isa, avx10_2))
+            && bm_conf_utils.is_B_layout_read_by_kernel(weights_d);
+    VCONDCHECK_BG(
+            !(bgmmc.is_amx && !bgmmc.is_ace
+                    && bgmmc.with_int8_grouped_quantization
+                    && is_int4_b_in_vector_kernel_ok && !bgmmc.is_runtime_M
+                    && get_M_per_B(bgmmc) < amx_grouped_int8_min_M),
+            VERBOSE_SMALL_SHAPES);
+
+    bgmmc.with_wei_zp_per_call = bgmmc.with_per_mn_compensation
+            && !bgmmc.has_zero_point_a && !bgmmc.s8s8_compensation_required
+            && IMPLICATION(bgmmc.has_zero_point_b, is_wei_zp_per_call_dt_ok)
+            && is_int8_per_call_small_m(bgmmc) && !bgmmc.is_runtime_K
+            && one_of(bgmmc.orig_src_dt, s8, u8) && bgmmc.is_int4_weights;
+    if (bgmmc.with_wei_zp_per_call) bgmmc.with_per_mn_compensation = false;
+
     // A per-K group spanning all of K is really just a single group, so the per-K JIT path is
     // redundant; clear per-K here. If is_wei_scale_per_n is true this downgrades to per-N;
     // otherwise it uses per-batch or common scales.
@@ -2681,11 +2817,6 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     bgmmc.batch_without_first_dim
             = bgmmc.batch_ndims > 1 ? helper.batch() / dst_d.dims()[0] : 0;
 
-    bgmmc.bcast_A_desc.set_params(
-            src_d.dims(), dst_d.dims(), bgmmc.batch_ndims, bgmmc.batch);
-    bgmmc.bcast_B_desc.set_params(
-            weights_d.dims(), dst_d.dims(), bgmmc.batch_ndims, bgmmc.batch);
-
     // required granularity for k dimension
     bgmmc.required_k_granularity = bgmmc.is_amx
             ? static_cast<int>(data_type_vnni_granularity(bgmmc.wei_dt))
@@ -2722,6 +2853,11 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     bgmmc.is_f4_fused_decompress
             = bm_conf_utils.is_f32_with_f4_wei() && !bgmmc.use_buffer_b;
     if (bgmmc.is_f4_fused_decompress) bgmmc.apply_scales_in_buffer_b = false;
+    bgmmc.is_int4_b_in_kernel
+            = bm_conf_utils.is_int4_b_in_kernel() && !bgmmc.use_buffer_b;
+    // Copy B does not support the k8 layout.
+    VCONDCHECK_BG(IMPLICATION(bgmmc.is_b_int4_k8, bgmmc.is_int4_b_in_kernel),
+            VERBOSE_UNSUPPORTED_TAG);
 
     if ((bm_conf_utils.is_f32_f16() || bm_conf_utils.is_f32_bf16())
             && is_superset(bgmmc.isa, avx2) && bm_conf_utils.use_buffer_b()) {
@@ -2908,9 +3044,18 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     // - nthr_K
     VCHECK_BG(compute_blocking_heuristic(bgmmc, bm_conf_utils, dst_d, attr),
             VERBOSE_BLOCKING_FAIL, "");
+    // The blocking may switch to copy B, which does not support the k8 layout.
+    VCONDCHECK_BG(IMPLICATION(bgmmc.is_b_int4_k8, !bgmmc.use_buffer_b),
+            VERBOSE_UNSUPPORTED_TAG);
 
     // The per-(M, N) compensation initializes the f32 buffer C of every tile.
     if (bgmmc.with_per_mn_compensation) bgmmc.use_buffer_c = true;
+
+    VCONDCHECK_BG(
+            IMPLICATION(bgmmc.with_k_group_per_batch,
+                    bgmmc.brgemm_batch_size > 1
+                            && k_group_per_batch_supported(bgmmc, bgmmc.K_blk)),
+            VERBOSE_BLOCKING_FAIL, "K groups per batch element mismatch");
 
     // Parallel reduction (nthr_k > 1) keeps one C buffer per K-thread without
     // a batch dimension, so it supports non-batched problems only.
@@ -2966,8 +3111,7 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     // Copy-B moves whole blocks of the weights layout, so every brgemm N block
     // has to start at one as well.
     if (bgmmc.blocked_B && bgmmc.is_int4_weights) {
-        const dim_t vnni_granularity
-                = brgemm_matmul_conf_utils_t::int4_blocked_B_vnni_granularity();
+        const dim_t vnni_granularity = blocked_int4_k_granularity(bgmmc);
         VCONDCHECK_BG(
                 bgmmc.K_blk >= bgmmc.K || bgmmc.K_blk % vnni_granularity == 0,
                 VERBOSE_BLOCKING_FAIL, "K_blk is not aligned to blocked B");
@@ -3102,7 +3246,8 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
         bgmmc.LDB2 = rnd_up(bgmmc.K_blk, bgmmc.wei_k_blk) * bgmmc.LDB;
     } else {
         //      [n = N / LDB][k = K / wei_k_blk][k = wei_k_blk / vnni][n = LDB][k = vnni]
-        bgmmc.LDB2 = rnd_up(bgmmc.K, bgmmc.wei_k_blk) * bgmmc.LDB;
+        bgmmc.LDB2 = rnd_up(bgmmc.K, bgmmc.is_b_int4_k8 ? 8 : bgmmc.wei_k_blk)
+                * bgmmc.LDB;
     }
 
     // enable parallel reduction for small shapes to improve performance
@@ -3500,6 +3645,11 @@ void init_scratchpad(memory_tracking::registrar_t &scratchpad,
 
     if (bgmmc.with_per_mn_compensation)
         brgemm_matmul_per_mn_comp_t::book_scratchpad(scratchpad, bgmmc);
+
+    if (bgmmc.with_wei_zp_per_call)
+        scratchpad.book(key_brgemm_primitive_wei_zp_a_sums,
+                bgmmc.batch * bgmmc.M * bgmmc.wei_zp_a_sums_n_slots(),
+                types::data_type_size(s32));
 
     if (isa_has_tile_accumulators(bgmmc.isa))
         scratchpad.book(key_conv_amx_tile_buffer,

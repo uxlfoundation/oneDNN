@@ -137,6 +137,8 @@ private:
     brgemm_matmul_per_mn_comp_t per_mn_comp_;
     void prepare_per_mn_comp(
             const std::shared_ptr<brg_matmul_exec_ctx_t> &brgmm_ctx_ptr) const;
+    void prepare_wei_zp_a_sums(
+            const std::shared_ptr<brg_matmul_exec_ctx_t> &brgmm_ctx_ptr) const;
 
     // Holds `jit_brgemm_kernel_reduce_t<Vmm>`, whose `Vmm` is chosen at
     // runtime from `isa`.

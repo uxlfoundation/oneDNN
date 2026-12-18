@@ -34,6 +34,7 @@
 
 #include <bitset>
 #include <cassert>
+#include <utility>
 
 #include "common/c_types_map.hpp"
 #include "cpu/x64/ir/emitter/emitter.hpp"
@@ -79,7 +80,6 @@ struct avx512_backend_t {
     // With `read_shared`, f32 -> f32 uses `vmovrsd` where the ISA has MOVRS.
     void vload(int d, int base, dim_t disp, data_type_t mem_dt,
             data_type_t reg_dt, mem_hint_t hint) {
-        JIT_ASSERT(jit_generator_t::imm_fits_int32(disp));
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
         const bool read_shared
                 = (hint & mem_hint_t::read_shared) != mem_hint_t::none;
@@ -205,17 +205,23 @@ struct avx512_backend_t {
         else { JIT_ASSERT(!"vmul: dtype not implemented"); }
     }
 
-    // For u8 * s8, the emitter puts the unsigned operand first.
-    void vdot(int d, int a, int b, data_type_t src_dt) {
-        if (src_dt == data_type::f32) {
+    // dst += a * b. The operand types select the instruction.
+    // An f16 multiplicand, and a bf16 one not consumed by `vdpbf16ps`,
+    // arrives here as f32, widened by the load (see `vload`).
+    void vdot(int d, int a, int b, data_type_t dst_dt, data_type_t a_dt,
+            data_type_t b_dt) {
+        using namespace data_type;
+        if (dst_dt == f32 && a_dt == f32 && b_dt == f32) {
             gen().vfmadd231ps(Xbyak::Zmm(d), Xbyak::Zmm(a), Xbyak::Zmm(b));
-        } else if (src_dt == data_type::bf16) {
+        } else if (dst_dt == f32 && a_dt == bf16 && b_dt == bf16) {
             JIT_ASSERT(is_superset(isa, avx512_core_bf16)
                     && "vdot: bf16 needs avx512_core_bf16");
             gen().vdpbf16ps(Xbyak::Zmm(d), Xbyak::Zmm(a), Xbyak::Zmm(b));
-        } else if (src_dt == data_type::u8) {
+        } else if (dst_dt == s32
+                && ((a_dt == u8 && b_dt == s8) || (a_dt == s8 && b_dt == u8))) {
             JIT_ASSERT(is_superset(isa, avx512_core_vnni)
                     && "vdot: u8*s8 needs avx512_core_vnni");
+            if (a_dt == s8) std::swap(a, b);
             gen().vpdpbusd(Xbyak::Zmm(d), Xbyak::Zmm(a), Xbyak::Zmm(b));
         } else {
             JIT_ASSERT(!"vdot: dtype not implemented");
@@ -264,8 +270,7 @@ struct avx512_backend_t {
     // Each bit selects one group. Converting loads mask individual elements
     // before widening them. The hint works as for `vload`.
     void vload_masked(int d, int base, dim_t disp, int mask, data_type_t mem_dt,
-            data_type_t reg_dt, mem_hint_t hint, int group) {
-        JIT_ASSERT(jit_generator_t::imm_fits_int32(disp));
+            data_type_t reg_dt, int group, mem_hint_t hint) {
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
         const Xbyak::Opmask k(mask);
         const bool read_shared

@@ -125,7 +125,8 @@ enum class op_kind_t {
     vload_scalar,
     // [base + disp] = s0 (store one element)
     vstore_scalar,
-    // Broadcast a group of elements. Load n and zero the rest of the group.
+    // dst[i] = i % group < n ? mem[i % group] : 0. Both group and n count
+    // mem_dt elements starting at [base + disp].
     vload_bcast,
     // Per lane, dst += sum_{i=0}^{N-1} (s0[i] * s1[i]). N is 1 for f32,
     // 2 for bf16 and 4 for u8/s8 in either order.
@@ -147,7 +148,7 @@ enum class op_kind_t {
 
     // Mask operations
     //
-    // set_mask_imm creates a mask for `imm` active elements.
+    // set_mask_imm creates a mask with `imm` active bits.
     set_mask_imm,
 
     // Masked vector load/store
@@ -263,7 +264,7 @@ enum class prefetch_kind_t { t0, t1, write };
 // imm   - immediate value whose meaning depends on the kind:
 //         * mov_imm        -> literal constant
 //         * loop_begin     -> loop trip count
-//         * set_mask_imm   -> active element count
+//         * set_mask_imm   -> number of active mask bits
 //         * vload_bcast    -> elements loaded per group
 //         * inject_postops -> index into inject_postops_args()
 //         * if_begin       -> right-hand side of the comparison when s1 is
@@ -272,6 +273,8 @@ enum class prefetch_kind_t { t0, t1, write };
 // mem_dt - element data type in memory, set by every vector load and store. It
 //        is the data type of the vreg when the access moves the value as it
 //        is, and a different one when the access converts.
+// group - number of mem_dt elements per broadcast group (vload_bcast) or
+//         per mask bit (vload_masked).
 // hint  - for tload, vload, and vload_masked, the hints of the access (see
 //         `mem_hint_t`).
 // prefetch_kind - for prefetch, the kind of the prefetch (see
@@ -422,8 +425,7 @@ struct DNNL_API ir_t {
     // for a full vector and `vload_scalar`/`vstore_scalar` for one element,
     // since neither needs a mask register.
     void vload_masked(vreg_t dst, vreg_t base, dim_t disp, vreg_t mask,
-            data_type_t mem_dt, mem_hint_t hint = mem_hint_t::none,
-            int group = 1);
+            data_type_t mem_dt, int group, mem_hint_t hint = mem_hint_t::none);
     void vstore_masked(vreg_t base, dim_t disp, vreg_t src, vreg_t mask,
             data_type_t mem_dt);
 

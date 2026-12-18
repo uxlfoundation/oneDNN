@@ -613,7 +613,7 @@ ir::vreg_t load_per_n(ir::ir_t &ir, const out_block_t &blk, int ld,
             = blk.ld_tail_mask != ir::vreg_t::none && ld == blk.ld_block2 - 1;
 
     if (is_tail) {
-        ir.vload_masked(v, ptr, off, blk.ld_tail_mask, mem_dt);
+        ir.vload_masked(v, ptr, off, blk.ld_tail_mask, mem_dt, 1);
     } else {
         ir.vload(v, ptr, off, mem_dt);
     }
@@ -791,7 +791,7 @@ void emit_output_path(ir::ir_t &ir, const conf_t &cfg,
                 else
                     ir.vload_masked(c, regs.advancing.c_ptr,
                             cfg.c_off(blk.bd_start + bd, cfg.ld_pos(blk, ld)),
-                            blk.ld_tail_mask, cfg.output.dt_c);
+                            blk.ld_tail_mask, cfg.output.dt_c, 1);
                 ir.vadd(acc[bd * blk.ld_block2 + ld], c);
             }
         }

@@ -352,7 +352,8 @@ void emit_acc_load(ir::ir_t &ir, const brgemv_ir_conf_t &cfg,
     else if (n_elems == cfg.acc_elems)
         ir.vload(dst, base, disp, mem_dt);
     else
-        ir.vload_masked(dst, base, disp, regs.invariant.acc_tail_mask, mem_dt);
+        ir.vload_masked(
+                dst, base, disp, regs.invariant.acc_tail_mask, mem_dt, 1);
 }
 
 // Stores the `n_elems` outputs an accumulator holds. The counterpart of
@@ -570,10 +571,10 @@ void emit_microkernel_tail(ir::ir_t &ir, const brgemv_ir_conf_t &cfg,
         ir::vreg_t mask) {
     const ir::vreg_t x = ir.new_vec(cfg.dt_x_reg);
     const ir::vreg_t a = ir.new_vec(cfg.dt_a_reg);
-    ir.vload_masked(x, x_ptr, 0, mask, cfg.dt_x);
+    ir.vload_masked(x, x_ptr, 0, mask, cfg.dt_x, 1);
     for (int acc_idx = 0; acc_idx < (int)acc.size(); acc_idx++) {
         ir.vload_masked(a, a_ptr, cfg.dt_sz_a * (dim_t)acc_idx * cfg.lda, mask,
-                cfg.dt_a);
+                cfg.dt_a, 1);
         ir.vdot(acc[acc_idx].reg, a, x);
     }
 }
@@ -642,7 +643,7 @@ void emit_microkernel(ir::ir_t &ir, const brgemv_ir_conf_t &cfg,
             ir.vload(a, a_ptr, a_off, cfg.dt_a);
         else
             ir.vload_masked(
-                    a, a_ptr, a_off, regs.invariant.acc_tail_mask, cfg.dt_a);
+                    a, a_ptr, a_off, regs.invariant.acc_tail_mask, cfg.dt_a, 1);
         ir.vdot(acc[acc_idx].reg, a, x);
     }
 }

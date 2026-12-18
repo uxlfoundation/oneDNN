@@ -327,7 +327,7 @@ status_t grouped_matmul_attr_check(
     }
 
     // Zero points: integer src/wei only, with the masks of the scales or a
-    // common one for u3 wei in the default mode
+    // common one for u2/u3 wei in the default mode
     const auto &zp = attr->zero_points_;
     const dim_t src_zp_gK = zp.get_group(DNNL_ARG_SRC, -1);
     const dim_t wei_zp_gK = zp.get_group(DNNL_ARG_WEIGHTS, -2);
@@ -351,7 +351,8 @@ status_t grouped_matmul_attr_check(
         const int mask = zp.get_mask(DNNL_ARG_WEIGHTS);
         VCHECK_MATMUL_UNIMPL(types::is_integral_dt(wei_dt)
                         && (utils::one_of(mask, wei_colwise, wei_k_grouped)
-                                || (mask == 0 && wei_dt == u3 && !wei_zp_sbzp))
+                                || (mask == 0 && utils::one_of(wei_dt, u3, u2)
+                                        && !wei_zp_sbzp))
                         && (mask == wei_k_grouped ? wei_zp_gK > 1
                                                   : zp.has_default_groups(
                                                             DNNL_ARG_WEIGHTS)),

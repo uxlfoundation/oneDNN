@@ -1,4 +1,11 @@
 --reset
+--dt=f16 --ktag=adbc --vtag=acbd --scale=mul
+1x16x1x128:1x2x128x4096:1x2x4096x128
+1x16x1x128:1x2x128x16384:1x2x16384x128
+--mask=buffer_1d,causal_bottom_right
+2x4x4x128:2x2x128x4097:2x2x4097x128
+
+--reset
 # No mask
 --dt=f16,bf16
 --match=Small

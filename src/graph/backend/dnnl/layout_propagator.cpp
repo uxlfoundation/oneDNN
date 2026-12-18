@@ -1763,10 +1763,6 @@ status_t layout_propagator_for_sdpa(std::shared_ptr<op_t> &op,
         const dnnl::engine &p_engine, pd_cache_t &pd_cache,
         const graph_attr_t &graph_attr, bool use_block_layout,
         subgraph_rewriter_t &rewriter) {
-    UNUSED(p_engine);
-    UNUSED(pd_cache);
-    UNUSED(graph_attr);
-    UNUSED(use_block_layout);
     UNUSED(rewriter);
 
     size_t output_idx = 0;
@@ -1809,11 +1805,10 @@ status_t layout_propagator_for_sdpa(std::shared_ptr<op_t> &op,
         expected_md = make_dnnl_memory_desc(out_lt);
     }
     status_t status = fill_layout_info(dst_val, expected_md);
+    VCHECK_LAYOUT_PROPAGATOR(status == status::success, status,
+            "sdpa: failed to fill layout info for the destination");
 
-    // fill scratchpads dimensions and data type to scratchpad value_t
     value_ptr scratchpad_val = op->get_output_value(output_idx++);
-    const memory::desc scratchpad_desc;
-    status = fill_layout_info(scratchpad_val, scratchpad_desc);
 
     if (op->get_attr<bool>(op_attr::is_training)) {
         value_ptr stats_val = op->get_output_value(output_idx);
@@ -1841,15 +1836,18 @@ status_t layout_propagator_for_sdpa(std::shared_ptr<op_t> &op,
         VCHECK_LAYOUT_PROPAGATOR(status == status::success, status,
                 "sdpa: failed to fill layout info for the softmax stats");
     }
-    return status;
+
+    const auto &pd = sdpa_executable_t::create_desc(
+            op, p_engine, pd_cache, graph_attr, use_block_layout);
+    VCHECK_LAYOUT_PROPAGATOR(pd.get(true), status::unimplemented,
+            "sdpa: failed to create primitive descriptor");
+    return fill_layout_info(scratchpad_val, pd.scratchpad_desc());
 }
 
 status_t layout_propagator_for_sdpa_bwd(std::shared_ptr<op_t> &op,
         const dnnl::engine &p_engine, pd_cache_t &pd_cache,
         const graph_attr_t &graph_attr, bool use_block_layout,
         subgraph_rewriter_t &rewriter) {
-    UNUSED(pd_cache);
-    UNUSED(use_block_layout);
     UNUSED(rewriter);
 
     // Helper: derive a memory desc for a diff output from the corresponding
@@ -1886,85 +1884,7 @@ status_t layout_propagator_for_sdpa_bwd(std::shared_ptr<op_t> &op,
     VCHECK_LAYOUT_PROPAGATOR(status == status::success, status,
             "failed to fill layout info for sdpa_bwd diff_value");
 
-    // scratchpad (output 3): create the pd to get the real scratchpad size
-    {
-        const bool with_scale = op->get_attr<bool>(op_attr::with_scale);
-        const auto mask_type = static_cast<attn_mask_type_t>(
-                op->get_attr<int64_t>(op_attr::mask_type));
-        const bool is_invert_scale = op->has_attr(op_attr::is_invert_scale)
-                ? op->get_attr<bool>(op_attr::is_invert_scale)
-                : false;
-        const bool with_explicit_mask = mask_type == attn_mask_type::buffer;
-
-        auto md_q = make_dnnl_memory_desc(op->get_input_logical_tensor(0));
-        auto md_k = make_dnnl_memory_desc(op->get_input_logical_tensor(1));
-        auto md_v = make_dnnl_memory_desc(op->get_input_logical_tensor(2));
-        auto md_dst = make_dnnl_memory_desc(op->get_input_logical_tensor(3));
-        auto md_diff_dst
-                = make_dnnl_memory_desc(op->get_input_logical_tensor(5));
-        auto md_diff_q = get_md_for_diff(op->get_input_logical_tensor(0));
-        auto md_diff_k = get_md_for_diff(op->get_input_logical_tensor(1));
-        auto md_diff_v = get_md_for_diff(op->get_input_logical_tensor(2));
-
-        dnnl::memory::desc md_scale, md_attn_mask, md_dS;
-        size_t idx = 6;
-        if (with_scale)
-            md_scale = make_dnnl_memory_desc(
-                    op->get_input_logical_tensor(idx++));
-        if (with_explicit_mask) {
-            md_attn_mask = make_dnnl_memory_desc(
-                    op->get_input_logical_tensor(idx++));
-            if (op->num_outputs() > 4)
-                md_dS = make_dnnl_memory_desc(op->get_output_logical_tensor(4));
-        }
-
-        const auto &sdpa_fusion_info = op->has_attr(op_attr::fusion_info)
-                ? op->get_attr<fusion_info_t>(op_attr::fusion_info)
-                : fusion_info_t();
-        dnnl::primitive_attr attr, qk_attr, vs_attr;
-        if (op->has_attr(op_attr::fusion_info)) {
-            qk_attr = make_dnnl_sdpa_primitive_attr(
-                    op, sdpa_fusion_info, attr_type_t::QK);
-            vs_attr = make_dnnl_sdpa_primitive_attr(
-                    op, sdpa_fusion_info, attr_type_t::VS);
-        }
-        qk_attr.set_accumulation_mode(str2accumulation_mode(
-                op->get_attr<std::string>(op_attr::qk_acc_mode)));
-        vs_attr.set_accumulation_mode(str2accumulation_mode(
-                op->get_attr<std::string>(op_attr::vs_acc_mode)));
-        attr.set_scratchpad_mode(dnnl::scratchpad_mode::user);
-        // sdpa primitive does not accept non-default apply_to_int.
-        set_graph_attributes(attr, graph_attr);
-
-        dim_t kv_head_number = op->get_input_logical_tensor(1).dims[1];
-        const alg_kind_t softmax_alg = alg_kind::softmax_accurate_inf_as_zero;
-
-        std::shared_ptr<primitive_desc_t> hint_fwd_pd;
-        status = create_sdpa_pd(hint_fwd_pd, p_engine.get(), md_q.get(),
-                md_k.get(), md_v.get(), md_dst.get(), md_attn_mask.get(),
-                md_scale.get(), is_invert_scale, kv_head_number, mask_type,
-                softmax_alg, impl::prop_kind::forward_training, attr.get(),
-                qk_attr.get(), vs_attr.get());
-        VCHECK_LAYOUT_PROPAGATOR(status == status::success, status,
-                "failed to create hint fwd pd for sdpa_bwd scratchpad");
-
-        std::shared_ptr<primitive_desc_t> sdpa_bwd_pd;
-        status = create_sdpa_pd(sdpa_bwd_pd, p_engine.get(), md_q.get(),
-                md_k.get(), md_v.get(), md_dst.get(), md_attn_mask.get(),
-                md_scale.get(), md_diff_q.get(), md_diff_k.get(),
-                md_diff_v.get(), md_diff_dst.get(), md_dS.get(),
-                is_invert_scale, kv_head_number, mask_type, softmax_alg,
-                attr.get(), hint_fwd_pd.get(), qk_attr.get(), vs_attr.get());
-        VCHECK_LAYOUT_PROPAGATOR(status == status::success, status,
-                "failed to create pd for sdpa_bwd scratchpad");
-
-        value_ptr scratchpad_val = op->get_output_value(output_idx++);
-        dnnl_memory_desc_t cloned_md = nullptr;
-        dnnl_memory_desc_clone(&cloned_md, sdpa_bwd_pd->scratchpad_md());
-        dnnl::memory::desc scratchpad_desc;
-        scratchpad_desc.reset(cloned_md);
-        status = fill_layout_info(scratchpad_val, scratchpad_desc);
-    }
+    value_ptr scratchpad_val = op->get_output_value(output_idx++);
 
     // diff_mask (output 4, optional)
     if (op->num_outputs() > output_idx) {
@@ -1977,7 +1897,11 @@ status_t layout_propagator_for_sdpa_bwd(std::shared_ptr<op_t> &op,
                 "failed to fill layout info for sdpa_bwd diff_mask");
     }
 
-    return status;
+    const auto &pd = sdpa_bwd_executable_t::create_desc(
+            op, p_engine, pd_cache, graph_attr, use_block_layout);
+    VCHECK_LAYOUT_PROPAGATOR(pd.get(true), status::unimplemented,
+            "sdpa_bwd: failed to create primitive descriptor");
+    return fill_layout_info(scratchpad_val, pd.scratchpad_desc());
 }
 
 status_t layout_propagator_for_host_scalar(std::shared_ptr<op_t> &op,

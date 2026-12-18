@@ -1385,13 +1385,13 @@ __attribute__((enable_if(sg == 16, "wrong subgroup size"))) {
     }
 
 #define cooperative_prefetch_2d(ptr, r, c, ld, sg_id, n_sg, sg_size, caching) \
-    cooperative_prefetch_2d_internal((const global uchar *)ptr, \
+    cooperative_prefetch_2d_internal((const global uchar *)(ptr), \
             (r) * sizeof(*(ptr)), c, (ld) * sizeof(*(ptr)), sg_id, n_sg, \
             sg_size, caching)
 
 #define cooperative_prefetch_2d_rem( \
         ptr, r, c, rmax, cmax, ld, sg_id, n_sg, sg_size, caching) \
-    cooperative_prefetch_2d_internal((const global uchar *)ptr, \
+    cooperative_prefetch_2d_internal((const global uchar *)(ptr), \
             (r) * sizeof(*(ptr)), c, (rmax) * sizeof(*(ptr)), cmax, \
             (ld) * sizeof(*(ptr)), sg_id, n_sg, sg_size, caching)
 
@@ -1444,7 +1444,6 @@ __attribute__((overloadable)) void cooperative_prefetch_2d_internal(
 
     const uint cl_per_sg = (cl + n_sg - 1) / n_sg;
     const uint cl_iters = (cl_per_sg + sg_size - 1) / sg_size;
-    const uint max_off = rbytes - 1 + (c - 1) * ld_bytes;
 #pragma unroll
     for (uint ii_cl = 0; ii_cl < cl_iters; ii_cl++) {
         uint i_cl = (ii_cl * cl_per_sg + sg_id) * sg_size
@@ -1452,7 +1451,8 @@ __attribute__((overloadable)) void cooperative_prefetch_2d_internal(
         if (i_cl < cl) {
             uint r_cl = i_cl % cl_per_col;
             uint c_cl = i_cl / cl_per_col;
-            uint pf_off = min(r_cl * 64 + c_cl * ld_bytes, max_off);
+            if (r_cl * 64 >= rbytes || c_cl >= c) continue;
+            uint pf_off = r_cl * 64 + c_cl * ld_bytes;
             const global uchar *pp = ptr + pf_off;
             __builtin_IB_lsc_prefetch_global_uchar(pp, 0, caching);
         }

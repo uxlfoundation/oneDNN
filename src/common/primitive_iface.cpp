@@ -55,11 +55,16 @@ void unpoison_outputs(const exec_args_t &args) {
     }
 }
 
+// Engine and primitive cache blobs both carry the oneDNN version, so the magic
+// value tells an engine cache blob passed as a primitive cache blob apart.
+constexpr uint32_t primitive_cache_blob_magic = 0x52504e4f;
+
 // Kernel binaries are valid only for the build, device, and driver that
 // generated them; the header lets a mismatching blob be rejected instead of
 // loading foreign binaries.
 status_t serialize_cache_blob_header(
         serialization_stream_t &sstream, const engine_t *engine) {
+    sstream.append(primitive_cache_blob_magic);
     append_version(sstream);
     return engine->serialize_device(sstream);
 }
@@ -252,6 +257,14 @@ status_t dnnl_primitive_create_from_cache_blob(
     if (!primitive_desc_iface->engine()->is_cache_blob_supported()) {
         return status::unimplemented;
     }
+
+    serialization_stream_t magic;
+    magic.append(primitive_cache_blob_magic);
+    const auto &magic_data = magic.get_data();
+    VERROR_ENGINE(size >= magic_data.size()
+                    && std::equal(
+                            magic_data.begin(), magic_data.end(), cache_blob),
+            invalid_arguments, "cache blob is not a primitive cache blob");
 
     serialization_stream_t header;
     CHECK(serialize_cache_blob_header(header, primitive_desc_iface->engine()));

@@ -2354,9 +2354,7 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
     bool relo_conv_weights_wi = true;
     const auto rd_wi = jcp.kw * jcp.ic;
     const auto rnd_rd_wi = (float)rnd_up(rd_wi, jcp.simd_w);
-    // TODO: enable relo for fp8 with f16 vnni block later
-    if (!jcp.wei_plain && !(jcp.is_fp8 && jcp.vnni_block == 2)
-            && relo_supported_isa && relo_reasonable_isa) {
+    if (!jcp.wei_plain && relo_supported_isa && relo_reasonable_isa) {
         if (jcp.vnni_block == 1 /* For f32 weights are in needed layout */
                 || (jcp.ic % wei_ic_padding(rd_wi) == 0
                         && IMPLICATION(

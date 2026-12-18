@@ -3720,7 +3720,7 @@ void jit_sve_conv_bwd_weights_kernel_f32_t<isa>::compute_oh_loop_common() {
 
     /* Compute bottom edge */
     if (b_pad > 0) {
-        cmp(reg_oj, oh);
+        cmp_imm(reg_oj, oh, reg_tmp_imm);
         b(GE, oh_bpad_label_end);
 
         if (is_dilated) {

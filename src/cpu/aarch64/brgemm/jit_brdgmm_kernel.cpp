@@ -835,7 +835,7 @@ void jit_brdgmm_kernel_base_t::compute_loop() {
             if (do_loop_n) {
                 if (vlen_tail_in_loop) {
                     Label done_k_mask;
-                    cmp(reg_aux_N, n_loop_work - n_loop_step);
+                    cmp_imm(reg_aux_N, n_loop_work - n_loop_step, X_TMP_0);
                     b(LT, done_k_mask);
                     mov(k_mask.b, P_ALL_ONE / T_z, k_tail_mask.b);
                     L(done_k_mask);

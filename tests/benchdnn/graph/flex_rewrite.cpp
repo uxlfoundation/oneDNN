@@ -1383,7 +1383,10 @@ bool flex_rewrite_t::get_inport_shape_stride(const std::string &in_shape,
                 = in_shape.substr(delimiter_pos + 1, in_length);
 
         // if new shape does not contain numbers and `x` only
-        if (delimiter_pos != 0 && !all_digit_cross(shape)) return false;
+        if (delimiter_pos != 0 && !all_digit_cross(shape)) {
+            msg = err_msg;
+            return false;
+        }
 
         if (all_letters(mtag_or_stride))
             // if only memory tag is provied, such as --in-shapes=0:*abdc.
@@ -1391,8 +1394,12 @@ bool flex_rewrite_t::get_inport_shape_stride(const std::string &in_shape,
         else if (all_digit_cross(mtag_or_stride))
             // if only strides are provied, such as --in-shapse=0:*1x16x4
             stride = mtag_or_stride;
-        else
+        else {
+            msg = "Strides are expected in the form of `NUMxNUMxNUM...` with "
+                  "non-negative numbers. A tag must be composed of letters "
+                  "only.";
             return false;
+        }
         return true;
     } else if (all_letters(in_shape)) {
         // if a new memory tag is provided without a delimiter

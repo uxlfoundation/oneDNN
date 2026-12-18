@@ -296,7 +296,7 @@ void ref_prelu_bwd_t::calculate_shared_axes(const byte *src,
     const memory_desc_wrapper data_d(pd()->src_md(0));
     const memory_desc_wrapper weights_d(pd()->weights_md(0));
 
-    dims_t dims_d, dims_w;
+    dims_t dims_d {}, dims_w {};
     for (int i = 0; i < max_supported_ndims; i++) {
         dims_d[i] = (data_d.dims()[i] != 0) ? data_d.dims()[i] : 1;
         dims_w[i] = (weights_d.dims()[i] != 0) ? weights_d.dims()[i] : 1;

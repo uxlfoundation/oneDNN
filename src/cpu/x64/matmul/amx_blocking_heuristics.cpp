@@ -1388,7 +1388,6 @@ void matmul_amx_blocking_params_micro_t::find_best_blocking(
             ? nstl::min<int>(
                       saturate<int>(1, 7, bgmmc.nthr / 8), max_k_parallel_work)
             : 1;
-    int iter = 0;
     const int runtime_M_chunk = bgmmc.lda_big_pow2() ? 2 : 4;
     const int runtime_N_chunk = 2;
 
@@ -1453,7 +1452,7 @@ void matmul_amx_blocking_params_micro_t::find_best_blocking(
         for_(dim_t n_blk = bgmmc.N_blk; n_blk >= min_N_blk; n_blk -= 16)
         for_(dim_t m_blk : mblk_candidates)
         for_(dim_t n_ch_sz = desired_N_chunk; n_ch_sz >= 1; n_ch_sz--)
-        for (dim_t m_ch_sz = desired_M_chunk; m_ch_sz >= 1; m_ch_sz--, iter++) {
+        for (dim_t m_ch_sz = desired_M_chunk; m_ch_sz >= 1; m_ch_sz--) {
             current_blocking.set_blocking_parameters(
                     nthr_k, n_blk, n_ch_sz, m_blk, m_ch_sz);
 

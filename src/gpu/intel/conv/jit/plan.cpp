@@ -2169,6 +2169,14 @@ private:
         if (cfg_.hw() < ngen::HW::XeHPC) return false;
         if (cfg_.hw() == ngen::HW::Xe3p && is_a && (prb.ksp > 1)) return false;
         if (!cfg_.is_dpas_or_dpasw_fma()) return false;
+        if (cfg_.hw() == ngen::HW::Xe3 && prb.is_fwd && prb.ic <= 1920
+                && cfg_.src_layout().compute_unnormalized_tag() == "axb") {
+            // On Xe3 parts with more than 16 EUs, zero prefetching is faster
+            // than the double-buffered prefetch scheme for f16 forward conv
+            // with plain axb sources and ic 960-1920.
+            int eu_thr = gpu_utils::dev_getenv("conv_pf_zero_eu", 32);
+            if (cfg_.hw().eu_count() > eu_thr) return false;
+        }
         if (is_a && !prb.is_bwd_d && !prb.ab_swap_transpose && is_small_ic(prb)
                 && cfg_.is_dp_fma())
             return false;

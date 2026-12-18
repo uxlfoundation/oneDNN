@@ -207,6 +207,7 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
                 k |= verbose_t::create_profile | verbose_t::exec_profile;
             if (s == "profile_create") k |= verbose_t::create_profile;
             if (s == "profile_exec") k |= verbose_t::exec_profile;
+            if (s == "trace") k |= verbose_t::trace;
             // Enable profiling to external libraries
             if (s == "profile_externals") k |= verbose_t::profile_externals;
             if (s == "warn") k |= verbose_t::warn;
@@ -301,6 +302,12 @@ uint32_t get_verbose(verbose_t::flag_kind verbosity_kind,
         result = verbose_t::get_debuginfo(verbose.get());
     bool filter_result = flags & filter_kind;
     return filter_result ? result : 0;
+}
+
+uint64_t verbose_t::next_trace_id() {
+    // Relaxed ordering suffices because the counter only guarantees unique IDs.
+    static std::atomic<uint64_t> trace_id_counter {1};
+    return trace_id_counter.fetch_add(1, std::memory_order_relaxed);
 }
 
 static setting_t<bool> verbose_timestamp {false};
@@ -1892,6 +1899,7 @@ void verbose_printf_impl(const char *raw_fmt_str, verbose_t::flag_kind kind) {
                         {verbose_t::create_profile, log_manager_t::info},
                         {verbose_t::profile_externals, log_manager_t::info},
                         {verbose_t::exec_profile, log_manager_t::info},
+                        {verbose_t::trace, log_manager_t::trace},
                         {verbose_t::exec_check, log_manager_t::error},
                         {verbose_t::error, log_manager_t::critical},
                         {verbose_t::warn, log_manager_t::warn},

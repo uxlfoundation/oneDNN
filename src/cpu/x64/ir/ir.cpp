@@ -158,6 +158,18 @@ void ir_t::vload_bcast(
     ops_.push_back(op);
 }
 
+void ir_t::vload_widen(
+        vreg_t dst, vreg_t base, dim_t disp, int n_elems, data_type_t mem_dt) {
+    op_t op;
+    op.kind = op_kind_t::vload_widen;
+    op.dst = dst;
+    op.imm = n_elems;
+    op.mem.base = base;
+    op.mem.disp = disp;
+    op.mem_dt = mem_dt;
+    ops_.push_back(op);
+}
+
 void ir_t::vdot(vreg_t dst, vreg_t a, vreg_t b) {
     op_t op;
     op.kind = op_kind_t::vdot;
@@ -178,6 +190,33 @@ void ir_t::vadd(vreg_t dst, vreg_t src) {
 void ir_t::vmul(vreg_t dst, vreg_t src) {
     op_t op;
     op.kind = op_kind_t::vmul;
+    op.dst = dst;
+    op.s0 = src;
+    ops_.push_back(op);
+}
+
+void ir_t::vcmp_ne_zero(vreg_t dst, vreg_t src) {
+    assert(vreg_info_[(int)dst].kind == reg_kind_t::mask
+            && "vcmp_ne_zero: dst must be a mask vreg");
+    op_t op;
+    op.kind = op_kind_t::vcmp_ne_zero;
+    op.dst = dst;
+    op.s0 = src;
+    ops_.push_back(op);
+}
+
+void ir_t::vblend(vreg_t dst, vreg_t src, vreg_t mask) {
+    op_t op;
+    op.kind = op_kind_t::vblend;
+    op.dst = dst;
+    op.s0 = src;
+    op.s1 = mask;
+    ops_.push_back(op);
+}
+
+void ir_t::vbcast(vreg_t dst, vreg_t src) {
+    op_t op;
+    op.kind = op_kind_t::vbcast;
     op.dst = dst;
     op.s0 = src;
     ops_.push_back(op);
@@ -477,6 +516,7 @@ void ir_t::def_use(
         case op_kind_t::vload:
         case op_kind_t::vload_scalar:
         case op_kind_t::vload_bcast:
+        case op_kind_t::vload_widen:
             u(op.mem.base);
             d(op.dst);
             break;
@@ -495,6 +535,17 @@ void ir_t::def_use(
         case op_kind_t::vadd: // read-modify-write
         case op_kind_t::vmul: // read-modify-write
             u(op.dst);
+            u(op.s0);
+            d(op.dst);
+            break;
+        case op_kind_t::vblend: // dst = mask ? s0 : dst; reads dst, s0, mask
+            u(op.dst);
+            u(op.s0);
+            u(op.s1);
+            d(op.dst);
+            break;
+        case op_kind_t::vbcast: // overwrites dst, reads s0
+        case op_kind_t::vcmp_ne_zero: // overwrites dst, reads s0
             u(op.s0);
             d(op.dst);
             break;

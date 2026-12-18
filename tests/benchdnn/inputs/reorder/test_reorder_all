@@ -60,6 +60,9 @@
 --stag=aBx4b,aBx8b --dtag=aBx16b 2x71x16x16 2x72x16x16 2x73x16x16
 --stag=aBx16b      --dtag=aBx8b  2x71x16x16 2x72x16x16 2x73x16x16
 
+# S8 MMLA weight packing with IC and OC tails.
+--reset --sdt=s8 --ddt=s8 --stag=abx --dtag=OhwI2i16o8i,OhwI2i32o8i 33x17x3x3
+
 # Isolated jit:blk coverage with no jit:uni execution
 --reset
 --sdt=f32 --ddt=f32

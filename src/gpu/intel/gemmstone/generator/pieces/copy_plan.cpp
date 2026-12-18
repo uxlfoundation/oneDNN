@@ -122,13 +122,45 @@ static bool isSubsetOf(DataType dt1, DataType dt2)
 
 CopyOperand::CopyOperand(RegData rd)
         : grf(rd.getBase()), offset(rd.getLogicalOffset()),
-          stride(rd.getHS()), type(rd.getType()), kind(GRF),
-          overwrite(false), overwriteStride(false), neg(rd.getNeg()), abs(rd.getAbs())
+          stride(rd.getHS()), type(rd.getType()), kind(rd.isNull() ? Null : GRF),
+          neg(rd.getNeg()), abs(rd.getAbs())
 {
     if (rd.getAbs()) stub("Unsupported modifier");
     if (rd.getVS() != 0 || rd.getWidth() != 0)
         if (rd.getVS() != rd.getWidth() * stride)
             vs = rd.getVS(), width = rd.getWidth();
+}
+
+CopyOperand &CopyOperand::advance(HW hw, int elems)
+{
+    if (kind == Flag) {
+        offset += elems;
+        return *this;
+    }
+    if (kind != GRF) return *this;
+
+    int ne = bytesToElements(GRF::bytes(hw), type);
+    int newOffset = offset;
+    if (width) {
+        newOffset += (elems / width) * vs;
+        elems %= width;
+    }
+    newOffset += elems * stride;
+    int grfOffset = newOffset / ne;
+    if (newOffset < 0 && newOffset % ne != 0)
+        grfOffset--;
+    grf += grfOffset;
+    offset = newOffset - grfOffset * ne;
+    return *this;
+}
+
+CopyOperand CopyOperand::sub(HW hw, int offset, int stride) const
+{
+    auto op = *this;
+    op.advance(hw, offset);
+    op.stride = stride;
+    op.vs = op.width = 0;
+    return op;
 }
 
 CopyOperand CopyOperand::operator-() const
@@ -483,18 +515,16 @@ std::array<CopyInstruction*, n> CopyPlan::splitMultiple(CopyInstruction &i)
 //   a call to mergeChanges.
 CopyInstruction &CopyPlan::join(CopyInstruction &i1, CopyInstruction &i2, int maxGap)
 {
-    // Reorder ranges to be adjacent, if possible, to reduce temporary usage.
-    CopyInstruction *ifirst = nullptr, *ilast = nullptr;
-    if (i1.range.end < i2.range.start)
-        ifirst = &i1, ilast = &i2;
-    else if (i2.range.end < i1.range.start)
-        ifirst = &i2, ilast = &i1;
+    if (i1.isInvalid() || i2.isInvalid()) return invalidInsn;
 
-    if (ifirst && ilast) {
-        bool gapTooLarge = (ifirst->range.end + maxGap + 1 < ilast->range.start);
-        if (!freezeRange && trySwapRanges(ilast->range, ifirst->range.end + 1))
-            gapTooLarge = false;
-        if (gapTooLarge)
+    // Reorder ranges to be adjacent, if possible, to reduce temporary usage.
+    auto *ifirst = (i1.range.end < i2.range.start) ? &i1 : &i2;
+    auto *ilast  = (i1.range.end < i2.range.start) ? &i2 : &i1;
+
+    if (ifirst->range.end < ilast->range.start) {
+        int target = ifirst->range.end + 1;
+        if ((freezeRange || !tryMoveRange(ilast->range, target))
+                && target + maxGap < ilast->range.start)
             return invalidInsn;
     }
 
@@ -504,43 +534,39 @@ CopyInstruction &CopyPlan::join(CopyInstruction &i1, CopyInstruction &i2, int ma
     return i1;
 }
 
-// Try to swap ranges so that the range [min0, max0] is moved to start at min1.
-// Returns true if successful.
-bool CopyPlan::trySwapRanges(const CopyRange &range, int min1)
+// Try to move `range` so that it starts at `start`, rotating intermediate
+// ranges to preserve their relative order.
+bool CopyPlan::tryMoveRange(CopyRange range, int start)
 {
-    const auto &min0 = range.start;
-    const auto &max0 = range.end;
-    int max1 = min1 + max0 - min0;
-    if (max0 >= min1 && max1 >= min0) return false;       /* ranges overlap */
+    if (!range || start < 0) return false;
+    if (start == range.start) return true;
 
-    // Check validity of swap.
-    auto moveOK = [](CopyInstruction &i, int minN, int maxN) -> bool {
-        if (i.range.start < minN && i.range.end >= minN) return false;
-        if (i.range.end > maxN && i.range.start <= maxN) return false;
+    int len = range.end - range.start + 1;
+    int c0 = std::min(range.start, start);
+    int c1 = (start < range.start) ? range.start : (range.end + 1);
+    int c2 = std::max(range.end + 1, start + len);
+
+    auto canRotate = [=](const CopyInstruction &i) {
+        for (int c : {c0, c1, c2})
+            if (i.range.start < c && c <= i.range.end) return false;
         return true;
     };
+    for (const auto *list : {&insns, &newInsns})
+        for (const auto &i : *list)
+            if (!canRotate(i)) return false;
 
-    for (auto &i: insns) {
-        if (!moveOK(i, min0, max0)) return false;
-        if (!moveOK(i, min1, max1)) return false;
+    // Rotate [c0, c1) and [c1, c2).
+    int delta0 = c2 - c1, delta1 = c1 - c0;
+    for (auto *list : {&insns, &newInsns}) {
+        for (auto &i : *list) {
+            if (!i.range) continue;
+            int delta = (i.range.start >= c0 && i.range.end < c1) ?  delta0
+                      : (i.range.start >= c1 && i.range.end < c2) ? -delta1
+                                                                  :  0;
+            i.range.start += delta;
+            i.range.end += delta;
+        }
     }
-
-    for (auto &i: newInsns) {
-        if (!moveOK(i, min0, max0)) return false;
-        if (!moveOK(i, min1, max1)) return false;
-    }
-
-    // Execute swap.
-    int diff = min1 - min0;
-    auto swap = [=](CopyInstruction &i) {
-        if (i.range.start >= min0 && i.range.end <= max0)
-            i.range.start += diff, i.range.end += diff;
-        else if (i.range.start >= min1 && i.range.end <= max1)
-            i.range.start -= diff, i.range.end -= diff;
-    };
-
-    for (auto &i: insns)    swap(i);
-    for (auto &i: newInsns) swap(i);
     return true;
 }
 
@@ -3111,26 +3137,9 @@ void CopyPlan::legalizeSIMD(bool initial)
             isplit.range.start = i.range.start + startOff;
             isplit.range.end = i.range.start + endOff;
 
-            auto advance = [grf](CopyOperand &op, int n) {
-                if (op.kind == CopyOperand::Flag)
-                    op.offset += n;
-                if (op.kind != CopyOperand::GRF) return;
-                int ne = bytesToElements(grf, op.type);
-                if (op.width) {
-                    op.offset += (n / op.width) * op.vs;
-                    n %= op.width;
-                }
-                int grfOffset = (op.offset + n * op.stride) / ne;
-                op.grf += grfOffset;
-                op.offset += (n * op.stride - grfOffset * ne);
-            };
-
             i.simd -= simd0;
-            advance(i.dst, simd0);
-            advance(i.src0, simd0);
-            advance(i.src1, simd0);
-            advance(i.src2, simd0);
-            advance(i.flag, simd0);
+            for (auto *op : {&i.dst, &i.src0, &i.src1, &i.src2, &i.flag})
+                op->advance(hw, simd0);
             splitting = (i.simd > 0);
             simdOff += simd0;
         } else {
@@ -3599,7 +3608,7 @@ void CopyPlan::optimizeTranspose()
     auto ninsn = insns.size();
     for (size_t n1 = 0; n1 < ninsn; n1++) {
         auto &i1 = insns[n1];
-        if (i1.op != Opcode::mov || i1.simd == 0) continue;
+        if (i1.isInvalid() || i1.op != Opcode::mov) continue;
         const int8_t dstride = bytesToElements(4, i1.dst.type);
         const int8_t sstride = bytesToElements(4, i1.src0.type);
 
@@ -3667,9 +3676,11 @@ void CopyPlan::optimizeZip(bool zip2DSrc0)
 
     auto ninsn = insns.size();
     for (size_t n1 = 0; n1 < ninsn; n1++) {
+        auto &i1 = insns[n1];
+        if (i1.isInvalid()) continue;
         for (size_t n2 = n1 + 1; n2 < ninsn; n2++) {
-            auto &i1 = insns[n1];
             auto &i2 = insns[n2];
+            if (i2.isInvalid()) continue;
 
             if (i1.op != i2.op || i1.phase != i2.phase || i1.dst.grf != i2.dst.grf || i1.flag) break;
             if (i1.simd != i2.simd) continue;
@@ -3928,6 +3939,8 @@ void CopyPlan::optimizeWidenIntegers()
 //   The instructions may overlap partially or completely.
 //   On the initial pass (initial = true), there is no limit on the SIMD width.
 //   Otherwise, do not concatenate beyond SIMD32, or two registers.
+//   Instructions that each fill a separate temporary are concatenated by placing
+//   the temporaries back to back (up to two registers in total).
 //
 // Example input:
 //    mov (8)  r0.0<1>:uw  r10.0<1>:uw
@@ -3939,10 +3952,26 @@ void CopyPlan::optimizeConcatenate(bool initial)
 {
     const auto grf = ngen::GRF::bytes(hw);
     auto ninsn = insns.size();
+    const int maxMergedTempBytes = 2 * grf;
+
+    std::vector<int> tempWriteCount(temps.size());
+    for (const auto &i: insns)
+        if (!i.isInvalid() && i.dst.temp) tempWriteCount[i.dst.value]++;
+
+    // True if i is the only writer of its destination temporary and fills all of it, in whole GRFs.
+    auto isSoleFullWriter = [&](const CopyInstruction &i) {
+        const auto &d = i.dst;
+        if (!d.temp || d.kind != CopyOperand::GRF || d.grf || d.offset || d.stride != 1) return false;
+        const auto &t = temps[d.value];
+        return tempWriteCount[d.value] == 1 && t.bytes % grf == 0 && t.bytes == elementsToBytes(i.simd, d.type);
+    };
+
     for (size_t n1 = 0; n1 < ninsn; n1++) {
+        auto &i1 = insns[n1];
+        if (i1.isInvalid()) continue;
         for (size_t n2 = n1 + 1; n2 < ninsn; n2++) {
-            auto &i1 = insns[n1];
             auto &i2 = insns[n2];
+            if (i2.isInvalid()) continue;
 
             if (i1.op != i2.op || i1.phase != i2.phase || i1.flag || i2.flag) break;
 
@@ -3956,6 +3985,7 @@ void CopyPlan::optimizeConcatenate(bool initial)
                 if (o1.temp && (o1.value != o2.value)) return false;
                 if (o1.neg != o2.neg) return false;
                 if (o1.abs != o2.abs) return false;
+                if (o1.stride == 0 && !o1.width && !outTooFar) return o1 == o2;
                 auto lead = bytesToElements((o2.grf - o1.grf) * grf, o1.type) + (int)o2.offset - (int)o1.offset;
                 auto breadth = o1.stride * i1.simd;
                 auto elems = o1.stride ? lead / o1.stride : 0;
@@ -3966,8 +3996,13 @@ void CopyPlan::optimizeConcatenate(bool initial)
                 return (elems == simd1) && ((lead & (o1.stride - 1)) == 0) && (lead >= 0) && (lead <= breadth);
             };
 
+            // Separate destination temporaries can be made contiguous by placing i2's right after i1's.
+            const auto t1 = i1.dst.value, t2 = i2.dst.value;
+            bool appendTemp = isSoleFullWriter(i1) && isSoleFullWriter(i2) && i1.dst.type == i2.dst.type
+                    && temps[t1].bytes + temps[t2].bytes <= maxMergedTempBytes;
+
             bool tooFar = false;
-            bool doJoin = joinable(i1.dst, i2.dst, &tooFar) && joinable(i1.src0, i2.src0)
+            bool doJoin = (appendTemp || joinable(i1.dst, i2.dst, &tooFar)) && joinable(i1.src0, i2.src0)
                        && joinable(i1.src1, i2.src1) && joinable(i1.src2, i2.src2);
 
             int simd = std::max(simd1 + i2.simd, i1.simd);
@@ -3982,8 +4017,16 @@ void CopyPlan::optimizeConcatenate(bool initial)
                 if (simd == i1.simd)
                     // i1 completely overlaps i2; remove it.
                     i2.invalidate();
-                else if (auto &i = join(i1, i2))
+                else if (auto &i = join(i1, i2)) {
                     i.simd = simd;
+                    if (appendTemp) {
+                        const int shift = temps[t1].bytes / grf;
+                        for (auto &j: insns)
+                            for (auto o: {&j.dst, &j.src0, &j.src1, &j.src2})
+                                if (o->temp && o->value == t2) o->value = t1, o->grf += shift;
+                        temps[t1].bytes += temps[t2].bytes;
+                    }
+                }
             }
         }
     }
@@ -4241,14 +4284,17 @@ void CopyPlan::materializeTemps(const GRFAllocator &grfAllocator, const FlagAllo
     auto groupInstructions = [&](std::vector<bool> &joined, CopyRange &range) {
         range = {};
         joined.assign(joined.size(), false);
-
-        for (auto &i: insns) {
-            if (i.phase < minPhaseTemp || i.phase > maxPhaseTemp)
-                continue;
-            for (auto j = i.range.start; j < i.range.end; j++)
+        auto joinRange = [&](const CopyRange &r) {
+            for (auto j = r.start; j < r.end; j++)
                 joined[j] = true;
-            range |= i.range;
-        }
+            range |= r;
+        };
+        for (const auto &i: insns)
+            if (i.phase >= minPhaseTemp && i.phase <= maxPhaseTemp)
+                joinRange(i.range);
+        for (const auto &t: temps)
+            if (t.phaseMax >= minPhaseTemp && t.phaseMin <= maxPhaseTemp)
+                joinRange(t.range);
     };
 
     CopyRange range0;

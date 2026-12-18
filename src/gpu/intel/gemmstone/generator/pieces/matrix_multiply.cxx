@@ -657,24 +657,29 @@ void Generator<hw>::outerProductRepackC(int x0, int xr0, int nx, int h, bool rem
                                         const GEMMProblem &problem, const GEMMStrategy &strategy, GEMMState &state)
 {
     auto Tc = problem.Tc, Tc_compute = problem.Tc_compute();
-    const auto &C_layout = state.C_layout, &Cr_layout = state.Cr_layout;
-    const auto &C_regs = state.C_regs[0], &Cr_regs = state.Cr_regs;
-    int nec = elementsPerGRF(hw, Tc_compute);
-    bool globalCM = C_layout.colMajor();
-    bool scaleA = state.lateScale2DA, scaleB = state.lateScale2DB;
+    auto C = state.C_tensor(), Cr = state.Cr_tensor();
+    bool globalCM = C.isColMajor();
+    if (!globalCM) {
+        C.transpose();
+        Cr.transpose();
+    }
 
     // Folds raw sums (from systolic or non-systolic accumulateSum) in Asr/Bsr into
     // As/Bs, using the same k-group scale/indexing as the A*B product above.
     // Only systolic/FMA sums are accumulated in Asr/Bsr; others go directly to As/Bs.
     bool sumA = state.systolicSumA || state.fmaSumA;
     bool sumB = state.systolicSumB || state.fmaSumB;
+    bool hasSum = sumA || sumB;
     if (globalCM ? sumB : sumA) stub();
 
     if (Tc.size() != Tc_compute.size()) stub();
     if (state.C_buffers > 1) stub();
 
-    int ny = strategy.unroll[globalCM ? LoopN : LoopM];
-    int nacc = AccumulatorRegister::count(hw, strategy.GRFs, Tc.real().ngen());
+    auto Xs  = hasSum ? state.sumTensor(sumA, false) : RegisterTensor();
+    auto Xsr = hasSum ? state.sumTensor(sumA, true)  : RegisterTensor();
+
+    if (!C.hasUnitStride() || !Cr.hasUnitStride()) stub();
+    if (hasSum && (!Xs.hasUnitStride() || !Xsr.hasUnitStride())) stub();
 
     /* Apply late A/B offsets to pre-repacked data */
     bool doAO2DLate = problem.needsBGroupSums();
@@ -690,130 +695,89 @@ void Generator<hw>::outerProductRepackC(int x0, int xr0, int nx, int h, bool rem
         }
     }
 
-    /* Main repacking logic */
-    struct WorkItem {
-        Subregister C, Cr;
-        int simd, iacc;
-        std::array<Subregister, 2> scale;
-        std::array<int, 2> scaleStride;
+    auto scaleX = state.lateScaleTensor(globalCM, problem);
+    auto scaleY = state.lateScaleTensor(!globalCM, problem);
 
-        RegData acc(Type T) const {
-            return AccumulatorRegister(iacc).retype(T.ngen());
+    bool combineScales = scaleX && scaleY;
+    bool vecX = combineScales && scaleX.hasUnitStride();
+    bool vecY = combineScales && !vecX && scaleY.hasUnitStride();
+    int ny = C.cols();
+    int nec = elementsPerGRF(hw, Tc);
+    constexpr int maxScaleTmpGRFs = 2;
+    int maxScaleElems = maxScaleTmpGRFs * nec;
+
+    CopyPlan plan(getProductFamily(), strategy.systolicAvailable);
+    auto convert = [&](const RegisterTensor &tensor) {
+        if (Tc == Tc_compute || !tensor) return;
+        auto mod = Tc.isInteger() ? sat : InstructionModifier {};
+        for (int y = 0; y < tensor.cols(); y++) {
+            for (int dx = 0, ne; dx < nx; dx += ne) {
+                ne = nx - dx;
+                CopyOperand src = tensor.subvec(xr0 + dx, y, ne);
+                auto dst = src;
+                dst.type = Tc.ngen();
+                plan.append(0, Opcode::mov, ne, mod, dst, src);
+            }
         }
     };
+    convert(Cr);
+    convert(Xsr);
 
-    std::vector<WorkItem> items;
-    items.reserve(nacc);
+    for (int x = x0, x1 = x0 + nx, xStep; x < x1; x += xStep) {
+        xStep = x1 - x;
+        if (combineScales)
+            xStep = std::min(xStep, vecX ? maxScaleElems - x % nec
+                                         : scaleX.groupRemR(x));
+        for (int y0 = 0, yStep; y0 < ny; y0 += yStep) {
+            yStep = ny - y0;
+            if (combineScales)
+                yStep = std::min(yStep, vecY ? maxScaleElems
+                                             : scaleY.groupRemR(y0));
 
-    auto processItems = [&] {
-        for (const auto &i: items)
-            mov(i.simd, i.acc(Tc), i.Cr(1));
-        for (const auto &i : items)
-            if (i.scale[1].isValid())
-                mul(i.simd, i.acc(Tc), i.acc(Tc), i.scale[1](i.scaleStride[1]));
-        for (const auto &i: items) {
-            if (i.scale[0].isValid())
-                mad(i.simd, i.C(1), i.C(1), i.acc(Tc), i.scale[0](i.scaleStride[0]));
-            else
-                add(i.simd, i.C(1), i.C(1), i.acc(Tc));
-        }
-        items.clear();
-    };
-
-    int iacc = 0;
-
-    for (int x1 = 0; x1 < nx; x1 += 2 * nec) {
-        int x = x0 + x1, xr = xr0 + x1;
-        int xchunk = std::min(nx - x1, 2 * nec);
-        for (int y = 0; y < ny + sumA + sumB; y++) {
-            auto i = globalCM ? x : y;
-            auto j = globalCM ? y : x;
-            auto ir = globalCM ? xr : y;
-            auto jr = globalCM ? y : xr;
-
-            int ne = 0, ner = 0, nes[2] = { 0 };
-            const RegisterBlock *C_block, *Cr_block;
-            Subregister C, Cr;
-
-            bool doASum = sumA && y == ny;
-            bool doBSum = sumB && y == ny;
-
-            if (y < ny) {
-                C  =  C_layout.find(i,  j,  C_regs,  &ne,  &C_block);
-                Cr = Cr_layout.find(ir, jr, Cr_regs, &ner, &Cr_block);
-            } else if (doASum) {
-                C  =  state.As_layout.find(x,  0, state.As_regs,  &ne,  &C_block);
-                Cr = state.Asr_layout.find((state.systolicSumA || state.fmaSumA) ? xr : x, 0, state.Asr_regs, &ner, &Cr_block);
-            } else if (doBSum) {
-                C  =  state.Bs_layout.find(0, x,  state.Bs_regs,  &ne,  &C_block);
-                Cr = state.Bsr_layout.find(0, (state.systolicSumB || state.fmaSumB) ? xr : x, state.Bsr_regs, &ner, &Cr_block);
-            } else stub();
-
-            ne = std::min({ne, ner, xchunk});
-
-            std::array<Subregister, 2> scale;
-            std::array<int, 2> scaleStride = {0, 0};
-            int nscale = 0;
-            if (scaleA && !doBSum) {
-                // TODO: handle non-repacked case correctly.
-                // TODO: handle M/N grouping < M/N unroll correctly.
-                int hs = (h / problem.aqGroupK) % state.kaqLate;
-                int is = i / problem.aqGroupM;
-                scale[nscale] = state.Ar_scaleLayout.find(is, hs, state.Ar_scaleRegs, &nes[nscale]);
-                scaleStride[nscale] = globalCM ? 1 : 0;
-                if (nes[nscale] < ne) scaleStride[nscale] = 0;
-                nscale++;
-            }
-            if (scaleB && !doASum) {
-                int hs = (h / problem.bqGroupK) % state.kbqLate;
-                int js = j / problem.bqGroupN;
-                scale[nscale] = state.Br_scaleLayout.find(hs, js, state.Br_scaleRegs, &nes[nscale]);
-                scaleStride[nscale] = globalCM ? 0 : 1;
-                if (nes[nscale] < ne) scaleStride[nscale] = 0;
-                nscale++;
-            }
-
-            if (scaleStride[0] == 1) ne = std::min(ne, nes[0]);
-            if (scaleStride[1] == 1) ne = std::min(ne, nes[1]);
-
-            if (ne < xchunk) stub();
-            if (C_block->crosspack != 1 || Cr_block->crosspack != 1) stub();
-
-            WorkItem item = {C, Cr, ne, iacc, scale, scaleStride};
-            bool coalesce = false;
-
-            if (!items.empty()) {
-                auto &last = items.back();
-                coalesce = Tc.isFP();
-                coalesce &= (ne == nec && last.simd == nec);
-                coalesce &= (C.getBase() == last.C.getBase() + 1);
-                coalesce &= (Cr.getBase() == last.Cr.getBase() + 1);
-                for (int i = 0; i < 2; i++) if (scale[i].isValid()) {
-                    if (scaleStride[i] == 0)
-                        coalesce &= (scale[i] == last.scale[i]);
-                    else {
-                        coalesce &= (scale[i].getBase() == last.scale[i].getBase() + 1)
-                                 && (getBytes(scale[i].getType()) == Tc.size());
-                    }
+            CopyOperand scaleTmp;
+            if (combineScales) {
+                int len = vecX ? xStep : vecY ? yStep : 1;
+                scaleTmp = plan.newTemp(Tc.ngen(), len, 1, vecX ? x % nec : 0);
+                CopyOperand sb = vecY ? scaleX.broadcast(x, h) : scaleY.broadcast(y0, h);
+                for (int off = 0, ns; off < len; off += ns) {
+                    ns = len - off;
+                    CopyOperand sv = vecY ? scaleY.subvec(y0 + off, h, ns)
+                                          : scaleX.subvec(x + off, h, ns);
+                    plan.append(1, Opcode::mul, ns, scaleTmp.sub(hw, off), sv, sb);
                 }
             }
 
-            if (coalesce)
-                items.back().simd += ne;
-            else
-                items.push_back(item);
-
-            iacc += (ne > nec) ? 2 : 1;
-            if (Tc.isInteger() && (iacc & 1))
-                iacc++; /* only even accumulators allowed for integer types */
-            if (iacc >= nacc) {
-                processItems();
-                iacc = 0;
+            for (int y = y0; y < y0 + yStep; y++) {
+                CopyOperand sy;
+                if (combineScales && !vecX)        sy = scaleTmp.sub(hw, vecY ? (y - y0) : 0, 0);
+                else if (!combineScales && scaleY) sy = scaleY.broadcast(y, h);
+                for (int dx = 0, ne; dx < xStep; dx += ne) {
+                    ne = xStep - dx;
+                    CopyOperand dst = C.subvec(x + dx, y, ne);
+                    CopyOperand src = Cr.subvec(x + dx, y, ne);
+                    src.type = dst.type;
+                    CopyOperand scale = sy;
+                    if (vecX)                          scale = scaleTmp.sub(hw, dx);
+                    else if (!combineScales && scaleX) scale = scaleX.subvec(x + dx, h, ne);
+                    plan.append(2, scale ? Opcode::mad : Opcode::add, ne, dst, dst, src, scale);
+                }
             }
         }
     }
 
-    processItems();
+    if (hasSum) {
+        for (int dx = 0, ne; dx < nx; dx += ne) {
+            ne = nx - dx;
+            CopyOperand dst = Xs.subvec(x0 + dx, 0, ne);
+            CopyOperand src = Xsr.subvec(xr0 + dx, 0, ne);
+            src.type = dst.type;
+            CopyOperand scale;
+            if (scaleX) scale = scaleX.subvec(x0 + dx, h, ne);
+            plan.append(2, scale ? Opcode::mad : Opcode::add, ne, dst, dst, src, scale);
+        }
+    }
+
+    copyExecute(std::move(plan), state);
 }
 
 template <HW hw>

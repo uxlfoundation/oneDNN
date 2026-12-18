@@ -41,7 +41,7 @@
 //  u8/s8 src, u8/s8/s4/u4/f8/f4 wei (incl. WOQ)
 //  row/col-wise, K-grouped or KxN-grouped (wei) scales & zero-points
 //  static_sbzp wei scales & zero-points (WOQ)
-//  common wei zero-point (u3 wei), incl. host-side scalar
+//  common wei zero-point (u2/u3 wei), incl. host-side scalar
 //  bias [group_count, N] and post-ops
 __kernel void ref_grouped_gemm_matmul(__global const SRC_DATA_T *src,
         __global const int *src_offsets, __global const WEI_DATA_T *wei,
@@ -160,7 +160,10 @@ __kernel void ref_grouped_gemm_matmul(__global const SRC_DATA_T *src,
 #else
             ACC_DATA_T s = TO_ACC(SRC_TO_REF(src[src_idx]) - src_zp);
 #endif
-#if WEI_DT_U3
+#if WEI_DT_U2
+            ACC_DATA_T w = TO_ACC(
+                    WEI_TO_REF(GET_QUARTER_BYTE(wei, wei_idx)) - wei_zp);
+#elif WEI_DT_U3
             ACC_DATA_T w = TO_ACC(WEI_TO_REF(GET_U3(wei, wei_idx)) - wei_zp);
 #elif WEI_DT_S4 || WEI_DT_U4 || WEI_DT_F4_E2M1
             ACC_DATA_T w

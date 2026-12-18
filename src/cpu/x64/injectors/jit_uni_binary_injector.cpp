@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numeric>
+#include <vector>
 
 #include "common/math_utils.hpp"
 #include "common/primitive.hpp"
@@ -112,23 +114,76 @@ bool is_bcast_supported(const dnnl::impl::memory_desc_t &src1_desc,
     return true;
 }
 
+// A layout-specific rhs offset is derived from the dst offset with broadcast
+// dims removed. It addresses rhs correctly only when rhs is dense and follows
+// the dst dim order. Unit rhs dims are skipped since their strides don't
+// affect the offset.
+static bool rhs_follows_dst_order(
+        const memory_desc_wrapper &dst_d, const memory_desc_wrapper &rhs_d) {
+    if (!rhs_d.is_plain()) return false;
+
+    const int ndims = dst_d.ndims();
+    const auto &dst_dims = dst_d.dims();
+    const auto &dst_strides = dst_d.blocking_desc().strides;
+    std::vector<int> perm(ndims);
+    std::iota(perm.begin(), perm.end(), 0);
+    std::sort(perm.begin(), perm.end(), [&](int a, int b) {
+        if (dst_strides[a] != dst_strides[b])
+            return dst_strides[a] > dst_strides[b];
+        // A unit dim may share a stride with another dim, the unit one goes
+        // inner, and the natural order keeps the sort deterministic.
+        if (dst_dims[a] != dst_dims[b]) return dst_dims[a] > dst_dims[b];
+        return a < b;
+    });
+
+    const auto &rhs_dims = rhs_d.dims();
+    const auto &rhs_strides = rhs_d.blocking_desc().strides;
+    dim_t expected_stride = 1;
+    for (int i = ndims - 1; i >= 0; --i) {
+        const int d = perm[i];
+        if (rhs_dims[d] == 1) continue;
+        if (rhs_strides[d] != expected_stride) return false;
+        expected_stride *= rhs_dims[d];
+    }
+    return true;
+}
+
+// Rhs vectors are loaded contiguously along the innermost non-unit dst dim.
+static bool rhs_dense_along_dst_inner_dim(
+        const memory_desc_wrapper &dst_d, const memory_desc_wrapper &rhs_d) {
+    const auto &dst_dims = dst_d.dims();
+    const auto &dst_strides = dst_d.blocking_desc().strides;
+    int inner_dim = -1;
+    for (int d = 0; d < dst_d.ndims(); ++d) {
+        if (dst_dims[d] == 1) continue;
+        if (inner_dim == -1 || dst_strides[d] < dst_strides[inner_dim])
+            inner_dim = d;
+    }
+    if (inner_dim == -1) return true;
+    return rhs_d.dims()[inner_dim] == 1
+            || rhs_d.blocking_desc().strides[inner_dim] == 1;
+}
+
 bool is_supported(cpu_isa_t isa, const dnnl::impl::memory_desc_t &src1_desc,
         const memory_desc_wrapper &dst_d,
         const bcast_set_t &supported_strategy_set) {
     VCHECK_BIN_INJ_BOOL(is_data_supported(isa, src1_desc.data_type),
             VERBOSE_ISA_DT_MISMATCH);
     const memory_desc_wrapper rhs_d(src1_desc);
-    const bool rhs_nontrivial_strides = !rhs_d.is_dense(true);
+    const auto bcast_type = get_rhs_arg_broadcasting_strategy(
+            src1_desc, dst_d, supported_strategy_set);
+    const bool rhs_nontrivial_strides = !rhs_d.is_dense(true)
+            || (rhs_d.is_plain() && !rhs_follows_dst_order(dst_d, rhs_d));
     if (rhs_nontrivial_strides) {
         VCHECK_BIN_INJ_BOOL(rhs_d.is_plain(), VERBOSE_NONTRIVIAL_STRIDE);
-        const auto bcast_type = get_rhs_arg_broadcasting_strategy(
-                src1_desc, dst_d, supported_strategy_set);
         VCHECK_BIN_INJ_BOOL(
                 bcast_type == broadcasting_strategy_t::per_mb_spatial,
                 VERBOSE_NONTRIVIAL_STRIDE);
         VCHECK_BIN_INJ_BOOL(dst_d.is_plain()
                         && injector_utils::get_layout_type(dst_d)
                                 == injector_utils::layout_t::ncsp,
+                VERBOSE_NONTRIVIAL_STRIDE);
+        VCHECK_BIN_INJ_BOOL(rhs_dense_along_dst_inner_dim(dst_d, rhs_d),
                 VERBOSE_NONTRIVIAL_STRIDE);
     }
     return is_bcast_supported(src1_desc, dst_d, supported_strategy_set);
@@ -1447,6 +1502,8 @@ void jit_uni_binary_injector_t<Vmm>::append_mb_sp_offset(
         const auto dst_d = rhs_arg_static_params_.dst_d;
         const auto strides = dst_d.blocking_desc().strides;
         const auto layout = injector_utils::get_layout_type(dst_d);
+        const bool rhs_strided = layout == injector_utils::layout_t::ncsp
+                && rhs_d.is_plain() && !rhs_follows_dst_order(dst_d, rhs_d);
 
         if (is_first) {
             calculate_no_broadcast_base(out_addr, tmp_reg);
@@ -1464,8 +1521,7 @@ void jit_uni_binary_injector_t<Vmm>::append_mb_sp_offset(
                             host_,
                             {is_out_reg ? it_out_reg->second : Xbyak::Reg64()}};
 
-            if (layout == injector_utils::layout_t::ncsp && rhs_d.is_plain()
-                    && !rhs_d.is_dense(true)) {
+            if (rhs_strided) {
                 calculate_mb_sp_ncsp_base_rhs_strided(dst_d, rhs_d, strides,
                         addr_reg, tmp_reg, elem_size_bytes);
             } else {
@@ -1500,8 +1556,7 @@ void jit_uni_binary_injector_t<Vmm>::append_mb_sp_offset(
         }
 
         if (it_off_val != vmm_idx_to_out_elem_off_val.end()) {
-            if (layout == injector_utils::layout_t::ncsp && rhs_d.is_plain()
-                    && !rhs_d.is_dense(true)) {
+            if (rhs_strided) {
                 calculate_mb_sp_ncsp_partial_rhs_strided(dst_d, rhs_d,
                         it_off_val->second, addr_reg, tmp_reg, elem_size_bytes);
             } else {

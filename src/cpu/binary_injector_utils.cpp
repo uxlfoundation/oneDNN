@@ -97,19 +97,42 @@ memory_desc_t get_src2_desc(
     }
 }
 
-std::vector<broadcasting_strategy_t> extract_bcast_strategies(
+namespace {
+template <typename F>
+std::vector<broadcasting_strategy_t> extract_bcast_strategies_impl(
         const std::vector<dnnl_post_ops::entry_t> &post_ops,
-        const memory_desc_wrapper &dst_md) {
+        const memory_desc_wrapper &dst_md, F &&get_bcast) {
     std::vector<broadcasting_strategy_t> post_ops_bcasts;
     post_ops_bcasts.reserve(post_ops.size());
     for (const auto &post_op : post_ops)
         if (post_op.is_binary())
-            post_ops_bcasts.emplace_back(get_rhs_arg_broadcasting_strategy(
-                    post_op.binary.src1_desc, dst_md));
+            post_ops_bcasts.emplace_back(
+                    get_bcast(post_op.binary.src1_desc, dst_md));
         else if (post_op.is_prelu())
-            post_ops_bcasts.emplace_back(get_rhs_arg_broadcasting_strategy(
-                    get_src1_desc(post_op, dst_md), dst_md));
+            post_ops_bcasts.emplace_back(
+                    get_bcast(get_src1_desc(post_op, dst_md), dst_md));
     return post_ops_bcasts;
+}
+} // namespace
+
+std::vector<broadcasting_strategy_t> extract_bcast_strategies(
+        const std::vector<dnnl_post_ops::entry_t> &post_ops,
+        const memory_desc_wrapper &dst_md) {
+    return extract_bcast_strategies_impl(post_ops, dst_md,
+            [](const memory_desc_t &rhs_md, const memory_desc_wrapper &dst_d) {
+        return get_rhs_arg_broadcasting_strategy(rhs_md, dst_d);
+    });
+}
+
+std::vector<broadcasting_strategy_t> extract_bcast_strategies(
+        const std::vector<dnnl_post_ops::entry_t> &post_ops,
+        const memory_desc_wrapper &dst_md,
+        const bcast_set_t &supported_strategy_set) {
+    return extract_bcast_strategies_impl(post_ops, dst_md,
+            [&](const memory_desc_t &rhs_md, const memory_desc_wrapper &dst_d) {
+        return get_rhs_arg_broadcasting_strategy(
+                rhs_md, dst_d, supported_strategy_set);
+    });
 }
 
 } // namespace binary_injector_utils

@@ -48,13 +48,27 @@ static bool compare_layouts(const memory_desc_wrapper &src0_md,
         is_bcast = is_bcast || dims0[d] != dims1[d];
     if (is_bcast) return true;
 
-    bool same_layouts = true;
-    // For batch size == 1, the first dimension is ignored for stride checks,
-    // as non-contiguous strides in this dimension do not affect correctness.
-    int start_dim = (dims0[0] == 1 && dims1[0] == 1) ? 1 : 0;
-    for (int d = start_dim; d < ndims; ++d)
-        same_layouts = same_layouts && strides0[d] == strides1[d];
-    return same_layouts;
+    // Strides don't describe inner blocks, so equal strides alone don't imply
+    // the same physical layout.
+    const auto &blk0 = src0_md.blocking_desc();
+    const auto &blk1 = src1_md.blocking_desc();
+    if (blk0.inner_nblks != blk1.inner_nblks
+            || !utils::array_cmp(
+                    blk0.inner_blks, blk1.inner_blks, blk0.inner_nblks)
+            || !utils::array_cmp(
+                    blk0.inner_idxs, blk1.inner_idxs, blk0.inner_nblks))
+        return false;
+
+    const dims_t &pdims0 = src0_md.padded_dims();
+    const dims_t &pdims1 = src1_md.padded_dims();
+    // A stride of a dimension with a unit padded size never contributes to an
+    // offset, thus, layouts that differ only in such strides are physically
+    // identical.
+    for (int d = 0; d < ndims; ++d) {
+        if (pdims0[d] == 1 && pdims1[d] == 1) continue;
+        if (strides0[d] != strides1[d]) return false;
+    }
+    return true;
 }
 
 static dim_t get_different_layout_stride(

@@ -358,13 +358,18 @@ struct brgemm_matmul_conf_t {
         return !transposed_A && math::is_pow2(K) && K >= big_K_threshold;
     }
 
+    bool has_aligned_f4_scale_groups() const {
+        return wei_scales_k_gsize > 0 && wei_scales_k_gsize % 16 == 0
+                && K % wei_scales_k_gsize == 0;
+    }
+
     bool use_xf16_f4_grouped_copy() const {
         // A single N panel has contiguous K rows in the copy buffer.
         return is_xf16_with_f4_wei && blocked_B && N_blk <= LDB
                 && apply_scales_in_buffer_b && is_wei_scale_per_n
                 && is_wei_scale_per_k && wei_scales_dt == data_type::e8m0
-                && wei_scales_k_gsize == 32 && K % 32 == 0 && K_blk % 32 == 0
-                && !has_zero_point_b;
+                && has_aligned_f4_scale_groups()
+                && K_blk % wei_scales_k_gsize == 0 && !has_zero_point_b;
     }
 
     inline bool calculate_compensations_in_copy_routines() const {
@@ -588,9 +593,12 @@ struct brgemm_matmul_conf_utils_t {
         return (is_f32_with_f4_wei() || is_xf16_with_f4_wei())
                 && bgmmc.ndims <= 3 && !bgmmc.is_runtime_M
                 && !bgmmc.is_runtime_N && !bgmmc.is_runtime_K
-                && (is_xf16_with_f4_wei() || bgmmc.M > 4) && bgmmc.K % 32 == 0
-                && (bgmmc.is_wei_scale_per_k || bgmmc.K == 32)
-                && bgmmc.is_wei_scale_per_n && bgmmc.wei_scales_k_gsize == 32
+                && (is_xf16_with_f4_wei()
+                        || (bgmmc.M > 4 && bgmmc.wei_scales_k_gsize == 32))
+                && bgmmc.has_aligned_f4_scale_groups()
+                && (bgmmc.is_wei_scale_per_k
+                        || bgmmc.K == bgmmc.wei_scales_k_gsize)
+                && bgmmc.is_wei_scale_per_n
                 && bgmmc.wei_scales_dt == data_type::e8m0
                 && !bgmmc.has_zero_point_b && !bgmmc.is_src_scale_per_k
                 && !bgmmc.is_src_zp_per_k;

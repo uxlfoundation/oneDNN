@@ -7534,7 +7534,7 @@ void jit_brgemm_matmul_copy_b_cvt_bf16_t<Vmm>::generate() {
         const bool direct_f4_bf16 = cache_wei_scales()
                 && conf_->wei_dt == data_type::bf16
                 && conf_->wei_scales_dt == data_type::e8m0
-                && conf_->wei_scales_k_gsize == 32 && conf_->K % 32 == 0
+                && conf_->has_aligned_f4_scale_groups()
                 && ncolumns % n_blk_step == 0 && !conf_->has_zero_point_b;
         Label fallback, done;
         if (direct_f4_bf16) {

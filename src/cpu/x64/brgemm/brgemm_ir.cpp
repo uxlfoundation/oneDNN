@@ -224,14 +224,12 @@ m_loop_input_regs_t init_m_loop_input_regs(
                 regs.invariant.a_ptr, regs.invariant.b_ptr);
     }
 
-    if (store_cfg.has_stage(output_stage_t::bias)) {
+    if (store_cfg.reads_bias()) {
         regs.advancing.bias_ptr = ir.new_gpr();
         ir.load_param(regs.advancing.bias_ptr, GET_OFF(ptr_bias));
     }
 
-    // A `src_wei_scale*` stage reads the scales the call has.
-    if (store_cfg.has_stage(output_stage_t::src_wei_scale)
-            || store_cfg.has_stage(output_stage_t::src_wei_scale_per_n)) {
+    if (store_cfg.reads_src_wei_scales()) {
         if (cfg.output.dt_src_scales != data_type::undef) {
             regs.invariant.src_scale_ptr = ir.new_gpr();
             ir.load_param(
@@ -632,55 +630,96 @@ ir::postops_config_t postops_config(const conf_t &cfg) {
     return postops;
 }
 
+// Loads the common source scale of the call.
+ir::vreg_t load_src_scale(
+        ir::ir_t &ir, const conf_t &cfg, const m_loop_input_regs_t &regs) {
+    return load_common(
+            ir, regs.invariant.src_scale_ptr, cfg.output.dt_src_scales);
+}
+
+// Loads the product of the common source and weights scales the call has.
+ir::vreg_t load_src_wei_scale(
+        ir::ir_t &ir, const conf_t &cfg, const m_loop_input_regs_t &regs) {
+
+    const output_conf_t &output = cfg.output;
+    const ir::vreg_t wei_scale_ptr = regs.advancing.wei_scale_ptr;
+    const bool with_src_scale = output.dt_src_scales != data_type::undef;
+    const bool with_wei_scale = output.dt_wei_scales != data_type::undef;
+
+    const ir::vreg_t v = with_src_scale
+            ? load_src_scale(ir, cfg, regs)
+            : load_common(ir, wei_scale_ptr, output.dt_wei_scales);
+    if (with_src_scale && with_wei_scale) {
+        const ir::vreg_t wei
+                = load_common(ir, wei_scale_ptr, output.dt_wei_scales);
+        ir.vmul(v, wei);
+    }
+    return v;
+}
+
+// Loads the weights scales of N register `ld` of `blk`.
+ir::vreg_t load_wei_scale(ir::ir_t &ir, const conf_t &cfg,
+        const m_loop_input_regs_t &regs, const out_block_t &blk, int ld) {
+    const dim_t off = cfg.wei_scale_off(cfg.ld_pos(blk, ld));
+    return load_per_n(ir, blk, ld, regs.advancing.wei_scale_ptr, off,
+            cfg.output.dt_wei_scales);
+}
+
+// Loads the bias of N register `ld` of `blk`.
+ir::vreg_t load_bias(ir::ir_t &ir, const conf_t &cfg,
+        const m_loop_input_regs_t &regs, const out_block_t &blk, int ld) {
+    const dim_t off = cfg.bias_off(cfg.ld_pos(blk, ld));
+    return load_per_n(
+            ir, blk, ld, regs.advancing.bias_ptr, off, cfg.output.dt_bias);
+}
+
 // Loads what `stage` reads for the rows of `blk`, one f32 register for each N
 // register of `blk`. A common value is the same register for each. For
-// `injector_postops`, the list holds one entry for each right-hand-side
-// argument instead of each N register, as `ir::preload_inject_postops_rhs()`
-// returns it with `store_cfg.max_postops_rhs_regs`.
+// `src_wei_scale_bias` and `src_wei_scale_per_n_bias`, the list holds two for
+// each N register, the scale and then the bias. For `injector_postops`, the
+// list holds one entry for each right-hand-side argument instead of each N
+// register, as `ir::preload_inject_postops_rhs()` returns it with
+// `store_cfg.max_postops_rhs_regs`.
 std::vector<ir::vreg_t> load_stage_regs(ir::ir_t &ir, const conf_t &cfg,
         const store_conf_t &store_cfg, const m_loop_input_regs_t &regs,
         const out_block_t &blk, output_stage_t stage) {
 
-    const output_conf_t &output = cfg.output;
-    const ir::vreg_t src_scale_ptr = regs.invariant.src_scale_ptr;
-    const ir::vreg_t wei_scale_ptr = regs.advancing.wei_scale_ptr;
-    const bool with_src_scale = output.dt_src_scales != data_type::undef;
-    const bool with_wei_scale = output.dt_wei_scales != data_type::undef;
+    const bool with_src_scale = cfg.output.dt_src_scales != data_type::undef;
     std::vector<ir::vreg_t> stage_regs;
 
     switch (stage) {
-        case output_stage_t::src_wei_scale: {
+        case output_stage_t::src_wei_scale:
             // Both scales are common, so one register holds their product.
-            const ir::vreg_t v = with_src_scale
-                    ? load_common(ir, src_scale_ptr, output.dt_src_scales)
-                    : load_common(ir, wei_scale_ptr, output.dt_wei_scales);
-            if (with_src_scale && with_wei_scale) {
-                const ir::vreg_t wei
-                        = load_common(ir, wei_scale_ptr, output.dt_wei_scales);
-                ir.vmul(v, wei);
-            }
-            stage_regs.assign(blk.ld_block2, v);
+            stage_regs.assign(blk.ld_block2, load_src_wei_scale(ir, cfg, regs));
             break;
-        }
         case output_stage_t::src_wei_scale_per_n:
             for (int ld = 0; ld < blk.ld_block2; ld++) {
-                const dim_t off = cfg.wei_scale_off(cfg.ld_pos(blk, ld));
-                stage_regs.push_back(load_per_n(
-                        ir, blk, ld, wei_scale_ptr, off, output.dt_wei_scales));
+                stage_regs.push_back(load_wei_scale(ir, cfg, regs, blk, ld));
             }
             if (with_src_scale) {
-                const ir::vreg_t src
-                        = load_common(ir, src_scale_ptr, output.dt_src_scales);
+                const ir::vreg_t src = load_src_scale(ir, cfg, regs);
                 for (const ir::vreg_t &v : stage_regs) {
                     ir.vmul(v, src);
                 }
             }
             break;
+        case output_stage_t::src_wei_scale_bias:
+        case output_stage_t::src_wei_scale_per_n_bias: {
+            const output_stage_t scale_stage
+                    = stage == output_stage_t::src_wei_scale_bias
+                    ? output_stage_t::src_wei_scale
+                    : output_stage_t::src_wei_scale_per_n;
+            const std::vector<ir::vreg_t> scales = load_stage_regs(
+                    ir, cfg, store_cfg, regs, blk, scale_stage);
+            for (int ld = 0; ld < blk.ld_block2; ld++) {
+                stage_regs.push_back(scales[ld]);
+                stage_regs.push_back(load_bias(ir, cfg, regs, blk, ld));
+            }
+            break;
+        }
         case output_stage_t::bias:
             for (int ld = 0; ld < blk.ld_block2; ld++) {
-                const dim_t off = cfg.bias_off(cfg.ld_pos(blk, ld));
-                stage_regs.push_back(load_per_n(ir, blk, ld,
-                        regs.advancing.bias_ptr, off, output.dt_bias));
+                stage_regs.push_back(load_bias(ir, cfg, regs, blk, ld));
             }
             break;
         case output_stage_t::injector_postops:
@@ -714,6 +753,16 @@ void emit_post_ops_stage(ir::ir_t &ir, const conf_t &cfg,
             for (int bd = 0; bd < blk.bd_block; bd++) {
                 for (int ld = 0; ld < blk.ld_block2; ld++) {
                     ir.vmul(acc[bd * blk.ld_block2 + ld], stage_regs[ld]);
+                }
+            }
+            break;
+        case output_stage_t::src_wei_scale_bias:
+        case output_stage_t::src_wei_scale_per_n_bias:
+            for (int bd = 0; bd < blk.bd_block; bd++) {
+                for (int ld = 0; ld < blk.ld_block2; ld++) {
+                    const ir::vreg_t acc_reg = acc[bd * blk.ld_block2 + ld];
+                    ir.vfma(acc_reg, acc_reg, stage_regs[2 * ld],
+                            stage_regs[2 * ld + 1]);
                 }
             }
             break;
@@ -763,6 +812,44 @@ void emit_post_ops_stage(ir::ir_t &ir, const conf_t &cfg,
     }
 }
 
+// Applies `src_wei_scale_bias` or `src_wei_scale_per_n_bias` to the rows of
+// `blk` in `acc` for a block passed in one call.
+//
+// It loads the bias of each N register, and its weights scale for
+// `src_wei_scale_per_n_bias`, right before the rows of that register. So it
+// needs at most two registers besides a common scale, where `load_stage_regs()`
+// loads two for each N register of `blk`.
+void emit_src_wei_scale_bias_by_n_register(ir::ir_t &ir, const conf_t &cfg,
+        const m_loop_input_regs_t &regs, const out_block_t &blk,
+        const std::vector<ir::vreg_t> &acc, output_stage_t stage) {
+
+    const bool is_per_n = stage == output_stage_t::src_wei_scale_per_n_bias;
+    const bool with_src_scale = cfg.output.dt_src_scales != data_type::undef;
+
+    // The product of the common scales, or the source scale that multiplies
+    // each per-N weights scale.
+    ir::vreg_t common_scale = ir::vreg_t::none;
+    if (!is_per_n) {
+        common_scale = load_src_wei_scale(ir, cfg, regs);
+    } else if (with_src_scale) {
+        common_scale = load_src_scale(ir, cfg, regs);
+    }
+
+    for (int ld = 0; ld < blk.ld_block2; ld++) {
+        ir::vreg_t scale = common_scale;
+        if (is_per_n) {
+            scale = load_wei_scale(ir, cfg, regs, blk, ld);
+            if (with_src_scale) ir.vmul(scale, common_scale);
+        }
+        const ir::vreg_t bias = load_bias(ir, cfg, regs, blk, ld);
+
+        for (int bd = 0; bd < blk.bd_block; bd++) {
+            const ir::vreg_t acc_reg = acc[bd * blk.ld_block2 + ld];
+            ir.vfma(acc_reg, acc_reg, scale, bias);
+        }
+    }
+}
+
 // The output path of the block `blk`, a whole output block or a part of one
 // (`pass_accumulators_to_output_path()`). Adds C when beta is 1, applies the
 // output stages of `store_cfg`, and stores the block to C or D as `store_cfg`
@@ -801,11 +888,17 @@ void emit_output_path(ir::ir_t &ir, const conf_t &cfg,
 
     for (size_t i = 0; i < store_cfg.stages.size(); i++) {
         const output_stage_t stage = store_cfg.stages[i];
-        const std::vector<ir::vreg_t> stage_regs = blk_stage_regs.empty()
-                ? load_stage_regs(ir, cfg, store_cfg, regs, blk, stage)
-                : blk_stage_regs[i];
-        emit_post_ops_stage(
-                ir, cfg, store_cfg, regs, blk, acc, stage, stage_regs);
+        if (!blk_stage_regs.empty()) {
+            emit_post_ops_stage(ir, cfg, store_cfg, regs, blk, acc, stage,
+                    blk_stage_regs[i]);
+        } else if (stage == output_stage_t::src_wei_scale_bias
+                || stage == output_stage_t::src_wei_scale_per_n_bias) {
+            emit_src_wei_scale_bias_by_n_register(
+                    ir, cfg, regs, blk, acc, stage);
+        } else {
+            emit_post_ops_stage(ir, cfg, store_cfg, regs, blk, acc, stage,
+                    load_stage_regs(ir, cfg, store_cfg, regs, blk, stage));
+        }
     }
 
     for (int bd = 0; bd < blk.bd_block; bd++) {
@@ -847,15 +940,24 @@ std::vector<std::vector<ir::vreg_t>> rows_stage_regs(const conf_t &cfg,
     std::vector<std::vector<ir::vreg_t>> stage_regs(blk_stage_regs.size());
 
     for (size_t i = 0; i < blk_stage_regs.size(); i++) {
+        const output_stage_t stage = store_cfg.stages[i];
+
         // The list of `injector_postops` holds one entry for each argument,
         // not for each N register, so the rows get all of it.
-        if (store_cfg.stages[i] == output_stage_t::injector_postops) {
+        if (stage == output_stage_t::injector_postops) {
             stage_regs[i] = blk_stage_regs[i];
             continue;
         }
 
-        const auto first = blk_stage_regs[i].begin() + ld_first;
-        stage_regs[i].assign(first, first + rows_blk.ld_block2);
+        // The lists of `src_wei_scale_bias` and `src_wei_scale_per_n_bias`
+        // hold two entries for each N register.
+        int regs_per_ld = 1;
+        if (stage == output_stage_t::src_wei_scale_bias
+                || stage == output_stage_t::src_wei_scale_per_n_bias) {
+            regs_per_ld = 2;
+        }
+        const auto first = blk_stage_regs[i].begin() + regs_per_ld * ld_first;
+        stage_regs[i].assign(first, first + regs_per_ld * rows_blk.ld_block2);
     }
     return stage_regs;
 }
@@ -971,9 +1073,8 @@ void emit_mn_step(ir::ir_t &ir, const conf_t &cfg,
     if (store_cfg.to_d) ir.add_imm(regs.store_ptr, cfg.d_off(bd, ld));
 
     if (ld != 0) {
-        if (store_cfg.has_stage(output_stage_t::bias))
-            ir.add_imm(regs.bias_ptr, cfg.bias_off(ld));
-        if (store_cfg.has_stage(output_stage_t::src_wei_scale_per_n))
+        if (store_cfg.reads_bias()) ir.add_imm(regs.bias_ptr, cfg.bias_off(ld));
+        if (store_cfg.reads_per_n_wei_scale())
             ir.add_imm(regs.wei_scale_ptr, cfg.wei_scale_off(ld));
     }
 }
@@ -1604,14 +1705,24 @@ status_t init_nest_confs(
     // The order is the one oneDNN defines and the classic kernel follows:
     //   src scale -> weights scale -> bias -> post-ops -> dst scale.
     // The source and weights scales are one stage, so each row is multiplied
-    // once by their product. The result can differ in the last bit from
-    // multiplying by each scale in turn.
+    // once by their product. With a bias, the bias is part of that stage, so
+    // each row gets the scales and the bias with one multiply-add. The result
+    // can differ in the last bit from applying each in turn.
     std::vector<output_stage_t> &stages = conf.nest_with_post_ops.store.stages;
-    if (brg.with_src_scales || brg.with_wei_scales)
-        stages.push_back(brg.with_wei_scales && !brg.is_single_wei_scale
+    const bool with_src_wei_scales = brg.with_src_scales || brg.with_wei_scales;
+    const bool with_per_n_wei_scale
+            = brg.with_wei_scales && !brg.is_single_wei_scale;
+    if (with_src_wei_scales && brg.with_bias) {
+        stages.push_back(with_per_n_wei_scale
+                        ? output_stage_t::src_wei_scale_per_n_bias
+                        : output_stage_t::src_wei_scale_bias);
+    } else if (with_src_wei_scales) {
+        stages.push_back(with_per_n_wei_scale
                         ? output_stage_t::src_wei_scale_per_n
                         : output_stage_t::src_wei_scale);
-    if (brg.with_bias) stages.push_back(output_stage_t::bias);
+    } else if (brg.with_bias) {
+        stages.push_back(output_stage_t::bias);
+    }
     if (brg.with_eltwise || brg.with_binary || brg.with_sum)
         stages.push_back(output_stage_t::injector_postops);
     if (brg.with_dst_scales) stages.push_back(output_stage_t::dst_scale);

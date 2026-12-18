@@ -67,13 +67,15 @@ private:
     // (buff / dims / leading_dim) is patched in at execute() time.
     std::vector<zen_gmm::matmul_post_op> postop_template_;
     // Per binary_mul post-op: slot in postop_template_, oneDNN post-op index
-    // (to fetch the src1 buffer), src1 element size (to slice per expert), and
-    // whether src1 is grouped (its offsets are validated against dst at exec).
+    // (to fetch the src1 buffer), src1 element size (to slice per expert),
+    // whether src1 is grouped (its offsets are validated against dst at exec),
+    // and the src1 element offset0 (applied to the allocation base).
     struct binary_src1_t {
         int chain_idx;
         int po_idx;
         size_t elem_sz;
         bool is_grouped;
+        dim_t offset0;
     };
     std::vector<binary_src1_t> binary_src1_;
 #endif

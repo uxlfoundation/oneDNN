@@ -92,17 +92,6 @@ void nhwc_pooling_fwd_t::array_nhwc_max(const dim_t n, ker_data_t *dst,
         ker_data_t mv = dst[oc];
 
         // update index of maximum
-#if defined __INTEL_COMPILER
-        if (s > mv) {
-            // if (ws && (s > mv)) {
-            assert(ws_dt == data_type::u8 || ws_dt == data_type::s32);
-            if (ws_dt == data_type::u8) {
-                assert(0 <= index && index <= 255);
-                ws[ws_offset + oc] = index;
-            } else
-                reinterpret_cast<int *>(ws)[ws_offset + oc] = index;
-        }
-#else
         // Need to add explicit predicates for GCC to vectorize this.
         // And although the resulting code is ugly, it is still 4 times
         // faster than scalar
@@ -123,7 +112,6 @@ void nhwc_pooling_fwd_t::array_nhwc_max(const dim_t n, ker_data_t *dst,
                     | ((~predicate) & current_value);
             wint[ws_offset + oc] = current_value;
         }
-#endif
         // update maximum
         dst[oc] = nstl::max(s, mv);
     }

@@ -20,8 +20,8 @@
 int main() {
 #if defined(TRY_GNU)
 
-#if (defined __GNUC__) && (!defined(__INTEL_COMPILER)) \
-        && (!defined(__INTEL_LLVM_COMPILER)) && (!defined(__clang_major__))
+#if (defined __GNUC__) && (!defined(__INTEL_LLVM_COMPILER)) \
+        && (!defined(__clang_major__))
 #pragma message("host compiler version: " STRINGIFY(__GNUC__) "." STRINGIFY( \
         __GNUC_MINOR__))
     return 0;
@@ -41,8 +41,8 @@ int main() {
 
 #elif defined(TRY_MSVC)
 
-#if (defined _MSC_VER) && (!defined(__INTEL_COMPILER)) \
-        && (!defined(__INTEL_LLVM_COMPILER)) && (!defined(__clang__))
+#if (defined _MSC_VER) && (!defined(__INTEL_LLVM_COMPILER)) \
+        && (!defined(__clang__))
 // _MSC_VER encodes the version as a single number, e.g. 1942 for 19.42.
 #pragma message("host compiler version: " STRINGIFY(_MSC_VER))
     return 0;

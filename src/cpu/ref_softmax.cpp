@@ -117,11 +117,8 @@ status_t ref_softmax_fwd_t::execute_forward_dense(const exec_ctx_t &ctx) const {
         float space_denom = 0;
         constexpr int unroll_factor = 32;
 
-// Intel(R) C++ Compiler generates the maxps + shuffle pattern
-// for the max search which works faster
-#if !defined(__INTEL_COMPILER)
-        // The code below makes the compiler generate maxps instruction.
-        // rather than maxss, which is generated for the 'else' code path
+        // Independent per-lane maximums make the compiler generate maxps
+        // rather than maxss, which a single running maximum leads to.
         auto max_wrapper = [](float a, float b) { return nstl::max(a, b); };
         auto min_wrapper = [](dim_t a, dim_t b) { return nstl::min(a, b); };
 
@@ -153,11 +150,6 @@ status_t ref_softmax_fwd_t::execute_forward_dense(const exec_ctx_t &ctx) const {
             }
             space_max = max_val;
         }
-#else
-        for (dim_t c = 0; c < channels_; ++c)
-            space_max = nstl::max(space_max,
-                    io::load_float_value(src_d.data_type(), src_data, c));
-#endif
 
         // sub + exp + sum
         int tail = channels_ % unroll_factor;

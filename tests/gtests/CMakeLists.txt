@@ -26,12 +26,10 @@ set(APP_NAME "gtest")
 set(MAIN_SRC_GTEST ${CMAKE_CURRENT_SOURCE_DIR}/main.cpp)
 list(APPEND MAIN_SRC_GTEST ${TEST_THREAD})
 
-# Windows does not support weak/strong symbols and no guarrantees by the linker
-# for out_of_memory testing to work. Not tested on macOS
+# Memory protection of debug buffers is implemented only with `mprotect`.
 if(UNIX)
     if(DNNL_ENABLE_MEM_DEBUG)
         add_definitions_with_host_compiler(-DDNNL_ENABLE_MEM_DEBUG)
-        list(APPEND MAIN_SRC_GTEST ${CMAKE_CURRENT_SOURCE_DIR}/test_malloc.cpp)
     endif()
 endif()
 
@@ -88,6 +86,7 @@ file(GLOB PRIM_TEST_CASES_SRC
                               test_lrn.cpp
                               test_prelu.cpp
                               test_group_normalization.cpp
+                              test_isa_compat.cpp
                               )
 
 # Add grouped tests if experimental grouped memory is enabled
@@ -160,6 +159,7 @@ endif()
 set_source_files_properties(
             test_cross_engine_reorder.cpp
             test_comparison_operators.cpp
+            test_isa_compat.cpp
             PROPERTIES NO_ENGINE_PARAM true)
 
 function(register_gtest exe src)

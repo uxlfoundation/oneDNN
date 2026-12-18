@@ -308,7 +308,9 @@ bool check_reduce_axes(const op_t *n) {
 
 // Check function for scales and zps of Quantize/Dequantize. The sizes of scales
 // and zps (if presented) should be same. Especially when qtype == "per-tensor",
-// size of scales/zps should be 1. For f8 quantization, zps is not required.
+// size of scales/zps should be 1, and when qtype == "per_channel", they should
+// cover the dimension selected by axis. For f8 quantization, zps is not
+// required.
 bool check_quant_dequant_scales_zps(const op_t *n) {
     const logical_tensor_t &src_lt = n->get_input_logical_tensor(0);
     const logical_tensor_t &dst_lt = n->get_output_logical_tensor(0);
@@ -325,6 +327,32 @@ bool check_quant_dequant_scales_zps(const op_t *n) {
                 "policy. given scale size: %d.",
                 op_t::kind2str(n->get_kind()).c_str(),
                 static_cast<int>(sz_scales));
+    } else if (qtype == "per_channel") {
+        // Per-channel policy consumes one scale and zp per channel of the
+        // dimension selected by axis, so an attribute holding fewer values
+        // than that dimension is read past its end. More values stay
+        // accepted: grouped (de)convolution weights carry one value per
+        // output channel while the dimension selected by axis only covers a
+        // single group. The source shape may be deferred to the compile API,
+        // in which case there is nothing to compare against.
+        const int64_t r = src_lt.ndims;
+        if (r > 0) {
+            const int64_t axis = n->has_attr(op_attr::axis)
+                    ? n->get_attr<int64_t>(op_attr::axis)
+                    : 1;
+            VCHECK_SHAPE_INFER(axis >= -r && axis < r,
+                    "%s, axis should be in the [%d, %d] range for per-channel "
+                    "policy. given axis: %d.",
+                    op_t::kind2str(n->get_kind()).c_str(), static_cast<int>(-r),
+                    static_cast<int>(r - 1), static_cast<int>(axis));
+            const int64_t channels = src_lt.dims[axis < 0 ? axis + r : axis];
+            VCHECK_SHAPE_INFER(sz_scales >= channels,
+                    "%s, the number of scales and zps should cover the "
+                    "quantized dimension for per-channel policy. given scale "
+                    "size: %d, dimension size: %d.",
+                    op_t::kind2str(n->get_kind()).c_str(),
+                    static_cast<int>(sz_scales), static_cast<int>(channels));
+        }
     }
 
     if (n->has_attr(op_attr::zps)) {

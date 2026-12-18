@@ -16,3 +16,6 @@
 
 # Permuted src0 tag (acbd) with scalar broadcast should not assert (MFDNN-14988)
 --reset --allow-enum-tags-only=0 --alg=mul --sdt=f32:f32 --ddt=f32 --stag=acbd:abcd --dtag=acbd 128x12x1x256:1x1x1x1
+# Post-op src1 with a non-unit stride on its densest dimension
+--reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=abx:abx --dtag=abx --attr-post-ops=add:f32:8:any:64x64x64x3 1x1x8x32:1x1x8x32
+--reset --alg=add --sdt=f32:f32 --ddt=f32 --stag=abx:abx --dtag=abx --attr-post-ops=add:f32:per_tensor:any:1024x1024x65x2 1x1x8x32:1x1x8x32

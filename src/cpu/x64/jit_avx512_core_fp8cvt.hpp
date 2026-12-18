@@ -96,10 +96,16 @@ protected:
         return is_superset(host_->max_cpu_isa(), cpu_isa_t::avx10_2);
     }
 
+    // Carries over the zeroing flag too, so masked tail loads zero the rest.
+    template <typename T>
+    T with_mask(const T &vmm_out, const Xbyak::Xmm &xmm_with_mask) const {
+        const T masked = vmm_out | Xbyak::Opmask(xmm_with_mask.getOpmaskIdx());
+        return xmm_with_mask.hasZero() ? T(masked | host_->T_z) : masked;
+    }
+
     Xbyak::Zmm zmm_mask(
             const Xbyak::Xmm &xmm_in, const Xbyak::Xmm &xmm_with_mask) const {
-        const Xbyak::Zmm zmm_out(xmm_in.getIdx());
-        return zmm_out | Xbyak::Opmask(xmm_with_mask.getOpmaskIdx());
+        return with_mask(Xbyak::Zmm(xmm_in.getIdx()), xmm_with_mask);
     }
     Xbyak::Zmm zmm_mask(const Xbyak::Xmm &xmm_in) const {
         return zmm_mask(xmm_in, xmm_in);
@@ -107,8 +113,7 @@ protected:
 
     Xbyak::Ymm ymm_mask(
             const Xbyak::Xmm &xmm_in, const Xbyak::Xmm &xmm_with_mask) const {
-        const Xbyak::Ymm ymm_out(xmm_in.getIdx());
-        return ymm_out | Xbyak::Opmask(xmm_with_mask.getOpmaskIdx());
+        return with_mask(Xbyak::Ymm(xmm_in.getIdx()), xmm_with_mask);
     }
     Xbyak::Ymm ymm_mask(const Xbyak::Xmm &xmm_in) const {
         return ymm_mask(xmm_in, xmm_in);
@@ -116,8 +121,7 @@ protected:
 
     Xbyak::Xmm xmm_mask(
             const Xbyak::Xmm &xmm_in, const Xbyak::Xmm &xmm_with_mask) const {
-        const Xbyak::Xmm xmm_out(xmm_in.getIdx());
-        return xmm_out | Xbyak::Opmask(xmm_with_mask.getOpmaskIdx());
+        return with_mask(Xbyak::Xmm(xmm_in.getIdx()), xmm_with_mask);
     }
 };
 

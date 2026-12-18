@@ -294,6 +294,11 @@ GEMMSelector::GEMMSelector(const GEMMOptions &options_, HostPayload host_, HWInf
 
     /* Call kernel selector */
     entries = select(catalog, 1, &matchParams, evalParams, auxParams);
+    /* u2 without entries of its own: try the u4 ones */
+    if (entries.empty() && problemMatch.Ta_ext == Type::u2) {
+        matchParams.selector.precisions[0] = "f";
+        entries = select(catalog, 1, &matchParams, evalParams, auxParams);
+    }
     auto last_entry = std::remove_if(begin(entries), end(entries), [&](const kcatalog::Entry* e) {
         GEMMStrategy strategy(hw, stepping);
         strategy.unroll[LoopM] = e->driverInfo.unroll[LoopM];

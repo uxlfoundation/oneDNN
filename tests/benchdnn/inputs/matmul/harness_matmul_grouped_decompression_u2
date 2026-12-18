@@ -6,9 +6,9 @@
 --attr-scales=wei:7:f16:128x1
 --attr-zero-points=wei:7:u8:128x1
 --attr-fpmath=f16:true
---grouped=0:256:balanced,0:256:hot
-8192x2048:256x2048x512
-8192x512:256x512x2048
+--grouped=0:32:balanced,0:32:hot
+1024x2048:32x2048x512
+1024x512:32x512x2048
 
 --reset
 --allow-enum-tags-only=0
@@ -64,6 +64,28 @@
 --attr-zero-points=wei:host_scalar:2:u8,wei:7:u8:128x1
 --grouped=0:16:balanced
 1024x2048:16x2048x512
+--attr-scales=src:3:f32:1x128+wei:5:f16
+--attr-zero-points=wei:host_scalar:2:u8,wei:5:u8
+512x256:16x256x128
+
+# K groups that are not powers of two
+--reset
+--allow-enum-tags-only=0
+--dt=f16:u2:f16
+--wtag=acb
+--attr-scales=wei:7:f16:96x1
+--attr-zero-points=wei:host_scalar:2:u8,wei:7:u8:96x1
+--attr-fpmath=f16:true
+--grouped=0:4:balanced
+64x384:4x384x128
+--reset
+--allow-enum-tags-only=0
+--dt=s8:u2:f16
+--wtag=acb
+--attr-scales=src:3:f16:1x96+wei:5:f16
+--attr-zero-points=wei:host_scalar:2:u8
+--grouped=0:4:balanced
+64x384:4x384x128
 
 # Empty first, middle and last groups; K and N not multiples of 16
 --reset

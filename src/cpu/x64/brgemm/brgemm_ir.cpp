@@ -502,8 +502,6 @@ void emit_k_level(ir::ir_t &ir, const conf_t &cfg, const nest_conf_t &nest_cfg,
     const std::vector<block_run_t> runs = k_runs(cfg.blocking);
     const dim_t k_size = level_size(runs);
 
-    // K tail needs no mask. A reduction step reads a full B vector along N
-    // and one element of A, so a short tail is just fewer steps.
     dim_t k_pos = 0;
     emit_level(ir, runs, nest_cfg.k_form, k_pos,
             [&](dim_t rd_loop, dim_t rd_start) {
@@ -597,7 +595,7 @@ void emit_batch_level(ir::ir_t &ir, const conf_t &cfg,
 // type of the value in memory.
 ir::vreg_t load_common(ir::ir_t &ir, ir::vreg_t ptr, data_type_t mem_dt) {
     const ir::vreg_t v = ir.new_vec(data_type::f32);
-    ir.vload_bcast(v, ptr, 0, mem_dt);
+    ir.vload_bcast(v, ptr, 0, mem_dt, 1, 1);
     return v;
 }
 
@@ -613,7 +611,7 @@ ir::vreg_t load_per_n(ir::ir_t &ir, const out_block_t &blk, int ld,
             = blk.ld_tail_mask != ir::vreg_t::none && ld == blk.ld_block2 - 1;
 
     if (is_tail) {
-        ir.vload_masked(v, ptr, off, blk.ld_tail_mask, mem_dt);
+        ir.vload_masked(v, ptr, off, blk.ld_tail_mask, mem_dt, 1);
     } else {
         ir.vload(v, ptr, off, mem_dt);
     }
@@ -880,7 +878,7 @@ void emit_output_path(ir::ir_t &ir, const conf_t &cfg,
                 else
                     ir.vload_masked(c, regs.advancing.c_ptr,
                             cfg.c_off(blk.bd_start + bd, cfg.ld_pos(blk, ld)),
-                            blk.ld_tail_mask, cfg.output.dt_c);
+                            blk.ld_tail_mask, cfg.output.dt_c, 1);
                 ir.vadd(acc[bd * blk.ld_block2 + ld], c);
             }
         }
@@ -1482,6 +1480,45 @@ status_t init_vector_conf(
         compute_path_conf_t &compute_path, const brgemm_desc_t &brg) {
     using namespace data_type;
 
+    if (brg.dt_a == u8 && brg.dt_b == s8) {
+        VCONDCHECK_BRGEMM_IR(
+                brg.isa_impl == avx512_core_vnni && mayiuse(avx512_core_vnni),
+                VERBOSE_UNSUPPORTED_ISA);
+        VCONDCHECK_BRGEMM_IR(brg.is_int8 && brg.is_zmm
+                        && brg.is_b_data_layout_vnni() && brg.ld_block == 16
+                        && brg.rd_step == 4 && brg.ld_step == 4,
+                VERBOSE_UNSUPPORTED_FEATURE, "INT8 VNNI layout/blocking");
+        // Only the final K block may end in a partial group. Full blocks
+        // and all pointer steps must stay on VNNI group boundaries.
+        VCONDCHECK_BRGEMM_IR(brg.reduce_dim > 0 && brg.rd_block > 0
+                        && brg.rd_block % 4 == 0 && brg.rdb >= 0
+                        && brg.rdb == brg.reduce_dim / brg.rd_block
+                        && brg.rdb_tail == brg.reduce_dim % brg.rd_block,
+                VERBOSE_UNSUPPORTED_FEATURE, "INT8 K blocking");
+        VCONDCHECK_BRGEMM_IR(brg.bcast_dim > 0 && brg.load_dim > 0
+                        && brg.brgattr.max_bs > 0 && brg.LDA >= brg.reduce_dim
+                        && brg.LDB >= brg.load_dim && brg.LDC >= brg.load_dim,
+                VERBOSE_UNSUPPORTED_FEATURE, "INT8 dimensions");
+        // Bound the strides before computing byte displacements in dim_t.
+        VCONDCHECK_BRGEMM_IR(jit_generator_t::imm_fits_int32(brg.bcast_dim)
+                        && jit_generator_t::imm_fits_int32(brg.LDA)
+                        && jit_generator_t::imm_fits_int32(brg.LDB)
+                        && brg.LDC <= INT32_MAX / 4,
+                VERBOSE_UNSUPPORTED_FEATURE, "INT8 displacement range");
+        VCONDCHECK_BRGEMM_IR(!brg.fused_copy_a && !brg.brgattr.extendable_k,
+                VERBOSE_UNSUPPORTED_FEATURE, "transformed INT8 A/K");
+        VCONDCHECK_BRGEMM_IR(
+                brg.brgattr.mem_advice == brgemm_hint_mem_advice_undef,
+                VERBOSE_UNSUPPORTED_FEATURE, "memory advice");
+
+        compute_path.dt_a = u8;
+        compute_path.dt_b = s8;
+        compute_path.dt_acc = s32;
+        compute_path.vnni_granularity = brg.rd_step;
+        compute_path.wary_a_k_tail_read = brg.brgattr.wary_A_k_tail_read;
+        return status::success;
+    }
+
     // `avx2` and `avx512_core` compute f32 directly. The other ISAs receive
     // inputs already converted to f32.
     VCONDCHECK_BRGEMM_IR(utils::one_of(brg.isa_impl, avx2, avx512_core,
@@ -1565,8 +1602,12 @@ status_t init_output_conf(output_conf_t &output, const brgemm_desc_t &brg) {
     using namespace utils;
     const brgemm_attr_t &brgattr = brg.brgattr;
 
-    VCONDCHECK_BRGEMM_IR(brg.dt_c == f32, VERBOSE_UNSUPPORTED_DT);
-    VCONDCHECK_BRGEMM_IR(one_of(brg.dt_d, f32, bf16), VERBOSE_UNSUPPORTED_DT);
+    const bool is_int8 = brg.dt_a == u8 && brg.dt_b == s8;
+    VCONDCHECK_BRGEMM_IR(
+            brg.dt_c == (is_int8 ? s32 : f32), VERBOSE_UNSUPPORTED_DT);
+    VCONDCHECK_BRGEMM_IR(
+            is_int8 ? brg.dt_d == s32 : one_of(brg.dt_d, f32, bf16),
+            VERBOSE_UNSUPPORTED_DT);
     VCONDCHECK_BRGEMM_IR(
             brg.alpha == 1.0f, VERBOSE_UNSUPPORTED_FEATURE, "alpha != 1");
     VCONDCHECK_BRGEMM_IR(brg.beta == 0.0f || brg.beta == 1.0f,
@@ -1584,9 +1625,22 @@ status_t init_output_conf(output_conf_t &output, const brgemm_desc_t &brg) {
     VCONDCHECK_BRGEMM_IR(brgattr.hint_prefetchw == brgemm_prfw_default,
             VERBOSE_UNSUPPORTED_FEATURE, "store prefetch hint");
 
+    if (is_int8) {
+        VCONDCHECK_BRGEMM_IR(!brg.are_post_ops_applicable(),
+                VERBOSE_UNSUPPORTED_FEATURE, "INT8 post-ops/scales/bias");
+        // `skip_wei_scales` can suppress the derived weights-scale flag.
+        VCONDCHECK_BRGEMM_IR(!brg.attr() || brg.attr()->has_default_values(),
+                VERBOSE_UNSUPPORTED_FEATURE, "INT8 primitive attributes");
+        VCONDCHECK_BRGEMM_IR(!brg.req_src_s8_shift && !brg.req_cal_comp_pads
+                        && !brg.req_comp_pads_with_bcast,
+                VERBOSE_UNSUPPORTED_FEATURE, "INT8 compensation");
+        VCONDCHECK_BRGEMM_IR(!brgattr.postops_only, VERBOSE_UNSUPPORTED_FEATURE,
+                "post-ops-only kernel");
+    }
+
     // Post-ops go through the JIT injector. Accept eltwise, binary and sum, and
     // only binary arguments the injector can handle on this ISA.
-    if (brg.attr()) {
+    if (!is_int8 && brg.attr()) {
         const memory_desc_wrapper dst_d(brg.dst_md());
         const std::vector<injector::post_op_type> accepted
                 = {injector::eltwise, injector::binary, injector::sum};
@@ -1805,8 +1859,12 @@ status_t check_displacements(const conf_t &conf, const nest_conf_t &nest_cfg) {
 
     VCONDCHECK_BRGEMM_IR(fits(conf.a_off(m, k)), VERBOSE_UNSUPPORTED_FEATURE,
             "A displacement overflows int32");
-    VCONDCHECK_BRGEMM_IR(fits(conf.b_off(k, n)), VERBOSE_UNSUPPORTED_FEATURE,
-            "B displacement overflows int32");
+    // Vector B loads and pointer steps start on group boundaries.
+    const dim_t packed_k = conf.compute_path.kind == compute_path_kind_t::vector
+            ? utils::rnd_dn(k, conf.compute_path.vnni_granularity)
+            : k;
+    VCONDCHECK_BRGEMM_IR(fits(conf.b_off(packed_k, n)),
+            VERBOSE_UNSUPPORTED_FEATURE, "B displacement overflows int32");
     VCONDCHECK_BRGEMM_IR(fits(conf.c_off(m, n)), VERBOSE_UNSUPPORTED_FEATURE,
             "C displacement overflows int32");
     VCONDCHECK_BRGEMM_IR(

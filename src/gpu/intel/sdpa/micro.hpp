@@ -331,6 +331,16 @@ struct micro_fwd_t : public primitive_t {
                     static_cast<long int>(desc()->key_md()->dims[1]),
                     static_cast<long int>(desc()->val_md()->dims[1]));
 
+            VDISPATCH_SDPA(utils::one_of(desc()->key_md()->dims[0], dim_t(1),
+                                   desc()->batch())
+                            && utils::one_of(desc()->val_md()->dims[0],
+                                    dim_t(1), desc()->batch()),
+                    "key(%ld) and value(%ld) batch must be 1 or match the "
+                    "dst batch(%ld)",
+                    static_cast<long int>(desc()->key_md()->dims[0]),
+                    static_cast<long int>(desc()->val_md()->dims[0]),
+                    static_cast<long int>(desc()->batch()));
+
             // Asymmetric heads are only supported when the QK head size is at
             // least the V head size (d_qk >= d_v). The kernel config is chosen
             // from d_qk, so its V-side tile can only hold d_v when d_v <= d_qk.
@@ -640,6 +650,15 @@ struct micro_bwd_t : public primitive_t {
                     static_cast<long int>(desc()->qry_md()->dims[1]),
                     static_cast<long int>(desc()->key_md()->dims[1]),
                     static_cast<long int>(desc()->val_md()->dims[1]));
+            // A broadcast K/V batch would need dK/dV reduced across batches
+            VDISPATCH_SDPA(utils::everyone_is(desc()->batch(),
+                                   desc()->key_md()->dims[0],
+                                   desc()->val_md()->dims[0]),
+                    "key(%ld) and value(%ld) batch must match the dst "
+                    "batch(%ld)",
+                    static_cast<long int>(desc()->key_md()->dims[0]),
+                    static_cast<long int>(desc()->val_md()->dims[0]),
+                    static_cast<long int>(desc()->batch()));
             {
                 memory_desc_wrapper diff_qry_mdw(desc()->diff_qry_md());
                 memory_desc_wrapper diff_key_mdw(desc()->diff_key_md());

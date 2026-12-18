@@ -642,6 +642,16 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
             VERBOSE_UNSUPPORTED_ZP_CFG
             ": static_sbzp wei k group (%d) must be smaller than K",
             wei_groups[1]);
+    // The microkernel takes k groups as powers of two, rounded up in
+    // init_ukernel_problem(), so other groups splitting K would be misapplied.
+    const auto pow2_or_whole_k = [&](int group) {
+        return group <= 0 || group >= K() || math::is_pow2(group);
+    };
+    VDISPATCH_MATMUL(
+            pow2_or_whole_k(src_groups[1]) && pow2_or_whole_k(wei_groups[1]),
+            VERBOSE_UNSUPPORTED_SCALES_CFG
+            ": k groups must be powers of two (src %d, wei %d)",
+            src_groups[1], wei_groups[1]);
 
     // Weights and src that can't use block 2D loads are copied into SLM, and
     // with 2D quantization on both the microkernel loads their parameters per

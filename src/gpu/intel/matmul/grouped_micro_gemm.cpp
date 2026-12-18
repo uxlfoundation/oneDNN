@@ -141,8 +141,11 @@ std::vector<gemmstone::StrategyRequirement> fallback_reqs(
 
     const int sg_size = dev_info.min_subgroup_size();
     auto product = dev_info.product();
-    // u3 weights are computed as u4, so their unrolls follow u4
-    const Type ta_ext = problem.Ta_ext.is3() ? Type(Type::u4) : problem.Ta_ext;
+    // u3 weights are computed as u4 and u2 weights take u4 strategies, so
+    // their unrolls follow u4
+    const Type ta_ext = (problem.Ta_ext.is3() || problem.Ta_ext.is2())
+            ? Type(Type::u4)
+            : problem.Ta_ext;
 
     // TODO: These values should be based on the eu_count
     dim_t m_unroll = sg_size;
@@ -471,7 +474,7 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
                              f8_e4m3, f4_e2m1),
             VERBOSE_UNSUPPORTED_DT_CFG);
     VDISPATCH_MATMUL(utils::one_of(wei_dt, f32, f16, bf16, u8, s8, s4, u4, u3,
-                             f8_e5m2, f8_e4m3, f4_e2m1),
+                             u2, f8_e5m2, f8_e4m3, f4_e2m1),
             VERBOSE_UNSUPPORTED_DT_CFG);
     VDISPATCH_MATMUL(
             utils::one_of(dst_dt, f32, f16, bf16), VERBOSE_UNSUPPORTED_DT_CFG);
@@ -508,6 +511,10 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
             "weights", 1);
     VDISPATCH_MATMUL(IMPLICATION(wei_dt == u3, (N() % 8) == 0), VERBOSE_BAD_DIM,
             "weights", 2);
+    VDISPATCH_MATMUL(IMPLICATION(wei_dt == u2, (K() % 4) == 0), VERBOSE_BAD_DIM,
+            "weights", 1);
+    VDISPATCH_MATMUL(IMPLICATION(wei_dt == u2, (N() % 4) == 0), VERBOSE_BAD_DIM,
+            "weights", 2);
 
     // Check for supported quantization schemes
     if (src_quant().with_zp()) {
@@ -539,13 +546,14 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
 
     if (wei_quant().with_zp()) {
         const int wei_zp_mask = wei_quant().zp_mask();
-        // Common zero points are supported only for u3 weights.
+        // Common zero points are supported only for u2 and u3 weights.
         VDISPATCH_MATMUL(utils::one_of(wei_zp_mask, 7, 5, 0),
                 VERBOSE_UNSUPPORTED_ZP_CFG ": wei zero points mask(%d)",
                 wei_zp_mask);
-        VDISPATCH_MATMUL(IMPLICATION(wei_zp_mask == 0, wei_dt == u3),
+        VDISPATCH_MATMUL(
+                IMPLICATION(wei_zp_mask == 0, utils::one_of(wei_dt, u3, u2)),
                 VERBOSE_UNSUPPORTED_ZP_CFG
-                ": common wei zero points require u3 weights");
+                ": common wei zero points require u2 or u3 weights");
         if (attr()->zero_points_.get(DNNL_ARG_WEIGHTS).is_host_scalar()) {
             VDISPATCH_MATMUL(utils::one_of(wei_quant().zp_dt(), u8, s8),
                     VERBOSE_UNSUPPORTED_ZP_CFG
@@ -634,6 +642,16 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
             VERBOSE_UNSUPPORTED_ZP_CFG
             ": static_sbzp wei k group (%d) must be smaller than K",
             wei_groups[1]);
+    // The microkernel takes k groups as powers of two, rounded up in
+    // init_ukernel_problem(), so other groups splitting K would be misapplied.
+    const auto pow2_or_whole_k = [&](int group) {
+        return group <= 0 || group >= K() || math::is_pow2(group);
+    };
+    VDISPATCH_MATMUL(
+            pow2_or_whole_k(src_groups[1]) && pow2_or_whole_k(wei_groups[1]),
+            VERBOSE_UNSUPPORTED_SCALES_CFG
+            ": k groups must be powers of two (src %d, wei %d)",
+            src_groups[1], wei_groups[1]);
 
     // Weights and src that can't use block 2D loads are copied into SLM, and
     // with 2D quantization on both the microkernel loads their parameters per
@@ -1182,7 +1200,7 @@ status_t grouped_micro_gemm_t::execute_m_axis(const exec_ctx_t &ctx) const {
     dim_t wei_batch_stride
             = wei_md->format_desc.blocking.strides[wei_md->ndims - 3];
     if (utils::one_of(wei_dt, data_type::f4_e2m1, data_type::s4, data_type::u4,
-                data_type::u3))
+                data_type::u3, data_type::u2))
         wei_batch_stride = types::elements_to_bytes(wei_dt, wei_batch_stride);
     // Must match the A layout chosen by get_trans() in init_ukernel_problem():
     // with N == 1 the stride of the size-1 dimension is arbitrary.

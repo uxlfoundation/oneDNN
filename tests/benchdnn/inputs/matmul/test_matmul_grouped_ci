@@ -1,7 +1,13 @@
 --reset
 --batch=harness_grouped_matmul_generated_ci
 --batch=harness_matmul_grouped_decompression_u3
+--batch=harness_matmul_grouped_decompression_u2
 --batch=harness_matmul_grouped_decompression_sbzp
 
 # Explicit group sizes without the max group size hint
 --reset --grouped=0:4:3+5+2+6 16x32:4x32x24
+
+# K quantization groups that are not powers of two
+--reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=f16:u4:f16 --attr-scales=wei:7:f16:96x1 --attr-zero-points=wei:7:u8:96x1 --attr-fpmath=f16:true 64x384:4x384x128
+--reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=f16:s4:f16 --attr-scales=wei:7:f16:192x1 --attr-fpmath=f16:true 64x384:4x384x128
+--reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=s8:u4:f16 --attr-scales=src:3:f16:1x96+wei:5:f16 64x384:4x384x128

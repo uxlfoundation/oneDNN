@@ -167,6 +167,21 @@ void ir_t::vdot(vreg_t dst, vreg_t a, vreg_t b) {
     ops_.push_back(op);
 }
 
+void ir_t::vfma(vreg_t dst, vreg_t a, vreg_t b, vreg_t c) {
+    assert((dst == a || dst == b || dst == c)
+            && "vfma: dst must be one of the sources");
+    assert(vreg_info_[(int)a].dt == vreg_info_[(int)b].dt
+            && vreg_info_[(int)a].dt == vreg_info_[(int)c].dt
+            && "vfma: the sources must have the same type");
+    op_t op;
+    op.kind = op_kind_t::vfma;
+    op.dst = dst;
+    op.s0 = a;
+    op.s1 = b;
+    op.s2 = c;
+    ops_.push_back(op);
+}
+
 void ir_t::vadd(vreg_t dst, vreg_t src) {
     op_t op;
     op.kind = op_kind_t::vadd;
@@ -434,6 +449,8 @@ void ir_t::assert_innermost_if(int if_idx) const {
 // - Operations that both read and write the same register (like add_imm,
 //   vdot) count as both a use and a def, because they read the old value
 //   and then overwrite it.
+// - `vfma` does not list `dst` as a use. `dst` is the same vreg as one of
+//   its sources, and that source is a use.
 // - vhreduce only writes its workspace (s0). The lowering overwrites the
 //   workspace before reading it, so its old value is never needed.
 // - inject_postops only writes its workspace (the workspace field of its
@@ -484,6 +501,12 @@ void ir_t::def_use(
         case op_kind_t::vstore_scalar:
             u(op.s0);
             u(op.mem.base);
+            break;
+        case op_kind_t::vfma:
+            u(op.s0);
+            u(op.s1);
+            u(op.s2);
+            d(op.dst);
             break;
         case op_kind_t::vdot:
         case op_kind_t::tmma:

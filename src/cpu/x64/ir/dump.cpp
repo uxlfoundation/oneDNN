@@ -48,6 +48,7 @@ const char *kind_name(op_kind_t kind) {
         case op_kind_t::vstore_scalar: return "vstore_scalar";
         case op_kind_t::vload_bcast: return "vload_bcast";
         case op_kind_t::vdot: return "vdot";
+        case op_kind_t::vfma: return "vfma";
         case op_kind_t::vadd: return "vadd";
         case op_kind_t::vmul: return "vmul";
         case op_kind_t::vhreduce: return "vhreduce";
@@ -314,6 +315,9 @@ std::string op_str(const ir_t &ir, const op_t &op, cpu_isa_t isa,
         case op_kind_t::vdot:
         case op_kind_t::tmma:
             return k + r(op.dst) + ", " + r(op.s0) + ", " + r(op.s1);
+        case op_kind_t::vfma:
+            return k + r(op.dst) + ", " + r(op.s0) + ", " + r(op.s1) + ", "
+                    + r(op.s2);
         case op_kind_t::inject_postops:
             return k + postops_str(ir, op, isa, alloc, temps);
         case op_kind_t::vload_masked:

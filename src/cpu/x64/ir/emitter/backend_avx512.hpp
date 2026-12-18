@@ -192,6 +192,22 @@ struct avx512_backend_t {
         }
     }
 
+    // d = a * b + c, where `d` is one of `a`, `b`, and `c`. f32 uses
+    // `vfmadd231ps` when `d` is `c`, and `vfmadd213ps` otherwise.
+    void vfma(int d, int a, int b, int c, data_type_t dt) {
+        JIT_ASSERT((d == a || d == b || d == c)
+                && "vfma: d must be one of the sources");
+        if (dt == data_type::f32) {
+            if (d == c)
+                gen().vfmadd231ps(Xbyak::Zmm(d), Xbyak::Zmm(a), Xbyak::Zmm(b));
+            else
+                gen().vfmadd213ps(Xbyak::Zmm(d), Xbyak::Zmm(d == a ? b : a),
+                        Xbyak::Zmm(c));
+        } else {
+            JIT_ASSERT(!"vfma: dtype not implemented");
+        }
+    }
+
     void vhreduce(int d, int ws, data_type_t dt) {
         if (dt == data_type::f32)
             regops::horizontal_add_ps(&gen(), Xbyak::Zmm(d), Xbyak::Zmm(ws));

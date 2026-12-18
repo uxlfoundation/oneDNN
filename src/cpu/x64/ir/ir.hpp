@@ -129,6 +129,9 @@ enum class op_kind_t {
     vload_bcast,
     // dst += sum_{i=0}^{N-1} (s0[i] * s1[i]), where N is the dot length
     vdot,
+    // dst = s0 * s1 + s2 (fused multiply-add). All four have the same type, and
+    // dst is the same vreg as s0, s1, or s2.
+    vfma,
     // dst += s0 (vector add)
     vadd,
     // dst *= s0 (vector multiply)
@@ -252,13 +255,13 @@ enum class prefetch_kind_t { t0, t1, write };
 // rest, which stay at default values.
 //
 // The meaning of each field for a specific operation is explained in the
-// `op_kind_t` comments. Whether dst, s0, and s1 are used for reading or writing
-// is clearly defined in ir_t::def_use().
+// `op_kind_t` comments. Whether dst, s0, s1, and s2 are used for reading or
+// writing is clearly defined in ir_t::def_use().
 //
 // kind - which operation this is. Determines how other fields are used.
 // dst  - virtual register that is written to, or `none` if none is written.
 //        Some ops (e.g. vdot/vadd) both read from and write to dst.
-// s0,s1 - source virtual registers (inputs), or `none` if not used.
+// s0,s1,s2 - source virtual registers (inputs), or `none` if not used.
 // imm   - immediate value whose meaning depends on the kind:
 //         * mov_imm        -> literal constant
 //         * loop_begin     -> loop trip count
@@ -282,7 +285,7 @@ enum class prefetch_kind_t { t0, t1, write };
 struct op_t {
     op_kind_t kind;
     vreg_t dst = vreg_t::none;
-    vreg_t s0 = vreg_t::none, s1 = vreg_t::none;
+    vreg_t s0 = vreg_t::none, s1 = vreg_t::none, s2 = vreg_t::none;
     dim_t imm = 0;
     mem_t mem;
     data_type_t mem_dt = data_type::undef;
@@ -407,6 +410,7 @@ struct DNNL_API ir_t {
     void vstore_scalar(vreg_t base, dim_t disp, vreg_t src, data_type_t mem_dt);
     void vload_bcast(vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt);
     void vdot(vreg_t dst, vreg_t a, vreg_t b);
+    void vfma(vreg_t dst, vreg_t a, vreg_t b, vreg_t c);
     void vadd(vreg_t dst, vreg_t src);
     void vmul(vreg_t dst, vreg_t src);
     // `workspace` is scratch. It is overwritten by this call, so pass a vreg

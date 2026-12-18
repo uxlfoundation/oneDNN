@@ -1183,8 +1183,8 @@ void jit_brdgmm_kernel_t<Wmm>::brdgmm_microkernel(int m_blocks, int n_blocks,
             }
 
             if (grouped_bs()) {
-                for_(int v_i = 0, p_b_i = 0; v_i < v_substep; ++v_i)
-                for (int n_i = 0; n_i < n_blocks; ++n_i, ++p_b_i) {
+                for_(int v_i = 0; v_i < v_substep; ++v_i)
+                for (int n_i = 0; n_i < n_blocks; ++n_i) {
                     if (get_substep_simd(n_i, v_i, has_tail) <= 0) continue;
                     if (shift_a == 0 || m_i == m_blocks - 1) {
                         const auto vmm_A = vmm_a(m_i + shift_a, n_i);

@@ -292,18 +292,7 @@ void emit(backend_t &be, const ir_t &ir, const reg_alloc_result_t &alloc,
                 int d = vec_use(op.dst);
                 int a = vec_use(op.s0);
                 int b = vec_use(op.s1);
-                using namespace data_type;
-                const auto src_dt = dt_of(op.s0);
-                if (dt_of(op.dst) == s32) {
-                    JIT_ASSERT((src_dt == u8 && dt_of(op.s1) == s8)
-                            || (src_dt == s8 && dt_of(op.s1) == u8));
-                    if (src_dt == s8) std::swap(a, b);
-                    be.vdot(d, a, b, u8);
-                } else {
-                    JIT_ASSERT(dt_of(op.dst) == f32 && src_dt == dt_of(op.s1)
-                            && utils::one_of(src_dt, f32, bf16));
-                    be.vdot(d, a, b, src_dt);
-                }
+                be.vdot(d, a, b, dt_of(op.dst), dt_of(op.s0), dt_of(op.s1));
                 if (spilled(op.dst)) spill_store(op.dst, d);
                 break;
             }
@@ -381,7 +370,7 @@ void emit(backend_t &be, const ir_t &ir, const reg_alloc_result_t &alloc,
                 int d = reg_of(op.dst);
                 int m = mask_use(op.s1);
                 be.vload_masked(d, base, op.mem.disp, m, op.mem_dt,
-                        dt_of(op.dst), op.hint, op.group);
+                        dt_of(op.dst), op.group, op.hint);
                 if (spilled(op.dst)) spill_store(op.dst, d);
                 break;
             }

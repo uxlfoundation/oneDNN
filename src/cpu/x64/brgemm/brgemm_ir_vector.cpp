@@ -87,8 +87,8 @@ struct vector_compute_path_t : public compute_path_t {
                             cfg.compute_path.b_load_hint);
                 } else {
                     ir.vload_masked(b[ld], b_ptr, off, blk.ld_tail_mask,
-                            cfg.compute_path.dt_b, cfg.compute_path.b_load_hint,
-                            rd_step);
+                            cfg.compute_path.dt_b, rd_step,
+                            cfg.compute_path.b_load_hint);
                 }
             }
 

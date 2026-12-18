@@ -570,3 +570,96 @@ INSTANTIATE_TEST_SUITE_P(test_interface_shape_infer, matmul_shape_infer_t,
                 matmul_shape_infer_params_t {{2, 8, 6}, {3, 6, 4}, {}, {},
                         graph::status::invalid_shape,
                         "invalid_batch_mismatch"}));
+
+TEST(test_interface_shape_infer, PoolSpatialAttrSize) {
+    // Pooling shape inference indexes strides, kernel and dilations by the
+    // number of spatial dims of src. Nothing before it ties their sizes to the
+    // source rank, so a shorter list is read past its end, and a source with
+    // fewer than three dims has no spatial part to split off at all.
+    auto make_pool = [](graph::op_kind_t kind, const dims &strides,
+                             const dims &kernel) {
+        graph::op_t pool {0, kind, std::string("pool")};
+        pool.set_attr<dims>(graph::op_attr::strides, strides);
+        pool.set_attr<dims>(graph::op_attr::kernel, kernel);
+        pool.set_attr<dims>(graph::op_attr::pads_begin, dims {0, 0});
+        pool.set_attr<dims>(graph::op_attr::pads_end, dims {0, 0});
+        pool.set_attr<bool>(graph::op_attr::exclude_pad, false);
+        pool.set_attr<std::string>(graph::op_attr::data_format, "NCX");
+        return pool;
+    };
+
+    for (auto kind : {graph::op_kind::MaxPool, graph::op_kind::AvgPool}) {
+        graph::logical_tensor_t src = utils::logical_tensor_init(
+                0, {1, 1, 4, 4}, graph::data_type::f32);
+        std::vector<graph::logical_tensor_t *> inputs {&src};
+
+        // one entry short of the two spatial dims of a 4D source
+        graph::op_t short_attrs = make_pool(kind, dims {2}, dims {2});
+        graph::logical_tensor_t dst0 = utils::logical_tensor_init(
+                1, graph::data_type::f32, graph::layout_type::any);
+        std::vector<graph::logical_tensor_t *> outputs0 {&dst0};
+        ASSERT_EQ(
+                graph::infer_pool_output_shape(&short_attrs, inputs, outputs0),
+                graph::status::invalid_shape);
+
+        // 2D source leaves no spatial dims to pool over
+        graph::logical_tensor_t src_2d
+                = utils::logical_tensor_init(2, {4, 4}, graph::data_type::f32);
+        std::vector<graph::logical_tensor_t *> inputs_2d {&src_2d};
+        graph::op_t pool_2d = make_pool(kind, dims {2, 2}, dims {2, 2});
+        graph::logical_tensor_t dst1 = utils::logical_tensor_init(
+                3, graph::data_type::f32, graph::layout_type::any);
+        std::vector<graph::logical_tensor_t *> outputs1 {&dst1};
+        ASSERT_EQ(graph::infer_pool_output_shape(&pool_2d, inputs_2d, outputs1),
+                graph::status::invalid_shape);
+
+        // matching sizes still infer the same output shape
+        graph::op_t valid_attrs = make_pool(kind, dims {2, 2}, dims {2, 2});
+        graph::logical_tensor_t dst2 = utils::logical_tensor_init(
+                4, graph::data_type::f32, graph::layout_type::any);
+        std::vector<graph::logical_tensor_t *> outputs2 {&dst2};
+        ASSERT_EQ(
+                graph::infer_pool_output_shape(&valid_attrs, inputs, outputs2),
+                graph::status::success);
+        ASSERT_EQ(graph::logical_tensor_wrapper_t(dst2).vdims(),
+                (dims {1, 1, 2, 2}));
+    }
+}
+
+TEST(test_interface_shape_infer, PoolBackwardSpatialAttrSize) {
+    // The backward inference reads the same attributes while inferring auto
+    // padding, indexed by the spatial dims of diff_src.
+    auto make_pool_bwd = [](const dims &strides, const dims &kernel) {
+        graph::op_t pool_bwd {0, graph::op_kind::MaxPoolBackward,
+                std::string("max_pool_bwd")};
+        pool_bwd.set_attr<dims>(graph::op_attr::strides, strides);
+        pool_bwd.set_attr<dims>(graph::op_attr::kernel, kernel);
+        pool_bwd.set_attr<dims>(graph::op_attr::pads_begin, dims {0, 0});
+        pool_bwd.set_attr<dims>(graph::op_attr::pads_end, dims {0, 0});
+        pool_bwd.set_attr<std::string>(graph::op_attr::data_format, "NCX");
+        pool_bwd.set_attr<std::string>(graph::op_attr::auto_pad, "SAME_UPPER");
+        return pool_bwd;
+    };
+
+    graph::logical_tensor_t src = utils::logical_tensor_init(
+            0, {1, 1, 4, 4}, graph::data_type::f32);
+    std::vector<graph::logical_tensor_t *> inputs {&src};
+
+    graph::op_t short_attrs = make_pool_bwd(dims {2}, dims {2});
+    graph::logical_tensor_t diff_src0 = utils::logical_tensor_init(
+            1, graph::data_type::f32, graph::layout_type::any);
+    std::vector<graph::logical_tensor_t *> outputs0 {&diff_src0};
+    ASSERT_EQ(
+            graph::infer_pool_bwd_output_shape(&short_attrs, inputs, outputs0),
+            graph::status::invalid_shape);
+
+    graph::op_t valid_attrs = make_pool_bwd(dims {2, 2}, dims {2, 2});
+    graph::logical_tensor_t diff_src1 = utils::logical_tensor_init(
+            2, graph::data_type::f32, graph::layout_type::any);
+    std::vector<graph::logical_tensor_t *> outputs1 {&diff_src1};
+    ASSERT_EQ(
+            graph::infer_pool_bwd_output_shape(&valid_attrs, inputs, outputs1),
+            graph::status::success);
+    ASSERT_EQ(graph::logical_tensor_wrapper_t(diff_src1).vdims(),
+            (dims {1, 1, 4, 4}));
+}

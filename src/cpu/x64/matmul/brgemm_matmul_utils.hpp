@@ -457,11 +457,45 @@ struct brgemm_matmul_conf_utils_t {
                 && !bgmmc.with_per_mn_compensation && !bgmmc.has_zero_point_a
                 && !bgmmc.has_zero_point_b && !bgmmc.s8s8_compensation_required
                 && is_int8_per_call_small_m(bgmmc);
-        return (bgmmc.with_wei_zp_per_call || no_comp) && bgmmc.is_int4_weights
-                && get_blocked_B() && !bgmmc.apply_scales_in_buffer_b
+        return (bgmmc.with_wei_zp_per_call || no_comp) && get_blocked_B()
                 && !bgmmc.is_gemv
-                && IMPLICATION(bgmmc.orig_wei_dt == data_type::s4,
-                        bgmmc.int8_b_as_unsigned);
+                && int4_b_in_vector_kernel_attrs_ok(isa_has_s8s8(bgmmc.isa));
+    }
+
+    // The vector int8 kernel can apply these wei zero points on every call.
+    // They have the int4 data type of the weights (see
+    // init_brgemm_matmul_conf()).
+    inline bool is_wei_zp_per_call_dt_ok() const {
+        using namespace data_type;
+        return bgmmc.is_wei_zp_per_n && !bgmmc.is_runtime_N && bgmmc.N % 2 == 0
+                && utils::one_of(bgmmc.wei_zp_dt, s4, u4);
+    }
+
+    // The data types and attributes let the vector int8 kernel read the int4
+    // weights without copy B; M and the weights layout are checked apart.
+    // s4 needs an s8 src and a vector ISA without s8s8 (see
+    // int8_b_as_unsigned).
+    inline bool int4_b_in_vector_kernel_attrs_ok(bool vector_has_s8s8) const {
+        using namespace data_type;
+        return bgmmc.is_int4_weights && !bgmmc.has_zero_point_a
+                && IMPLICATION(
+                        bgmmc.has_zero_point_b, is_wei_zp_per_call_dt_ok())
+                && !bgmmc.apply_scales_in_buffer_b
+                && IMPLICATION(bgmmc.orig_wei_dt == s4,
+                        bgmmc.orig_src_dt == s8 && !vector_has_s8s8);
+    }
+
+    // `any` that gives a blocked int4 layout, or a blocked layout that the
+    // kernel reads; the other layouts need copy B.
+    inline bool is_B_layout_read_by_kernel(
+            const memory_desc_wrapper &B_d) const {
+        if (!blocked_B_layouts_allowed || !is_int4_blocked_B_supported())
+            return false;
+        return B_any_layout
+                || B_d.matches_one_of_tag(blocked_64n_B_layout_tag,
+                           blocked_48n_B_layout_tag, blocked_32n_B_layout_tag,
+                           blocked_16n_B_layout_tag)
+                != format_tag::undef;
     }
 
     inline bool use_buffer_b(bool use_heuristic = true) const {

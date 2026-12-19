@@ -14,12 +14,20 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
+#include <unordered_map>
+
 #include "dnnl_test_common.hpp"
 #include "gtest/gtest.h"
 
 #include "oneapi/dnnl/dnnl.hpp"
 
 namespace dnnl {
+
+static bool skip_empty_weights() {
+    return get_test_engine_kind() == engine::kind::gpu
+            && DNNL_GPU_VENDOR != DNNL_VENDOR_INTEL;
+}
 
 struct test_inner_product_descr_t {
     memory::dim mb;
@@ -166,6 +174,10 @@ protected:
                 wei_dims.push_back(ipd.kw);
             }
         }
+        SKIP_IF(skip_empty_weights()
+                        && std::find(wei_dims.begin(), wei_dims.end(), 0)
+                                != wei_dims.end(),
+                "Empty weights require CPU or Intel GPU");
         auto ip_src_desc = create_md(src_dims, data_type, p.src_format);
         auto ip_weights_desc = create_md(wei_dims, data_type, p.weights_format);
         auto ip_bias_desc = with_bias
@@ -264,13 +276,145 @@ INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardZeroDim,
                 memory::format_tag::any, memory::format_tag::any,
                 EXPAND_SIZES_2D(0, 32, 48, 6, 6)}));
 
-INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardEF, inner_product_test_float,
+class inner_product_zero_channels_t
+    : public ::testing::TestWithParam<std::tuple<bool, memory::data_type>> {
+protected:
+    void SetUp() override {
+        SKIP_IF(skip_empty_weights(), "Empty weights require CPU or Intel GPU");
+    }
+
+    bool with_bias() const { return std::get<0>(GetParam()); }
+
+    void check_output(const post_ops &ops,
+            const std::vector<float> &initial_dst,
+            const std::vector<float> &expected,
+            const std::vector<float> &binary_rhs = {},
+            memory::format_tag dst_tag = memory::format_tag::nc) {
+        using dt = memory::data_type;
+        using tag = memory::format_tag;
+        const auto eng = get_test_engine();
+        auto strm = make_stream(eng);
+        const auto input_dt = std::get<1>(GetParam());
+        // The Intel GPU reference kernel does not support these inputs
+        // with an f32 destination, even if a non-empty matmul would.
+        SKIP_IF(eng.get_kind() == engine::kind::gpu
+                        && (input_dt == dt::f16 || input_dt == dt::f8_e4m3
+                                || input_dt == dt::f8_e5m2),
+                "Unsupported input type for f32 output on Intel GPU");
+        const auto src_md = memory::desc({2, 0}, input_dt, tag::nc);
+        const auto weights_md = memory::desc({4, 0}, input_dt, tag::oi);
+        const auto dst_md = memory::desc({2, 4}, dt::f32, dst_tag);
+        const auto bias_md = with_bias() ? memory::desc({4}, dt::f32, tag::x)
+                                         : memory::desc();
+        primitive_attr attr;
+        attr.set_post_ops(ops);
+        if (input_dt != dt::f32 && input_dt != dt::s8) {
+            const auto control = inner_product_forward::primitive_desc(eng,
+                    prop_kind::forward_inference, {{2, 1}, input_dt, tag::nc},
+                    {{4, 1}, input_dt, tag::oi}, bias_md, dst_md, attr, true);
+            if (!control) GTEST_SKIP() << "Unsupported non-empty configuration";
+        }
+        const auto pd = inner_product_forward::primitive_desc(eng,
+                prop_kind::forward_inference, src_md, weights_md, bias_md,
+                dst_md, attr);
+
+        auto initialized_memory = [&](const memory::desc &md,
+                                          const std::vector<float> &values) {
+            memory mem(md, eng);
+            {
+                auto data = map_memory<float>(mem);
+                std::copy(values.begin(), values.end(),
+                        static_cast<float *>(data));
+            }
+            return mem;
+        };
+        std::unordered_map<int, memory> args {
+                {DNNL_ARG_SRC, memory(pd.src_desc(), eng)},
+                {DNNL_ARG_WEIGHTS, memory(pd.weights_desc(), eng)},
+                {DNNL_ARG_DST, initialized_memory(pd.dst_desc(), initial_dst)}};
+        if (with_bias()) {
+            args.emplace(DNNL_ARG_BIAS,
+                    initialized_memory(pd.bias_desc(), {-4, -2, 1, 4}));
+        }
+        if (!binary_rhs.empty()) {
+            args.emplace(DNNL_ARG_ATTR_MULTIPLE_POST_OP(0) | DNNL_ARG_SRC_1,
+                    initialized_memory({{1, 4}, dt::f32, tag::nc}, binary_rhs));
+        }
+        inner_product_forward(pd).execute(strm, args);
+        strm.wait();
+
+        auto dst = map_memory<float>(args.at(DNNL_ARG_DST));
+        ASSERT_EQ(initial_dst.size(), expected.size());
+        for (size_t i = 0; i < expected.size(); ++i)
+            EXPECT_FLOAT_EQ(dst[i], expected[i]) << "dst[" << i << "]";
+    }
+};
+
+TEST_P(inner_product_zero_channels_t, WritesZeroOrBias) {
+    const auto expected = with_bias()
+            ? std::vector<float> {-4, -2, 1, 4, -4, -2, 1, 4}
+            : std::vector<float>(8, 0);
+    check_output(post_ops(), std::vector<float>(8, -123), expected);
+}
+
+TEST_P(inner_product_zero_channels_t, AppliesSumThenRelu) {
+    post_ops ops;
+    ops.append_sum(0.5f);
+    ops.append_eltwise(algorithm::eltwise_relu, 0.f, 0.f);
+    const auto expected = with_bias()
+            ? std::vector<float> {0, 0, 3, 2, 0, 0, 0, 5}
+            : std::vector<float> {0, 1, 2, 0, 2, 0, 0, 1};
+    check_output(ops, {-2, 2, 4, -4, 4, -4, -4, 2}, expected);
+}
+
+TEST_P(inner_product_zero_channels_t, AppliesBinaryAdd) {
+    using dt = memory::data_type;
+    using tag = memory::format_tag;
+    post_ops ops;
+    ops.append_binary(algorithm::binary_add, {{1, 4}, dt::f32, tag::nc});
+    const auto expected = with_bias()
+            ? std::vector<float> {-3, -4, 4, 0, -3, -4, 4, 0}
+            : std::vector<float> {1, -2, 3, -4, 1, -2, 3, -4};
+    check_output(ops, std::vector<float>(8, -123), expected, {1, -2, 3, -4});
+}
+
+TEST_P(inner_product_zero_channels_t, SumsIntoTransposedDestination) {
+    post_ops ops;
+    ops.append_sum(0.5f);
+    // The two minibatch entries for each output channel are adjacent in memory.
+    const auto expected = with_bias()
+            ? std::vector<float> {-3, -2, 1, 2, 6, 7, 11, 12}
+            : std::vector<float> {1, 2, 3, 4, 5, 6, 7, 8};
+    check_output(ops, {2, 4, 6, 8, 10, 12, 14, 16}, expected, {},
+            memory::format_tag::cn);
+}
+
+INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardZeroChannels,
+        inner_product_zero_channels_t,
+        ::testing::Combine(::testing::Bool(),
+                ::testing::Values(memory::data_type::f32, memory::data_type::s8,
+                        memory::data_type::bf16, memory::data_type::f16,
+                        memory::data_type::f8_e4m3,
+                        memory::data_type::f8_e5m2)));
+
+INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardZeroChannelsSpatial,
+        inner_product_test_float,
         ::testing::Values(
                 inprod_test_params_float {prop_kind::forward,
                         memory::format_tag::any, memory::format_tag::any,
                         memory::format_tag::any, memory::format_tag::any,
-                        EXPAND_SIZES_2D(2, 0, 48, 6, 6), true,
-                        dnnl_invalid_arguments},
+                        EXPAND_SIZES_2D(2, 0, 48, 6, 6)},
+                inprod_test_params_float {prop_kind::forward,
+                        memory::format_tag::any, memory::format_tag::any,
+                        memory::format_tag::any, memory::format_tag::any,
+                        EXPAND_SIZES_2D(2, 8, 4, 3, 0)},
+                inprod_test_params_float {prop_kind::forward,
+                        memory::format_tag::any, memory::format_tag::any,
+                        memory::format_tag::any, memory::format_tag::any,
+                        EXPAND_SIZES_2D(2, 8, 0, 3, 3)}));
+
+INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardEF, inner_product_test_float,
+        ::testing::Values(
                 inprod_test_params_float {prop_kind::forward,
                         memory::format_tag::any, memory::format_tag::any,
                         memory::format_tag::any, memory::format_tag::any,

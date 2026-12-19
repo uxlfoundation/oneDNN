@@ -1280,20 +1280,28 @@ void jit_uni_eltwise_injector_t<Wmm>::gelu_erf_compute_vector_fwd(
     h->uni_vmovups(vmm_aux(4), table_val(one));
     h->uni_vdivps(vmm_aux(4), vmm_aux(4), vmm_aux(2));
 
-    // -exp(-x*x)
+    // exp(-x*x)
     h->uni_vmulps(vmm_src, vmm_src, vmm_src);
     h->uni_vxorps(vmm_src, vmm_src, table_val(sign_mask));
     exp_compute_vector_fwd(vmm_src); // pollutes vmm_aux(0), vmm_aux(1)
-    h->uni_vxorps(vmm_src, vmm_src, table_val(sign_mask));
 
-    // get sign
+    // Extract sign bit of s (0x80000000 if set, 0x00000000 if clear).
     h->uni_vmovups(vmm_aux(0), vmm_aux(3));
     h->uni_vandps(vmm_aux(0), vmm_aux(0), table_val(sign_mask));
 
-    // -exp(-x*x)*t
-    h->uni_vmulps(vmm_src, vmm_src, vmm_aux(4));
+    // S = 0.5 * s
+    h->uni_vmulps(vmm_aux(3), vmm_aux(3), table_val(half));
 
-    // compute polynomialial r
+    // Signed t*exp(-x*x): +t*exp when sign bit is clear, -t*exp when set.
+    h->uni_vmulps(vmm_src, vmm_src, vmm_aux(4));
+    h->uni_vxorps(vmm_src, vmm_src, vmm_aux(0));
+
+    // Build base = (sign bit clear ? 2.0f : 0.0f) without a blend:
+    // (sign >> 1) ^ 0x40000000 yields 0x40000000 (2.0f) or 0x00000000 (0.0f).
+    vec_shift(vmm_aux(0), vmm_aux(0), false /*shift_left*/, 1);
+    h->uni_vxorps(vmm_aux(0), vmm_aux(0), table_val(two));
+
+    // compute polynomial r
     h->uni_vmovups(vmm_aux(1), table_val(gelu_erf_Abramowitz_Stegun_pol, 4));
     h->uni_vfmadd213ps(vmm_aux(1), vmm_aux(4),
             table_val(gelu_erf_Abramowitz_Stegun_pol, 3));
@@ -1304,14 +1312,12 @@ void jit_uni_eltwise_injector_t<Wmm>::gelu_erf_compute_vector_fwd(
     h->uni_vfmadd213ps(vmm_aux(1), vmm_aux(4),
             table_val(gelu_erf_Abramowitz_Stegun_pol, 0));
 
-    // erf = sign * (1 - r * t * exp(-x*x))
-    h->uni_vfmadd213ps(vmm_src, vmm_aux(1), table_val(one));
-    h->uni_vxorps(vmm_src, vmm_src, vmm_aux(0));
+    // Compute 1 + erf(x) directly as base - (+/- t*exp) * r
+    // to avoid 1 - (1 - erfc(|x|)) catastrophic cancellation for negative s.
+    h->uni_vfnmadd231ps(vmm_aux(0), vmm_src, vmm_aux(1));
 
-    // S = 0.5 * s
-    h->uni_vmulps(vmm_aux(3), vmm_aux(3), table_val(half));
-    // GELU = 0.5 * s * (1 + erf) = S + S * erf
-    h->uni_vfmadd213ps(vmm_src, vmm_aux(3), vmm_aux(3));
+    // GELU = 0.5 * s * (1 + erf(x))
+    h->uni_vmulps(vmm_src, vmm_aux(0), vmm_aux(3));
 }
 
 template <typename Wmm>

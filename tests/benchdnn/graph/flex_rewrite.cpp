@@ -1952,6 +1952,21 @@ int flex_rewrite_t::op_kind_rewrite(deserialized_graph_t &dgraph) {
             continue;
         }
 
+        // DynamicQuantize and TypeCast are alternative outputs of quantized
+        // fusion patterns, e.g. SDPA, so a pattern can be covered with a single
+        // JSON file. Only this direction is supported, since a TypeCast has no
+        // scales and zero points for a DynamicQuantize.
+        if (aop.kind_ == "DynamicQuantize" && v.second == "TypeCast") {
+            for (size_t i = 1; i < aop.in_lts_.size(); i++)
+                dropped_lt_ids.push_back(aop.in_lts_[i].id_);
+            aop.in_lts_.resize(1);
+            // The library rejects attributes missing from the TypeCast spec,
+            // and it defines none.
+            aop.attrs_.clear();
+            aop.kind_ = v.second;
+            continue;
+        }
+
         // rewrite the op kind
         aop.kind_ = v.second;
         // Only support op kind rewrite for binary and eltwise ops.

@@ -186,7 +186,8 @@ changes in one test with `+`, and use `,` for alternative tests. Kind
 substitution is supported for compatible binary and eltwise operations, and
 between StaticReshape and Reorder. A Reorder drops the attributes of a
 StaticReshape, while a StaticReshape takes `shape` and `special_zero` from
-`--op-attrs`.
+`--op-attrs`. A DynamicQuantize can be replaced with a TypeCast, which drops
+its attributes and its scales and zero points inputs.
 
 Setting `KIND` to `undef` removes the operation. A removed unary, TypeCast,
 StaticTranspose, or StaticReshape operation is bypassed; the shapes after it are

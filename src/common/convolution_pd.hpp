@@ -45,6 +45,8 @@ status_t conv_desc_init(convolution_desc_t *conv_desc, prop_kind_t prop_kind,
         const memory_desc_t *dst_desc, const dims_t strides,
         const dims_t dilates, const dims_t padding_l, const dims_t padding_r);
 
+bool conv_supports_zero_input_channels(const convolution_desc_t &desc);
+
 memory_desc_t *conv_prop_invariant_src_d(convolution_desc_t *desc);
 memory_desc_t *conv_prop_invariant_wei_d(convolution_desc_t *desc);
 memory_desc_t *conv_prop_invariant_bia_d(convolution_desc_t *desc);

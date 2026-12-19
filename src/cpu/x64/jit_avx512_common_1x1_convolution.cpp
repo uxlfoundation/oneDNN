@@ -822,6 +822,8 @@ void jit_avx512_common_1x1_convolution_bwd_weights_t::execute_backward_weights(
                         dim_t oc_mult
                                 = is_ddst_layout_nxc ? jcp.oc : jcp.oc_block;
                         p.load_data = pdiff_dst + sp * oc_mult;
+                        const dim_t ic_mult
+                                = is_src_layout_nxc ? jcp.ic : jcp.ic_block;
 
                         if (pd()->rtus_.reduce_src_) {
                             const dim_t oh = sp / jcp.ow;
@@ -833,7 +835,7 @@ void jit_avx512_common_1x1_convolution_bwd_weights_t::execute_backward_weights(
 
                             rp.ws = rtus_space
                                     + ithr * pd()->rtus_.space_per_thread_
-                                    + sp * jcp.ic_block;
+                                    + sp * ic_mult;
 
                             if (ndims == 3)
                                 rp.src = local_src
@@ -846,8 +848,6 @@ void jit_avx512_common_1x1_convolution_bwd_weights_t::execute_backward_weights(
 
                             p.bcast_data = rp.ws;
                         } else {
-                            dim_t ic_mult
-                                    = is_src_layout_nxc ? jcp.ic : jcp.ic_block;
                             p.bcast_data = local_src + sp * ic_mult;
                         }
 

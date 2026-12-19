@@ -643,9 +643,12 @@ void jit_avx2_1x1_convolution_bwd_weights_t::execute_backward_weights(
                         const dim_t iw = ow * stride_w;
                         rp.iw_start = iw;
 
+                        const dim_t ws_offset = is_src_layout_nxc
+                                ? sp * jcp.ic
+                                : (ic_b * jcp.is + sp) * jcp.ic_block;
                         rp.ws = rtus_space
                                 + ithr * pd()->rtus_.space_per_thread_
-                                + (ic_b * jcp.is + sp) * jcp.ic_block;
+                                + ws_offset;
                         size_t src_offset
                                 = iw * src_d.blocking_desc().strides[ndims - 1];
                         if (ndims > 3)

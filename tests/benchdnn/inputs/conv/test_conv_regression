@@ -7,6 +7,9 @@
 --batch=shapes_regression_1x1
 --stag=axb --dtag=axb --batch=shapes_regression_1x1
 
+# GitHub issue #6035: Strided channels-last 1x1 backward weights with IC below the SIMD block.
+--dir=BWD_W --stag=axb --dtag=axb mb1ic4ih64oc16oh32kh1sh2ph0
+
 --reset --dt=f32
 --dir=FWD_B
 --attr-post-ops=relu

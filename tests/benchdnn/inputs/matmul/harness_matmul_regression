@@ -101,3 +101,5 @@
 --reset --dt=f32 --stag=abx --wtag=abx --dtag=abx --attr-post-ops=add:f32:6:axb,add:f32:14:axb 2x3x8x16:2x3x16x32_n"binary_po_rhs_not_in_dst_order"
 # 2D per-row binary po was classified as per_mb_spatial by the gemm pp kernel and loaded as a full vector
 --reset --dt=f32 --stag=abx --wtag=abx --dtag=abx --attr-post-ops=add:f32:per_dim_0:abx 246x58:58x38_n"binary_po_2d_per_row_gemm_pp"
+# weights leading dimension of exactly 2^24 bytes is not supported by GPU block 2D messages
+--reset --dt=f32 --stag=abx --dtag=abx --strides=:4194304x1: 1x2:2x4096_n"wei_ld_2pow24_bytes"

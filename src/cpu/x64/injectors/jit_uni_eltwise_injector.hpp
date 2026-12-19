@@ -148,18 +148,23 @@ struct jit_uni_eltwise_injector_t {
     // `load_table_entry()`. The algorithm reads these vmms instead of the
     // table and never writes them. The size is at most
     // `n_preloadable_table_entries()`.
+    //
+    // A `p_table_idx` other than -1 is the gpr that holds the table address
+    // in place of `p_table`, which needs `save_state`. The injector writes it
+    // and never saves it. Otherwise it saves `p_table` as `save_state` and
+    // `preserve_p_table` say.
     void compute_vector_range(int start_compute_idx, int end_compute_idx,
             const injector_utils::vmm_index_set_t &vmm_aux_indices = {});
     void compute_vector_range(
             const injector_utils::vmm_index_set_t &vmm_compute_idxs,
             const injector_utils::vmm_index_set_t &vmm_aux_indices = {},
-            const std::vector<int> &table_vmm_idxs = {});
+            const std::vector<int> &table_vmm_idxs = {}, int p_table_idx = -1);
     void compute_vector(int compute_idx,
             const injector_utils::vmm_index_set_t &vmm_aux_indices = {}) {
         compute_vector_range({compute_idx}, vmm_aux_indices);
     }
     void prepare_table(bool gen_table = true);
-    void load_table_addr() { h->lea(p_table_, h->ptr[h->rip + l_table_]); }
+    void load_table_addr() { h->lea(reg_table_, h->ptr[h->rip + l_table_]); }
 
     // This call is `static` and `public` to make a decision on the injector's
     // saving state if the caller can supply the necessary number of vmms. The
@@ -231,6 +236,14 @@ private:
     bool save_vmm_aux_ = false;
     // `table_vmm_idxs` of the current `compute_vector_range()` call.
     std::vector<int> table_vmm_idxs_;
+    // The gpr that holds the table address in the current
+    // `compute_vector_range()` call, `p_table_` unless the call passes one.
+    Xbyak::Reg64 reg_table_ = p_table_;
+    // Whether the current call saves `reg_table_` on the stack and
+    // `injector_postamble()` restores it. `compute_vector_range()` sets it
+    // when `save_state_` and `preserve_p_table_` are set and the call passes
+    // no table gpr.
+    bool save_reg_table_ = false;
     bool need_vmm_mask_register_ = false;
     // Default initialization will put zeros. Putting any value to trigger a
     // potential error to Xbyak is not working as Xbyak cycles vmm indices
@@ -391,7 +404,7 @@ private:
     }
     Xbyak::Address table_val(key_t key, dim_t key_off_val_shift = 0) {
         auto off = table_off(key, key_off_val_shift);
-        return h->ptr[p_table_ + off];
+        return h->ptr[reg_table_ + off];
     }
 
     // The entries `n_preloadable_table_entries()` counts, in entry order, as

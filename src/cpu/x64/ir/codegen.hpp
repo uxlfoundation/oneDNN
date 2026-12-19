@@ -63,14 +63,14 @@ void generate_kernel(
 // `cfg`. The operation applies them to one full accumulator for each offset in
 // `out_byte_off` from its base, with the right-hand-side arguments that
 // `preload_inject_postops_rhs()` loads with `max_rhs_regs` in registers, and
-// with `n_workspace_vecs` workspace vecs, 0 for an operation without
-// `use_workspace` (see `ir_t::inject_postops()`).
+// with `n_workspace_vecs` workspace vecs and `n_workspace_gprs` workspace gprs,
+// 0 for an operation without `use_workspace` (see `ir_t::inject_postops()`).
 //
 // A builder uses it to predict the size of a kernel before it builds the IR.
 // The size depends on the registers only through their encoding.
 size_t inject_postops_bytes(cpu_isa_t isa, const postops_config_t &cfg,
         const std::vector<dim_t> &out_byte_off, int max_rhs_regs,
-        int n_workspace_vecs);
+        int n_workspace_vecs, int n_workspace_gprs);
 
 } // namespace ir
 } // namespace x64

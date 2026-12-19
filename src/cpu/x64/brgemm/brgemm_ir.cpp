@@ -263,17 +263,26 @@ m_loop_input_regs_t init_m_loop_input_regs(
 //
 // Each level of the loop nest (M, N, K, and the batch) has a list of its
 // blocks, stored as runs of blocks with the same size. The code of a block
-// depends only on its size and its position, so a looped level emits one body
-// per run, and an unrolled level one body per block. With `var_bs`, the batch
-// does not use its list: it is a runtime loop over `BS` elements.
+// depends only on its size and its position, so a looped level emits the
+// blocks of one step per run, and an unrolled level emits every block. With
+// `var_bs`, the batch does not use its list: it is a runtime loop over `BS`
+// elements.
 
 // Consecutive blocks of one loop level with the same size.
 //
-//   size  - elements each block covers along the level's dimension
-//   count - number of blocks, 0 if the level has no such blocks
+//   size            - elements each block covers along the level's dimension
+//   count           - number of blocks, 0 if the level has no such blocks
+//   blocks_per_step - blocks that one step of a looped level covers. It is
+//                     more than 1 only along N, when a block is not a whole
+//                     number of panels of B or C
+//                     (`conf_t::n_blocks_per_step()`).
 struct block_run_t {
+    block_run_t(dim_t size, dim_t count, dim_t blocks_per_step = 1)
+        : size(size), count(count), blocks_per_step(blocks_per_step) {}
+
     dim_t size;
     dim_t count;
+    dim_t blocks_per_step;
 };
 
 // Runs of the M, N, and K levels, in the order `jit_brgemm_kernel_t` walks
@@ -285,18 +294,22 @@ std::vector<block_run_t> m_runs(const blocking_conf_t &blocking) {
             {blocking.bdb_tail, blocking.bdb_tail > 0 ? 1 : 0}};
 }
 
-std::vector<block_run_t> n_runs(const blocking_conf_t &blocking) {
+// A looped N level steps over `n_blocks_per_step()` full blocks, which depends
+// on the panels of B and C, so `n_runs()` takes the whole configuration.
+std::vector<block_run_t> n_runs(const conf_t &cfg) {
+    const blocking_conf_t &blocking = cfg.blocking;
     const dim_t full_size = (dim_t)blocking.ld_block2 * blocking.ld_block;
     const dim_t ldb2_tail_size = (dim_t)blocking.ldb2_tail * blocking.ld_block;
+    const dim_t blocks_per_step = cfg.n_blocks_per_step();
 
     switch (blocking.n_tail_grouping) {
         case tail_grouping_t::separate:
-            return {{full_size, blocking.ldb2},
+            return {{full_size, blocking.ldb2, blocks_per_step},
                     {ldb2_tail_size, blocking.ldb2_tail > 0 ? 1 : 0},
                     {blocking.ldb_tail, blocking.ldb_tail > 0 ? 1 : 0}};
         case tail_grouping_t::grouped: {
             const dim_t tail_size = ldb2_tail_size + blocking.ldb_tail;
-            return {{full_size, blocking.ldb2},
+            return {{full_size, blocking.ldb2, blocks_per_step},
                     {tail_size, tail_size > 0 ? 1 : 0}};
         }
     }
@@ -316,10 +329,12 @@ std::vector<block_run_t> bs_runs(const blocking_conf_t &blocking) {
 
 // Emits one level of the loop nest from its runs, looped.
 //
-// A run of more than one block becomes a runtime loop whose step moves the
-// pointers by one block. A run of one block is emitted once, without a step
-// (see `emit_loop_imm()`). Its accesses add its position to their
-// displacements, so the pointers do not move to it.
+// A run of more than one step becomes a runtime loop. Each iteration emits the
+// `blocks_per_step` blocks of a step, and the step moves the pointers past
+// them. A run of one step is emitted once, without a step (see
+// `emit_loop_imm()`). The blocks left over after the last step are emitted
+// once each. Their accesses add their positions to their displacements, so the
+// pointers do not move to them.
 //
 // The level inside this one (N inside M, or M inside N) moves its own pointers
 // as it runs, and they stay moved after each block of this level. The step of
@@ -348,19 +363,29 @@ void emit_looped_level(ir::ir_t &ir, const std::vector<block_run_t> &runs,
     for (const block_run_t &run : runs) {
         const dim_t run_pos = start - pos;
         const dim_t inner_start = inner_pos;
+        const dim_t n_steps = run.count / run.blocks_per_step;
+        const dim_t step_size = run.blocks_per_step * run.size;
 
-        ir::emit_loop_imm(ir, run.count, [&]() { body(run.size, run_pos); },
-                [&]() { step(run.size, inner_start - inner_pos); });
+        ir::emit_loop_imm(ir, n_steps, [&]() {
+            for (dim_t i = 0; i < run.blocks_per_step; i++) {
+                body(run.size, run_pos + i * run.size);
+            }
+        }, [&]() { step(step_size, inner_start - inner_pos); });
 
         // A runtime loop runs its step after every iteration, including the
         // last one, so the pointers of the level inside are back where they
-        // stood before the run. After a run of one block, they stay where
+        // stood before the run. After a run of one step, they stay where
         // `body` left them.
-        if (run.count > 1) {
-            pos += run.count * run.size;
+        if (n_steps > 1) {
+            pos += n_steps * step_size;
             inner_pos = inner_start;
         }
-        start += run.count * run.size;
+        start += n_steps * step_size;
+
+        for (dim_t i = n_steps * run.blocks_per_step; i < run.count; i++) {
+            body(run.size, start - pos);
+            start += run.size;
+        }
     }
 }
 
@@ -375,10 +400,14 @@ void emit_looped_level(ir::ir_t &ir, const std::vector<block_run_t> &runs,
 dim_t max_looped_pos(const std::vector<block_run_t> &runs) {
     dim_t max_pos = 0, start = 0, ptr_pos = 0;
     for (const block_run_t &run : runs) {
-        if (run.count == 0) continue;
-        max_pos = std::max(max_pos, start - ptr_pos + run.size);
-        if (run.count > 1) ptr_pos += run.count * run.size;
+        const dim_t n_steps = run.count / run.blocks_per_step;
+        const dim_t step_size = run.blocks_per_step * run.size;
+        if (n_steps > 0) {
+            max_pos = std::max(max_pos, start - ptr_pos + step_size);
+        }
+        if (n_steps > 1) ptr_pos += n_steps * step_size;
         start += run.count * run.size;
+        max_pos = std::max(max_pos, start - ptr_pos);
     }
     return std::max(max_pos, ptr_pos);
 }
@@ -1161,7 +1190,7 @@ bool has_next_block(const conf_t &cfg, const nest_conf_t &nest_cfg,
     const bool is_m_unrolled = nest_cfg.m_form == level_form_t::unrolled;
     const bool is_n_unrolled = nest_cfg.n_form == level_form_t::unrolled;
     const bool has_m_next = bd_end < level_size(m_runs(cfg.blocking));
-    const bool has_n_next = ld_end < level_size(n_runs(cfg.blocking));
+    const bool has_n_next = ld_end < level_size(n_runs(cfg));
 
     return nest_cfg.innermost_loop == brgemm_ld_loop_innermost
             ? is_n_unrolled && (has_n_next || (is_m_unrolled && has_m_next))
@@ -1189,7 +1218,7 @@ void emit_nest(ir::ir_t &ir, const conf_t &cfg, const nest_conf_t &nest_cfg,
     }
 
     const std::vector<block_run_t> m = m_runs(blocking);
-    const std::vector<block_run_t> n = n_runs(blocking);
+    const std::vector<block_run_t> n = n_runs(cfg);
 
     // Where the M and N pointers stand, in elements from the first block.
     dim_t m_pos = 0, n_pos = 0;
@@ -1284,20 +1313,21 @@ std::unique_ptr<compute_path_t> make_compute_path(
     return nullptr;
 }
 
-// Returns true if `runs` has a run of more than one block, which a looped
-// level emits as a loop.
+// Returns true if `runs` has a run of more than one step, which a looped level
+// emits as a loop.
 bool has_loop(const std::vector<block_run_t> &runs) {
     for (const block_run_t &run : runs) {
-        if (run.count > 1) return true;
+        if (run.count / run.blocks_per_step > 1) return true;
     }
     return false;
 }
 
 // Returns the number of levels that have a loop.
-int n_levels_with_loop(const blocking_conf_t &blocking) {
+int n_levels_with_loop(const conf_t &cfg) {
+    const blocking_conf_t &blocking = cfg.blocking;
     int n = 0;
-    for (const std::vector<block_run_t> &runs : {m_runs(blocking),
-                 n_runs(blocking), bs_runs(blocking), k_runs(blocking)}) {
+    for (const std::vector<block_run_t> &runs : {m_runs(blocking), n_runs(cfg),
+                 bs_runs(blocking), k_runs(blocking)}) {
         if (has_loop(runs)) n++;
     }
     return n;
@@ -1320,18 +1350,18 @@ level_form_t next_level_form(
 // and loops the other levels that have one. From the inside, the levels are K,
 // the batch, then N and M if N is inside M (`brgemm_ld_loop_innermost`), M and
 // N otherwise.
-void set_level_forms(
-        nest_conf_t &nest_cfg, const blocking_conf_t &blocking, int n) {
+void set_level_forms(nest_conf_t &nest_cfg, const conf_t &cfg, int n) {
+    const blocking_conf_t &blocking = cfg.blocking;
 
     nest_cfg.k_form = next_level_form(k_runs(blocking), n);
     nest_cfg.bs_form = next_level_form(bs_runs(blocking), n);
 
     if (nest_cfg.innermost_loop == brgemm_ld_loop_innermost) {
-        nest_cfg.n_form = next_level_form(n_runs(blocking), n);
+        nest_cfg.n_form = next_level_form(n_runs(cfg), n);
         nest_cfg.m_form = next_level_form(m_runs(blocking), n);
     } else {
         nest_cfg.m_form = next_level_form(m_runs(blocking), n);
-        nest_cfg.n_form = next_level_form(n_runs(blocking), n);
+        nest_cfg.n_form = next_level_form(n_runs(cfg), n);
     }
 }
 
@@ -1349,7 +1379,7 @@ void set_level_forms(
 int n_levels_to_unroll(const conf_t &cfg, nest_conf_t nest_cfg,
         size_t inject_postops_bytes, ir::ir_t &looped_ir) {
 
-    set_level_forms(nest_cfg, cfg.blocking, 0);
+    set_level_forms(nest_cfg, cfg, 0);
     const std::unique_ptr<compute_path_t> cp
             = make_compute_path(looped_ir, cfg);
     emit_nest(looped_ir, cfg, nest_cfg, *cp);
@@ -1359,7 +1389,7 @@ int n_levels_to_unroll(const conf_t &cfg, nest_conf_t nest_cfg,
     // TODO: tune the budget by performance validation.
     const double budget = 128 * 1024;
     const double bytes_per_op = cp->code_bytes_per_op();
-    const int n_loop_levels = n_levels_with_loop(cfg.blocking);
+    const int n_loop_levels = n_levels_with_loop(cfg);
 
     int n = 0;
     while (n < n_loop_levels) {
@@ -1419,15 +1449,14 @@ void build_unrolled_ir(conf_t cfg, size_t inject_postops_bytes, ir::ir_t &ir) {
         ir = std::move(looped_ir_without_post_ops);
         return;
     }
-    set_level_forms(
-            cfg.nest_without_post_ops, cfg.blocking, n_without_post_ops);
+    set_level_forms(cfg.nest_without_post_ops, cfg, n_without_post_ops);
 
     if (cfg.are_post_ops_applicable()) {
         ir::ir_t looped_ir_with_post_ops;
         const int n_with_post_ops
                 = n_levels_to_unroll(cfg, cfg.nest_with_post_ops,
                         inject_postops_bytes, looped_ir_with_post_ops);
-        set_level_forms(cfg.nest_with_post_ops, cfg.blocking, n_with_post_ops);
+        set_level_forms(cfg.nest_with_post_ops, cfg, n_with_post_ops);
     }
 
     const std::unique_ptr<compute_path_t> cp = make_compute_path(ir, cfg);
@@ -1450,8 +1479,8 @@ status_t init_compute_path(
             VERBOSE_UNSUPPORTED_FEATURE, "batch kind");
     VCONDCHECK_BRGEMM_IR(brg.layout == brgemm_row_major,
             VERBOSE_UNSUPPORTED_FEATURE, "column-major layout");
-    VCONDCHECK_BRGEMM_IR(
-            !brg.is_blocked, VERBOSE_UNSUPPORTED_FEATURE, "blocked layout");
+    VCONDCHECK_BRGEMM_IR(brg.LDA2 == brg.LDA, VERBOSE_UNSUPPORTED_FEATURE,
+            "A blocked along M");
     VCONDCHECK_BRGEMM_IR(
             everyone_is(false, brg.is_runtime_lda, brg.is_runtime_ldb),
             VERBOSE_UNSUPPORTED_FEATURE, "runtime leading dimension");
@@ -1461,6 +1490,12 @@ status_t init_compute_path(
     compute_path.batch_kind = brg.type;
     compute_path.lda = brg.LDA;
     compute_path.ldb = brg.LDB;
+    // `LDB2` is the distance between panels of `LDB` N elements. A B whose N
+    // fits in `LDB` is one panel.
+    compute_path.b_panel_cols = brg.load_dim > brg.LDB ? brg.LDB : 0;
+    compute_path.b_panel_stride = brg.LDB2;
+    // A tile or a vector register is one load, so it must not cross panels.
+    assert(compute_path.b_panel_cols % brg.ld_block == 0);
     return status::success;
 }
 
@@ -1717,12 +1752,21 @@ status_t init_output_conf(output_conf_t &output, const brgemm_desc_t &brg) {
     VCONDCHECK_BRGEMM_IR(
             everyone_is(false, brg.is_runtime_ldc, brg.is_runtime_ldd),
             VERBOSE_UNSUPPORTED_FEATURE, "runtime leading dimension");
+    VCONDCHECK_BRGEMM_IR(brg.LDC2_M == brg.LDC, VERBOSE_UNSUPPORTED_FEATURE,
+            "C blocked along M");
 
     output.beta = brg.beta;
     output.dt_c = brg.dt_c;
     output.dt_d = brg.dt_d;
     output.ldc = brg.LDC;
     output.ldd = brg.LDD;
+    // `LDC2_N` is the distance between panels of `LDC` N elements. A C whose N
+    // fits in `LDC` is one panel.
+    output.c_panel_cols = brg.load_dim > brg.LDC ? brg.LDC : 0;
+    output.c_panel_stride = brg.LDC2_N;
+    // A tile or a vector register is one load or store, so it must not cross
+    // panels.
+    assert(output.c_panel_cols % brg.ld_block == 0);
     output.dt_bias = brg.dt_bias;
     if (brg.with_src_scales) output.dt_src_scales = brg.dt_src_scales;
     if (brg.with_wei_scales) output.dt_wei_scales = brg.dt_wei_scales;
@@ -1874,20 +1918,31 @@ status_t init_nest_confs(
 // `emit_microkernel()`. `build_unrolled_ir()` only loops levels that are
 // unrolled here. A looped level stays within the bounds of an unrolled one, as
 // `max_looped_pos()` is at most `level_size()`.
+//
+// With a looped M level inside a looped N level, each block of an N step runs
+// the M level, and the N step moves the M pointers back past all of them. The
+// panels of B and C make an offset at a negative position larger than at the
+// positive one, so B and C are checked at both ends.
 status_t check_displacements(const conf_t &conf, const nest_conf_t &nest_cfg) {
     auto fits = [](dim_t v) { return jit_generator_t::imm_fits_int32(v); };
 
     const blocking_conf_t &blocking = conf.blocking;
-    const dim_t m = max_level_pos(m_runs(blocking), nest_cfg.m_form);
-    const dim_t n = max_level_pos(n_runs(blocking), nest_cfg.n_form);
+    dim_t m = max_level_pos(m_runs(blocking), nest_cfg.m_form);
+    const dim_t n = max_level_pos(n_runs(conf), nest_cfg.n_form);
     const dim_t k = max_level_pos(k_runs(blocking), nest_cfg.k_form);
+
+    if (nest_cfg.innermost_loop != brgemm_ld_loop_innermost
+            && nest_cfg.n_form == level_form_t::looped
+            && nest_cfg.m_form == level_form_t::looped) {
+        m *= conf.n_blocks_per_step();
+    }
 
     VCONDCHECK_BRGEMM_IR(fits(conf.a_off(m, k)), VERBOSE_UNSUPPORTED_FEATURE,
             "A displacement overflows int32");
-    VCONDCHECK_BRGEMM_IR(fits(conf.b_off(k, n)), VERBOSE_UNSUPPORTED_FEATURE,
-            "B displacement overflows int32");
-    VCONDCHECK_BRGEMM_IR(fits(conf.c_off(m, n)), VERBOSE_UNSUPPORTED_FEATURE,
-            "C displacement overflows int32");
+    VCONDCHECK_BRGEMM_IR(fits(conf.b_off(k, n)) && fits(conf.b_off(-k, -n)),
+            VERBOSE_UNSUPPORTED_FEATURE, "B displacement overflows int32");
+    VCONDCHECK_BRGEMM_IR(fits(conf.c_off(m, n)) && fits(conf.c_off(-m, -n)),
+            VERBOSE_UNSUPPORTED_FEATURE, "C displacement overflows int32");
     VCONDCHECK_BRGEMM_IR(
             IMPLICATION(nest_cfg.store.to_d, fits(conf.d_off(m, n))),
             VERBOSE_UNSUPPORTED_FEATURE, "D displacement overflows int32");

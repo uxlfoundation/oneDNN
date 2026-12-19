@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "common/c_types_map.hpp"
+#include "common/math_utils.hpp"
 #include "common/type_helpers.hpp"
 
 #include "cpu/x64/brgemm/brgemm_types.hpp"
@@ -133,6 +134,10 @@ struct blocking_conf_t {
 //   dt_a/dt_b                 - element data type of A and B in memory
 //   dt_acc                    - accumulation data type
 //   lda/ldb                   - leading dimensions of A and B, in elements
+//   b_panel_cols              - N elements of each panel of B, 0 when B is
+//                               one panel
+//   b_panel_stride            - elements from the start of one panel of B to
+//                               the start of the next
 //   vnni_granularity          - K elements of a column that B stores
 //                               together, 1 for a plain B
 //   batch_kind                - how a batch element gives the address of its
@@ -153,12 +158,16 @@ struct blocking_conf_t {
 //
 // When a level has no tail, its tail index holds the full shape. When it has
 // only its tail tile, its full index holds the tail shape.
+//
+// B is stored as panels of `b_panel_cols` N elements. Inside a panel, K rows
+// are `ldb` elements apart, as in a B of one panel.
 struct compute_path_conf_t {
     compute_path_kind_t kind = compute_path_kind_t::vector;
     data_type_t dt_a = data_type::undef;
     data_type_t dt_b = data_type::undef;
     data_type_t dt_acc = data_type::undef;
     dim_t lda = 0, ldb = 0;
+    dim_t b_panel_cols = 0, b_panel_stride = 0;
     int vnni_granularity = 1;
     brgemm_batch_kind_t batch_kind = brgemm_addr;
     ir::tile_shape_t a_tile[2] = {}, b_tile[2] = {}, c_tile[2][2] = {};
@@ -200,6 +209,11 @@ enum class output_stage_t {
 //   dt_c            - element data type of C in memory
 //   dt_d            - element data type of D in memory
 //   ldc/ldd         - leading dimensions of C and D, in elements
+//   c_panel_cols    - N elements of each panel of C, 0 when C is one panel.
+//                     Inside a panel, rows are `ldc` elements apart. D is
+//                     always one panel.
+//   c_panel_stride  - elements from the start of one panel of C to the start
+//                     of the next
 //   dt_bias         - element data type of the bias
 //   post_ops        - the attribute post-ops, applied through the post-ops
 //                     injector
@@ -215,6 +229,7 @@ struct output_conf_t {
     data_type_t dt_c = data_type::undef;
     data_type_t dt_d = data_type::undef;
     dim_t ldc = 0, ldd = 0;
+    dim_t c_panel_cols = 0, c_panel_stride = 0;
     data_type_t dt_bias = data_type::undef;
     post_ops_t post_ops;
     memory_desc_t dst_md;
@@ -301,6 +316,18 @@ struct nest_conf_t {
     store_conf_t store;
 };
 
+// Element offset of N element `ld` of an operand stored as panels of `cols` N
+// elements, `stride` elements apart, with N elements `ld_stride` elements apart
+// inside a panel. `cols` is 0 when the operand is one panel. `ld` is counted
+// from the start of a panel and can be negative.
+inline dim_t panel_off(dim_t ld, dim_t cols, dim_t stride, dim_t ld_stride) {
+    if (cols == 0) return ld * ld_stride;
+
+    // Floor division, so a negative `ld` falls in an earlier panel.
+    const dim_t panel = ld >= 0 ? ld / cols : -((cols - 1 - ld) / cols);
+    return panel * stride + (ld - panel * cols) * ld_stride;
+}
+
 // Builder configuration.
 //
 //   blocking              - blocking configuration
@@ -375,6 +402,10 @@ struct conf_t {
     // pointer move comes from the same functions. B keeps `vnni_granularity` K
     // elements of a column together, and `rd` of B is a multiple of it.
     //
+    // B and C add the offset of the panel that holds the element. Their N
+    // pointers stand at the start of a panel (see `n_blocks_per_step()`), so
+    // the offset depends only on `ld`.
+    //
     // These are the constants the builder encodes into the operation, the
     // `disp` of `ir::mem_t`. They are functions rather than expressions written
     // at each use because `init_conf()` range-checks the largest of them
@@ -385,12 +416,15 @@ struct conf_t {
     }
 
     dim_t b_off(dim_t rd, dim_t ld) const {
-        return dt_sz_b()
-                * (rd * compute_path.ldb + ld * compute_path.vnni_granularity);
+        const dim_t ld_elems = panel_off(ld, compute_path.b_panel_cols,
+                compute_path.b_panel_stride, compute_path.vnni_granularity);
+        return dt_sz_b() * (rd * compute_path.ldb + ld_elems);
     }
 
     dim_t c_off(dim_t bd, dim_t ld) const {
-        return dt_sz_c() * (bd * output.ldc + ld);
+        const dim_t ld_elems
+                = panel_off(ld, output.c_panel_cols, output.c_panel_stride, 1);
+        return dt_sz_c() * (bd * output.ldc + ld_elems);
     }
 
     dim_t d_off(dim_t bd, dim_t ld) const {
@@ -414,10 +448,23 @@ struct conf_t {
     dim_t wei_scale_off(dim_t ld) const { return dt_sz_wei_scales() * ld; }
 
     // Load-dimension element the vector `ld` of the block starts at, counted
-    // from where the B and C pointers stand. B and C differ only in the
-    // element size they scale it by.
+    // from where the B and C pointers stand.
     dim_t ld_pos(const out_block_t &blk, int ld) const {
         return blk.ld_start + (dim_t)ld * blocking.ld_block;
+    }
+
+    // Number of full N blocks that one step of a looped N level covers: the
+    // fewest whose N elements are a whole number of panels of B and of C. A
+    // step then moves B and C by the same amount from any panel start. With
+    // one panel each, it is one block.
+    dim_t n_blocks_per_step() const {
+        const dim_t block_cols = (dim_t)blocking.ld_block2 * blocking.ld_block;
+        dim_t step_cols = block_cols;
+        if (compute_path.b_panel_cols != 0)
+            step_cols = math::lcm(step_cols, compute_path.b_panel_cols);
+        if (output.c_panel_cols != 0)
+            step_cols = math::lcm(step_cols, output.c_panel_cols);
+        return step_cols / block_cols;
     }
 };
 

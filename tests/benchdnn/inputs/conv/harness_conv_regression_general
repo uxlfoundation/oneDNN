@@ -531,3 +531,6 @@ mb67ic16ih7oc176oh7kh1ph0
 
 # Shape-dependent values above 4095 do not fit aarch64 immediates
 --reset --dir=FWD_I g2mb1ic2ih1oc2oh1kh1iw32771ow32768kw4_n"dw_fwd_long_ow_loop"
+
+# GitHub issue #6035: Strided channels-last 1x1 backward weights with IC below the SIMD block.
+--reset --dt=f32,bf16 --dir=BWD_W --stag=axb --dtag=axb mb1ic4ih64oc16oh32kh1sh2ph0

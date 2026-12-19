@@ -101,21 +101,28 @@ inline void rtus_prepare(conv_pd_t *self, const convolution_desc_t *&conv_d,
     }
 }
 
+inline bool rtus_is_nxc(const jit_1x1_conv_conf_t &jcp) {
+    return utils::one_of(jcp.src_tag, format_tag::nhwc, format_tag::nwc);
+}
+
+inline dim_t rtus_ws_offset(
+        const jit_1x1_conv_conf_t &jcp, dim_t sp, dim_t ic_off_idx) {
+    return rtus_is_nxc(jcp) ? sp * jcp.ic + ic_off_idx
+                            : (ic_off_idx * jcp.is + sp) * jcp.ic_block;
+}
+
 template <typename conv_pd_t>
 inline void rtus_prepare_space_info(conv_pd_t *self,
         memory_tracking::registrar_t &scratchpad, int max_threads) {
     if (!self->rtus_.reduce_src_) return;
     const auto &jcp = self->jcp_;
-    const bool is_nspc
-            = utils::one_of(jcp.src_tag, format_tag::nhwc, format_tag::nwc);
-
     const dim_t factor = utils::pick_by_prop_kind(self->desc()->prop_kind,
             jcp.nb_reduce, jcp.nb_load_blocking_max, jcp.nb_bcast_blocking);
     const dim_t typesize
             = types::data_type_size(self->invariant_src_md()->data_type);
 
     self->rtus_.space_per_thread_
-            = is_nspc ? jcp.is * jcp.ic : factor * jcp.is * jcp.ic_block;
+            = rtus_ws_offset(jcp, jcp.is, 0) * (rtus_is_nxc(jcp) ? 1 : factor);
     scratchpad.book(memory_tracking::names::key_conv_rtus_space,
             max_threads * self->rtus_.space_per_thread_, typesize);
 }

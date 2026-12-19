@@ -328,6 +328,12 @@ struct brgemm_matmul_conf_t {
     dim_t src_zp_batch_stride = 0;
     dim_t wei_scales_batch_stride = 0;
     dim_t wei_zp_batch_stride = 0;
+    // Batch bits of the scales/ZP masks. A mask may keep only some batch
+    // dims, so the plane index is taken over the kept dims only.
+    int src_scales_batch_mask = 0;
+    int src_zp_batch_mask = 0;
+    int wei_scales_batch_mask = 0;
+    int wei_zp_batch_mask = 0;
 
     dim_t zp_a_comp_shift_n;
     dim_t zp_a_comp_elems_per_thr;

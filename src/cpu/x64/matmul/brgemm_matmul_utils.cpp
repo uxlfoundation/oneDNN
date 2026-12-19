@@ -2573,6 +2573,7 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
                         : 1;
                 const dim_t m_factor = bgmmc.is_src_scale_per_m ? bgmmc.M : 1;
                 bgmmc.src_scales_batch_stride = num_k_groups * m_factor;
+                bgmmc.src_scales_batch_mask = src_scales.get_mask() & ~mk_mask;
             }
         }
         if (bgmmc.with_wei_scales) {
@@ -2583,6 +2584,7 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
                         : 1;
                 const dim_t n_factor = bgmmc.is_wei_scale_per_n ? bgmmc.N : 1;
                 bgmmc.wei_scales_batch_stride = num_k_groups * n_factor;
+                bgmmc.wei_scales_batch_mask = wei_scales.get_mask() & ~kn_mask;
             }
         }
         if (has_src_zp) {
@@ -2594,6 +2596,7 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
                         : 1;
                 const dim_t m_factor = bgmmc.is_src_zp_per_m ? bgmmc.M : 1;
                 bgmmc.src_zp_batch_stride = num_k_groups * m_factor;
+                bgmmc.src_zp_batch_mask = src_zp.get_mask() & ~mk_mask;
             }
         }
         if (has_wei_zp) {
@@ -2604,6 +2607,7 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
                         : 1;
                 const dim_t n_factor = bgmmc.is_wei_zp_per_n ? bgmmc.N : 1;
                 bgmmc.wei_zp_batch_stride = num_k_groups * n_factor;
+                bgmmc.wei_zp_batch_mask = wei_zp.get_mask() & ~kn_mask;
             }
         }
     }

@@ -1022,6 +1022,22 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
         return bb_idx;
     }
 
+    // Index of the scales/ZP plane for @p gb_idx. Planes are laid out over
+    // the batch dims kept in @p batch_qmask only, so `get_bb_idx` can't be
+    // used: it counts every non-broadcast batch dim of the tensor.
+    dim_t get_qparam_bb_idx(dim_t gb_idx, int batch_qmask,
+            const brgemm_matmul_bcast_desc_t &bd) const {
+        dim_t idx = 0;
+        for (int d = 0; d < bgmmc_.batch_ndims; ++d) {
+            if (!(batch_qmask & (1 << d))) continue;
+            // A broadcast dim has a single value along it.
+            if (bd.bcast_mask & (1 << (bgmmc_.batch_ndims - 1 - d))) continue;
+            const dim_t cur_b = (gb_idx / bd.gb_off[d]) % bd.batch_dims[d];
+            idx = idx * bd.batch_dims[d] + cur_b;
+        }
+        return idx;
+    }
+
     // Note: Minimize the calls to `X_batch_ptr` to reduce overhead.
     // Call it once the batch changes, later use get_data_mk_off
     const char *get_data_A_batch_ptr(dim_t b_idx) const {
@@ -1403,7 +1419,8 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
             // Pure per-batch addressing (e.g. 3D/4D per_tensor with batch
             // bits in the scales mask).
             if (bgmmc_.src_scales_batch_stride > 0) {
-                const dim_t b = get_bb_idx(b_idx, bgmmc_.bcast_A_desc);
+                const dim_t b = get_qparam_bb_idx(b_idx,
+                        bgmmc_.src_scales_batch_mask, bgmmc_.bcast_A_desc);
                 const auto offset = b * bgmmc_.src_scales_batch_stride
                         * bgmmc_.src_scales_dt_sz;
                 return (const char *)src_scales_ + offset;
@@ -1422,7 +1439,8 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
         const auto m_idx = bgmmc_.is_src_scale_per_m ? m : dim_t {0};
         auto offset = m_idx * num_k_groups + k_idx;
         if (bgmmc_.src_scales_batch_stride > 0)
-            offset += get_bb_idx(b_idx, bgmmc_.bcast_A_desc)
+            offset += get_qparam_bb_idx(b_idx, bgmmc_.src_scales_batch_mask,
+                              bgmmc_.bcast_A_desc)
                     * bgmmc_.src_scales_batch_stride;
         offset *= bgmmc_.src_scales_dt_sz;
         return ((const char *)src_scales_ + offset);
@@ -1441,7 +1459,8 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
         }
 
         if (bgmmc_.wei_scales_batch_stride > 0) {
-            offset += get_bb_idx(b_idx, bgmmc_.bcast_B_desc)
+            offset += get_qparam_bb_idx(b_idx, bgmmc_.wei_scales_batch_mask,
+                              bgmmc_.bcast_B_desc)
                     * bgmmc_.wei_scales_batch_stride;
         }
 
@@ -1491,7 +1510,8 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
             elem_idx = m_idx * num_k_groups + k_idx;
         }
         if (bgmmc_.src_zp_batch_stride > 0)
-            elem_idx += get_bb_idx(b_idx, bgmmc_.bcast_A_desc)
+            elem_idx += get_qparam_bb_idx(b_idx, bgmmc_.src_zp_batch_mask,
+                                bgmmc_.bcast_A_desc)
                     * bgmmc_.src_zp_batch_stride;
 
         const auto dt_sz = types::data_type_size(bgmmc_.src_zp_dt);
@@ -1523,7 +1543,8 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
         }
 
         if (bgmmc_.wei_zp_batch_stride > 0) {
-            offset += get_bb_idx(b_idx, bgmmc_.bcast_B_desc)
+            offset += get_qparam_bb_idx(b_idx, bgmmc_.wei_zp_batch_mask,
+                              bgmmc_.bcast_B_desc)
                     * bgmmc_.wei_zp_batch_stride;
         }
 
@@ -1557,7 +1578,8 @@ struct brgemm_matmul_base_t::brg_matmul_exec_ctx_t {
             idx += (k / bgmmc_.wei_zp_k_gsize)
                     * (bgmmc_.is_wei_zp_per_n ? bgmmc_.N : 1);
         if (bgmmc_.wei_zp_batch_stride > 0)
-            idx += get_bb_idx(b_idx, bgmmc_.bcast_B_desc)
+            idx += get_qparam_bb_idx(
+                           b_idx, bgmmc_.wei_zp_batch_mask, bgmmc_.bcast_B_desc)
                     * bgmmc_.wei_zp_batch_stride;
         return idx;
     }

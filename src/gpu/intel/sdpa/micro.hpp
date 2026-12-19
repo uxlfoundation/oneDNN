@@ -339,6 +339,35 @@ struct micro_fwd_t : public primitive_t {
                     static_cast<long int>(desc()->key_md()->dims[1]),
                     static_cast<long int>(desc()->val_md()->dims[1]));
 
+            // The kernel derives the KV head of both K and V from
+            // `num_kv_heads()` and steps every tensor by its batch stride
+            // without broadcasting, so a mismatch reads out of bounds.
+            VDISPATCH_SDPA(utils::everyone_is(desc()->num_kv_heads(),
+                                   desc()->key_md()->dims[1],
+                                   desc()->val_md()->dims[1]),
+                    "number of heads in key(%ld) and value(%ld) tensors must "
+                    "match the number of kv heads(%ld)",
+                    static_cast<long int>(desc()->key_md()->dims[1]),
+                    static_cast<long int>(desc()->val_md()->dims[1]),
+                    static_cast<long int>(desc()->num_kv_heads()));
+            VDISPATCH_SDPA(desc()->num_kv_heads() > 0
+                            && desc()->num_q_heads() % desc()->num_kv_heads()
+                                    == 0,
+                    "number of heads in query tensor(%ld) must be a multiple "
+                    "of the number of kv heads(%ld)",
+                    static_cast<long int>(desc()->num_q_heads()),
+                    static_cast<long int>(desc()->num_kv_heads()));
+            VDISPATCH_SDPA(utils::everyone_is(desc()->batch(),
+                                   desc()->qry_md()->dims[0],
+                                   desc()->key_md()->dims[0],
+                                   desc()->val_md()->dims[0]),
+                    "batch broadcast is not supported. query(%ld), key(%ld), "
+                    "value(%ld) and destination(%ld) batches must match",
+                    static_cast<long int>(desc()->qry_md()->dims[0]),
+                    static_cast<long int>(desc()->key_md()->dims[0]),
+                    static_cast<long int>(desc()->val_md()->dims[0]),
+                    static_cast<long int>(desc()->batch()));
+
             // Asymmetric heads are only supported when the QK head size is at
             // least the V head size (d_qk >= d_v). The kernel config is chosen
             // from d_qk, so its V-side tile can only hold d_v when d_v <= d_qk.
@@ -656,6 +685,34 @@ struct micro_bwd_t : public primitive_t {
                     static_cast<long int>(desc()->qry_md()->dims[1]),
                     static_cast<long int>(desc()->key_md()->dims[1]),
                     static_cast<long int>(desc()->val_md()->dims[1]));
+            // The kernel derives the KV head of both K and V from
+            // `num_kv_heads()` and steps every tensor by its batch stride
+            // without broadcasting, so a mismatch reads out of bounds.
+            VDISPATCH_SDPA(utils::everyone_is(desc()->num_kv_heads(),
+                                   desc()->key_md()->dims[1],
+                                   desc()->val_md()->dims[1]),
+                    "number of heads in key(%ld) and value(%ld) tensors must "
+                    "match the number of kv heads(%ld)",
+                    static_cast<long int>(desc()->key_md()->dims[1]),
+                    static_cast<long int>(desc()->val_md()->dims[1]),
+                    static_cast<long int>(desc()->num_kv_heads()));
+            VDISPATCH_SDPA(desc()->num_kv_heads() > 0
+                            && desc()->num_q_heads() % desc()->num_kv_heads()
+                                    == 0,
+                    "number of heads in query tensor(%ld) must be a multiple "
+                    "of the number of kv heads(%ld)",
+                    static_cast<long int>(desc()->num_q_heads()),
+                    static_cast<long int>(desc()->num_kv_heads()));
+            VDISPATCH_SDPA(utils::everyone_is(desc()->batch(),
+                                   desc()->qry_md()->dims[0],
+                                   desc()->key_md()->dims[0],
+                                   desc()->val_md()->dims[0]),
+                    "batch broadcast is not supported. query(%ld), key(%ld), "
+                    "value(%ld) and destination(%ld) batches must match",
+                    static_cast<long int>(desc()->qry_md()->dims[0]),
+                    static_cast<long int>(desc()->key_md()->dims[0]),
+                    static_cast<long int>(desc()->val_md()->dims[0]),
+                    static_cast<long int>(desc()->batch()));
             {
                 memory_desc_wrapper diff_qry_mdw(desc()->diff_qry_md());
                 memory_desc_wrapper diff_key_mdw(desc()->diff_key_md());

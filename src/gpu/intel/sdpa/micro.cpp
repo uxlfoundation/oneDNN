@@ -199,6 +199,41 @@ fwd_problem_t make_fwd_problem(const micro_fwd_t::pd_t *pd) {
 
 } // namespace
 
+// The kernel derives the KV head of both K and V from `num_kv_heads()` and
+// steps every tensor by its batch stride without broadcasting, so a mismatch
+// reads out of bounds.
+status_t check_kv_heads_and_batch(
+        const sdpa_pd_t *pd, const impl::engine_t *engine) {
+    const auto *d = pd->desc();
+    VCONDCHECK(primitive, create, dispatch, sdpa,
+            utils::everyone_is(d->num_kv_heads(), d->key_md()->dims[1],
+                    d->val_md()->dims[1]),
+            status::unimplemented,
+            "%s,number of heads in key(%ld) and value(%ld) tensors must "
+            "match the number of kv heads(%ld)",
+            pd->info(engine), static_cast<long int>(d->key_md()->dims[1]),
+            static_cast<long int>(d->val_md()->dims[1]),
+            static_cast<long int>(d->num_kv_heads()));
+    VCONDCHECK(primitive, create, dispatch, sdpa,
+            d->num_kv_heads() > 0 && d->num_q_heads() % d->num_kv_heads() == 0,
+            status::unimplemented,
+            "%s,number of heads in query tensor(%ld) must be a multiple of "
+            "the number of kv heads(%ld)",
+            pd->info(engine), static_cast<long int>(d->num_q_heads()),
+            static_cast<long int>(d->num_kv_heads()));
+    VCONDCHECK(primitive, create, dispatch, sdpa,
+            utils::everyone_is(d->batch(), d->qry_md()->dims[0],
+                    d->key_md()->dims[0], d->val_md()->dims[0]),
+            status::unimplemented,
+            "%s,batch broadcast is not supported. query(%ld), key(%ld), "
+            "value(%ld) and destination(%ld) batches must match",
+            pd->info(engine), static_cast<long int>(d->qry_md()->dims[0]),
+            static_cast<long int>(d->key_md()->dims[0]),
+            static_cast<long int>(d->val_md()->dims[0]),
+            static_cast<long int>(d->batch()));
+    return status::success;
+}
+
 status_t update_config_from_devenv_values(
         fwd_config_t *config, bool quantized) {
     std::string q_config_str

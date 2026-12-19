@@ -598,9 +598,10 @@ gen_nocopy_desc_t::select_kernel(const compute::device_info_t &dev_info,
     base.stepping = dev_info.stepping_id();
     base.ignoreCase = true;
 
-    bool can_2d_a = (lda * problem.Ta_ext <= 16777216);
-    bool can_2d_b = (ldb * problem.Tb_ext <= 16777216);
-    bool can_2d_c = (ldc * problem.Tc_ext <= 16777216);
+    // A 2^24-byte pitch does not work with block 2D messages on Xe2/Xe3.
+    bool can_2d_a = (lda * problem.Ta_ext < 16777216);
+    bool can_2d_b = (ldb * problem.Tb_ext < 16777216);
+    bool can_2d_c = (ldc * problem.Tc_ext < 16777216);
 
     // Xe2 requires stronger alignment for block 2D.
     if (arch_ == compute::gpu_arch_t::xe2

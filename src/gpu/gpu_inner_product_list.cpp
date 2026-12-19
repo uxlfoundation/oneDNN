@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include "common/memory_desc_wrapper.hpp"
 #include "gpu/gpu_impl_list.hpp"
 
 #if DNNL_GPU_VENDOR == DNNL_VENDOR_INTEL
@@ -43,6 +44,15 @@ namespace {
 using namespace dnnl::impl::prop_kind;
 
 // clang-format off
+// Only the Intel reference implementation applies bias and post-ops
+// when the reduction is empty. Other backends must not silently skip dst.
+constexpr impl_list_item_t empty_weights_fwd_list[] = {
+#if BUILD_PRIMITIVE_ALL || BUILD_INNER_PRODUCT
+        GPU_INSTANCE_INTEL_REF(intel::ip::ref_fwd_t)
+#endif
+        nullptr,
+};
+
 const std::map<pk_impl_key_t, std::vector<impl_list_item_t>>
         impl_list_map REG_IP_P({
     {{forward}, {
@@ -80,6 +90,9 @@ const impl_list_item_t *get_inner_product_impl_list(
 
     const bool is_fwd = utils::one_of(
             desc->prop_kind, forward_training, forward_inference);
+    if (is_fwd && memory_desc_wrapper(desc->weights_desc).has_zero_dim())
+        return empty_weights_fwd_list;
+
     prop_kind_t prop_kind = is_fwd ? forward : backward;
 
     const auto impl_list_it = impl_list_map.find({prop_kind});

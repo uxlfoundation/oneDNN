@@ -40,7 +40,7 @@ __kernel void ref_inner_product_fwd(__global SRC_DATA_T *src,
                     const off_t src_off = SRC_OFF(mb, ic, kd, kh, kw);
                     const off_t wei_off = WEI_OFF(0, oc, ic, kd, kh, kw);
 #else
-    for (off_t ic = 0; ic < IC_TOTAL; ++ic) {
+    for (off_t ic = 0; ic < (IC == 0 ? 0 : IC_TOTAL); ++ic) {
         const off_t src_off = SRC_OFF(mb, ic, 0, 0, 0);
         const off_t wei_off = WEI_OFF(0, oc, ic, 0, 0, 0);
 #endif
@@ -59,12 +59,14 @@ __kernel void ref_inner_product_fwd(__global SRC_DATA_T *src,
 #endif
 
 #if WITH_BIAS
-    tmp += BIA_TO_REF(bias[oc]);
+    const off_t bias_off = IP_BIA_OFFSET0 + OFF_MD(IP_BIA, oc, 0, 0, 0, 0, 0);
+    tmp += BIA_TO_REF(bias[bias_off]);
 #endif
 
+    const off_t dst_off = IP_DST_OFFSET0 + OFF_MD(IP_DST, mb, oc, 0, 0, 0, 0);
     float dest_data;
 #if WITH_SUM
-    dest_data = DST_TO_REF(dst[mb * OC + oc]);
+    dest_data = DST_TO_REF(dst[dst_off]);
 #endif
 
     APPLY_POST_OPS_SERIAL(tmp, dest_data, mb, oc, 0, 0, 0, 0);
@@ -73,7 +75,7 @@ __kernel void ref_inner_product_fwd(__global SRC_DATA_T *src,
     tmp /= dst_scales[0];
 #endif
 
-    dst[mb * OC + oc] = TO_DST(tmp);
+    dst[dst_off] = TO_DST(tmp);
 }
 #endif
 

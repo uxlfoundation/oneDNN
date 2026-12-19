@@ -178,6 +178,13 @@ status_t ref_fwd_t::pd_t::init_kernel_ctx(
     kernel_ctx.register_buffer_size(*weights_md(0));
     kernel_ctx.register_buffer_size(*weights_md(1));
 
+    def_memory_desc_info(kernel_ctx,
+            memory_desc_info_t::create(memory_desc_wrapper(dst_md())),
+            "IP_DST");
+    if (with_bias())
+        def_memory_desc_info(kernel_ctx,
+                memory_desc_info_t::create(memory_desc_wrapper(weights_md(1))),
+                "IP_BIA");
     return init_kernel_ctx_common(kernel_ctx, conf, off, *this);
 }
 

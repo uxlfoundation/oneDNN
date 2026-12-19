@@ -39,10 +39,9 @@ using namespace dnnl::impl::types;
 
 namespace dnnl {
 namespace impl {
-static status_t ip_desc_init_impl(inner_product_desc_t *ip_desc,
-        prop_kind_t prop_kind, const memory_desc_t *src_desc,
-        const memory_desc_t *weights_desc, const memory_desc_t *bias_desc,
-        const memory_desc_t *dst_desc, bool allow_empty_channels) {
+status_t ip_desc_init(inner_product_desc_t *ip_desc, prop_kind_t prop_kind,
+        const memory_desc_t *src_desc, const memory_desc_t *weights_desc,
+        const memory_desc_t *bias_desc, const memory_desc_t *dst_desc) {
     VCHECK_IP(!any_null(ip_desc, src_desc, weights_desc, dst_desc),
             VERBOSE_NULL_ARG);
     VCHECK_IP(!any_memory_desc_host_scalar(
@@ -84,6 +83,8 @@ static status_t ip_desc_init_impl(inner_product_desc_t *ip_desc,
     VCHECK_IP(id.accum_data_type != data_type::undef, VERBOSE_INVALID_DATATYPE,
             "accumulation");
 
+    VCHECK_IP(is_fwd || memory_desc_wrapper(weights_desc).nelems(),
+            VERBOSE_EMPTY_TENSOR, "weights");
     VCHECK_IP(one_of(src_desc->ndims, 2, 3, 4, 5), VERBOSE_BAD_NDIMS, "src",
             src_desc->ndims);
     VCHECK_IP(dst_desc->ndims == 2, VERBOSE_BAD_NDIMS, "dst", dst_desc->ndims);
@@ -102,27 +103,8 @@ static status_t ip_desc_init_impl(inner_product_desc_t *ip_desc,
     VCHECK_IP(dst_desc->dims[1] == weights_desc->dims[0],
             VERBOSE_INCONSISTENT_DIM, "dst", 1, "weights", 0);
 
-    // CPU forward can evaluate bias and post-ops with a zero accumulator.
-    const bool empty_channels = allow_empty_channels
-            && src_desc->data_type == data_type::f32
-            && weights_desc->data_type == data_type::f32
-            && dst_desc->data_type == data_type::f32
-            && (!with_bias || bias_desc->data_type == data_type::f32)
-            && src_desc->dims[1] == 0
-            && array_product(src_desc->dims + 2, src_desc->ndims - 2) > 0
-            && memory_desc_wrapper(dst_desc).nelems() > 0;
-    VCHECK_IP(memory_desc_wrapper(weights_desc).nelems() || empty_channels,
-            VERBOSE_EMPTY_TENSOR, "weights");
-
     *ip_desc = id;
     return success;
-}
-
-status_t ip_desc_init(inner_product_desc_t *ip_desc, prop_kind_t prop_kind,
-        const memory_desc_t *src_desc, const memory_desc_t *weights_desc,
-        const memory_desc_t *bias_desc, const memory_desc_t *dst_desc) {
-    return ip_desc_init_impl(ip_desc, prop_kind, src_desc, weights_desc,
-            bias_desc, dst_desc, false);
 }
 
 status_t ip_attr_check(const inner_product_desc_t &desc, const engine_t *engine,
@@ -211,10 +193,8 @@ status_t dnnl_inner_product_forward_primitive_desc_create(
         return invalid_arguments;
 
     auto ip_desc = inner_product_desc_t();
-    const bool allow_empty_channels
-            = engine && engine->kind() == engine_kind::cpu;
-    CHECK(ip_desc_init_impl(&ip_desc, prop_kind, src_desc, weights_desc,
-            bias_desc, dst_desc, allow_empty_channels));
+    CHECK(ip_desc_init(
+            &ip_desc, prop_kind, src_desc, weights_desc, bias_desc, dst_desc));
     CHECK(ip_attr_check(ip_desc, engine, attr));
     return primitive_desc_create(primitive_desc_iface, engine,
             (const op_desc_t *)&ip_desc, nullptr, attr);

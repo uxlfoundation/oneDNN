@@ -151,6 +151,11 @@ struct blocking_conf_t {
 //                               tail
 //   a_load_hint/b_load_hint   - hints of the A and B loads. The vector
 //                               compute path sets only `b_load_hint`.
+//   next_a_bd                 - rows from A to the A of the next call, which
+//                               has the shape of this call's A and which the
+//                               kernel prefetches. 0 for no prefetch.
+//   next_b_ld                 - N elements from B to the B of the next call,
+//                               as `next_a_bd` for A
 //   rows_per_output_path_call - most rows of an accumulator tile that one
 //                               output path call gets. 0 on the vector
 //                               compute path, which passes a whole block in
@@ -173,6 +178,7 @@ struct compute_path_conf_t {
     ir::tile_shape_t a_tile[2] = {}, b_tile[2] = {}, c_tile[2][2] = {};
     ir::mem_hint_t a_load_hint = ir::mem_hint_t::none;
     ir::mem_hint_t b_load_hint = ir::mem_hint_t::none;
+    dim_t next_a_bd = 0, next_b_ld = 0;
     int rows_per_output_path_call = 0;
 };
 

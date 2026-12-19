@@ -85,7 +85,8 @@ struct prev_block_t {
 // loads, and zeroes of accumulators with `store_conf_t::interleave_acc_stores`,
 // the output path of the previous block with
 // `store_conf_t::interleave_output_path`, and the prefetches with
-// `store_conf_t::prefetch`.
+// `store_conf_t::prefetch`, `compute_path_conf_t::next_a_bd`, and
+// `next_b_ld`.
 //
 //   prev           - the previous block. The first K step of a block stores
 //                    the rest of the accumulators of `prev`, then loads or
@@ -122,8 +123,10 @@ struct k_step_interleave_t {
 // `load_accumulators()` instead of `init_accumulators()` when beta is 1 and
 // `loads_accumulators()` is true, and ends with `store_accumulators()` unless
 // the K steps store it (`k_step_interleave_t`). With `store_conf_t::prefetch`,
-// it gets the prefetches of the block from `store_prefetches()`. The compute
-// path chooses the layout of the accumulators.
+// it gets the prefetches of the block from `store_prefetches()`, and with
+// `compute_path_conf_t::next_a_bd` and `next_b_ld`, those of each K step from
+// `next_a_prefetches()` and `next_b_prefetches()`. The compute path chooses
+// the layout of the accumulators.
 struct compute_path_t {
     virtual ~compute_path_t() = default;
 
@@ -218,6 +221,24 @@ struct compute_path_t {
             const conf_t &cfg, const nest_conf_t &nest_cfg,
             const out_block_t &blk, ir::vreg_t store_ptr) const {
         assert(!"store_prefetches: not supported by the compute path");
+        return {};
+    }
+
+    // Returns the prefetches of the next call's A, `next_a_bd` rows below the
+    // lines that `emit_microkernel()` loads for `blk` from `a_ptr` at K index
+    // `rd_start`.
+    virtual std::vector<prefetch_t> next_a_prefetches(const conf_t &cfg,
+            const out_block_t &blk, ir::vreg_t a_ptr, dim_t rd_start) const {
+        assert(!"next_a_prefetches: not supported by the compute path");
+        return {};
+    }
+
+    // Returns the prefetches of the next call's B, `next_b_ld` N elements past
+    // the lines that `emit_microkernel()` loads for `blk` from `b_ptr` at K
+    // index `rd_start`.
+    virtual std::vector<prefetch_t> next_b_prefetches(const conf_t &cfg,
+            const out_block_t &blk, ir::vreg_t b_ptr, dim_t rd_start) const {
+        assert(!"next_b_prefetches: not supported by the compute path");
         return {};
     }
 

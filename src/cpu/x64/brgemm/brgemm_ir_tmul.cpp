@@ -204,6 +204,44 @@ struct tmul_compute_path_t : public compute_path_t {
         return prefetches;
     }
 
+    // One `t1` prefetch per row of each A tile.
+    std::vector<prefetch_t> next_a_prefetches(const conf_t &cfg,
+            const out_block_t &blk, ir::vreg_t a_ptr,
+            dim_t rd_start) const override {
+
+        const compute_path_conf_t &compute_path = cfg.compute_path;
+        std::vector<prefetch_t> prefetches;
+        for (int m = 0; m < m_tiles(cfg, blk); m++) {
+            const dim_t bd = blk.bd_start + m * m_tile_rows(cfg)
+                    + compute_path.next_a_bd;
+            const int rows = compute_path.a_tile[is_m_tail(cfg, blk, m)].rows;
+            for (int r = 0; r < rows; r++) {
+                const dim_t off = cfg.a_off(bd + r, rd_start);
+                prefetches.push_back({a_ptr, off, ir::prefetch_kind_t::t1});
+            }
+        }
+        return prefetches;
+    }
+
+    // One `t1` prefetch per row of each B tile.
+    std::vector<prefetch_t> next_b_prefetches(const conf_t &cfg,
+            const out_block_t &blk, ir::vreg_t b_ptr,
+            dim_t rd_start) const override {
+
+        const compute_path_conf_t &compute_path = cfg.compute_path;
+        std::vector<prefetch_t> prefetches;
+        for (int n = 0; n < blk.ld_block2; n++) {
+            const dim_t ld = cfg.ld_pos(blk, n) + compute_path.next_b_ld;
+            const int rows = compute_path.b_tile[is_n_tail(blk, n)].rows;
+            for (int r = 0; r < rows; r++) {
+                const dim_t rd = rd_start + r * compute_path.vnni_granularity;
+                const dim_t off = cfg.b_off(rd, ld);
+                prefetches.push_back({b_ptr, off, ir::prefetch_kind_t::t1});
+            }
+        }
+        return prefetches;
+    }
+
     // Loads an A tile for each M tile and a B tile for each N tile, and
     // multiplies each pair into its accumulator. The order follows
     // `gemm_microkernel_amx()` in `jit_brgemm_amx_uker.cpp`, which issues each

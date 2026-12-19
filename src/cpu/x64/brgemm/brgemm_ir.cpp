@@ -487,6 +487,19 @@ bool has_unrolled_k_steps(const conf_t &cfg, const nest_conf_t &nest_cfg) {
             && cfg.blocking.max_bs > 0;
 }
 
+// Returns the part of `prefetches` of the block that starts at `pos` and has
+// `size` elements, in a level of `level_size` elements, in proportion to its
+// position and size. The parts of the blocks of a level follow each other and
+// cover `prefetches` once.
+std::vector<prefetch_t> prefetches_at(const std::vector<prefetch_t> &prefetches,
+        dim_t pos, dim_t size, dim_t level_size) {
+
+    const dim_t n = (dim_t)prefetches.size();
+    const auto first = prefetches.begin();
+    return {first + n * pos / level_size,
+            first + n * (pos + size) / level_size};
+}
+
 // Returns the part of `interleave` of the batch element or K block that starts
 // at `pos` and has `size` elements, in a level of `level_size` elements. The
 // first one keeps the accumulators of `prev`, the last one keeps
@@ -510,19 +523,64 @@ k_step_interleave_t k_step_interleave_at(const k_step_interleave_t &interleave,
             rows.begin() + n_rows * (pos + size) / level_size);
 
     for (int i = 0; i < (int)interleave.prefetches.size(); i++) {
-        const std::vector<prefetch_t> &acc_prefetches
-                = interleave.prefetches[i];
-        const dim_t n = (dim_t)acc_prefetches.size();
-        const auto first = acc_prefetches.begin();
-        part.prefetches[i].assign(first + n * pos / level_size,
-                first + n * (pos + size) / level_size);
+        part.prefetches[i] = prefetches_at(
+                interleave.prefetches[i], pos, size, level_size);
     }
     return part;
 }
 
+// Returns the prefetches of the next call's A and B that the K step of `blk`
+// at K index `rd_start` issues.
+//
+// Every block of an M block loads the same A tiles, and every block of an N
+// block the same B tiles. When the N level is unrolled, the blocks along it
+// split the lines of the next A in proportion to their position and size
+// (`prefetches_at()`), so each line is prefetched once. The same holds for B
+// along the M level. A looped level runs the same code for each of its blocks,
+// so they cannot split the lines, and `emit_next_call_prefetches_before_nest()`
+// prefetches them instead.
+std::vector<prefetch_t> k_step_next_call_prefetches(const conf_t &cfg,
+        const nest_conf_t &nest_cfg, const compute_path_t &cp,
+        const out_block_t &blk, ir::vreg_t a_ptr, ir::vreg_t b_ptr,
+        dim_t rd_start) {
+
+    const compute_path_conf_t &compute_path = cfg.compute_path;
+    const bool is_m_unrolled = nest_cfg.m_form == level_form_t::unrolled;
+    const bool is_n_unrolled = nest_cfg.n_form == level_form_t::unrolled;
+    std::vector<prefetch_t> prefetches;
+
+    if (compute_path.next_a_bd != 0 && is_n_unrolled) {
+        const std::vector<prefetch_t> a
+                = cp.next_a_prefetches(cfg, blk, a_ptr, rd_start);
+
+        // The last N block can end with a partial tile.
+        const dim_t n_size = level_size(n_runs(cfg));
+        const dim_t ld_elems
+                = std::min((dim_t)blk.ld_block2 * cfg.blocking.ld_block,
+                        n_size - blk.ld_start);
+        const std::vector<prefetch_t> part
+                = prefetches_at(a, blk.ld_start, ld_elems, n_size);
+        prefetches.insert(prefetches.end(), part.begin(), part.end());
+    }
+
+    if (compute_path.next_b_ld != 0 && is_m_unrolled) {
+        const std::vector<prefetch_t> b
+                = cp.next_b_prefetches(cfg, blk, b_ptr, rd_start);
+
+        const dim_t m_size = level_size(m_runs(cfg.blocking));
+        const std::vector<prefetch_t> part
+                = prefetches_at(b, blk.bd_start, blk.bd_block, m_size);
+        prefetches.insert(prefetches.end(), part.begin(), part.end());
+    }
+    return prefetches;
+}
+
 // The K level of one batch element. Reduces K into `acc` from `a_ptr` and
 // `b_ptr`, which a looped K level moves. Each K step gets its part of
-// `interleave` (`k_step_interleave_at()`).
+// `interleave` (`k_step_interleave_at()`), and the prefetches of the next
+// call's A and B it issues (`k_step_next_call_prefetches()`). These are
+// spread evenly over the lists of the accumulators, as they need no order
+// with the operations of the K step.
 void emit_k_level(ir::ir_t &ir, const conf_t &cfg, const nest_conf_t &nest_cfg,
         const compute_path_t &cp, const out_block_t &blk,
         const std::vector<ir::vreg_t> &acc, ir::vreg_t a_ptr, ir::vreg_t b_ptr,
@@ -536,14 +594,24 @@ void emit_k_level(ir::ir_t &ir, const conf_t &cfg, const nest_conf_t &nest_cfg,
 
     const std::vector<block_run_t> runs = k_runs(cfg.blocking);
     const dim_t k_size = level_size(runs);
+    const dim_t n_acc = (dim_t)acc.size();
 
     // K tail needs no mask. A reduction step reads a full B vector along N
     // and one element of A, so a short tail is just fewer steps.
     dim_t k_pos = 0;
     emit_level(ir, runs, nest_cfg.k_form, k_pos,
             [&](dim_t rd_loop, dim_t rd_start) {
-        const k_step_interleave_t step_interleave
+        k_step_interleave_t step_interleave
                 = k_step_interleave_at(interleave, rd_start, rd_loop, k_size);
+
+        const std::vector<prefetch_t> next = k_step_next_call_prefetches(
+                cfg, nest_cfg, cp, blk, a_ptr, b_ptr, rd_start);
+        const dim_t n_next = (dim_t)next.size();
+        if (n_next > 0) step_interleave.prefetches.resize(n_acc);
+        for (dim_t i = 0; i < n_next; i++) {
+            step_interleave.prefetches[i * n_acc / n_next].push_back(next[i]);
+        }
+
         cp.emit_microkernel(ir, cfg, blk, acc, a_ptr, b_ptr, rd_start,
                 (int)rd_loop, step_interleave);
     }, step);
@@ -1197,6 +1265,50 @@ bool has_next_block(const conf_t &cfg, const nest_conf_t &nest_cfg,
             : is_m_unrolled && (has_m_next || (is_n_unrolled && has_n_next));
 }
 
+// Prefetches the next call's A when the N level is looped, and its B when the
+// M level is looped, which `k_step_next_call_prefetches()` leaves out. Every
+// line of them is prefetched before the nest, so each line is prefetched once.
+void emit_next_call_prefetches_before_nest(ir::ir_t &ir, const conf_t &cfg,
+        const nest_conf_t &nest_cfg, const compute_path_t &cp,
+        const m_loop_input_regs_t &regs, ir::vreg_t ld_tail_mask) {
+
+    const compute_path_conf_t &compute_path = cfg.compute_path;
+    const blocking_conf_t &blocking = cfg.blocking;
+    const bool is_m_looped = nest_cfg.m_form == level_form_t::looped;
+    const bool is_n_looped = nest_cfg.n_form == level_form_t::looped;
+    const bool has_a = compute_path.next_a_bd != 0 && is_n_looped;
+    const bool has_b = compute_path.next_b_ld != 0 && is_m_looped;
+    if (!has_a && !has_b) return;
+
+    // `init_compute_path()` sets `next_a_bd` and `next_b_ld` only with one
+    // batch element.
+    assert(blocking.max_bs == 1);
+    const ir::vreg_t a_ptr = ir.new_gpr();
+    const ir::vreg_t b_ptr = ir.new_gpr();
+    emit_batch_element_ptrs(
+            ir, cfg, regs, regs.invariant.batch, 0, a_ptr, b_ptr);
+
+    // One block of the whole output. Its tiles load every line of A and B.
+    const dim_t m_size = level_size(m_runs(blocking));
+    const dim_t n_size = level_size(n_runs(cfg));
+    const out_block_t blk
+            = make_out_block(cfg, m_size, 0, n_size, 0, ld_tail_mask);
+
+    emit_unrolled_level(k_runs(blocking), 0, [&](dim_t, dim_t rd_start) {
+        std::vector<prefetch_t> prefetches;
+        if (has_a) prefetches = cp.next_a_prefetches(cfg, blk, a_ptr, rd_start);
+        if (has_b) {
+            const std::vector<prefetch_t> b
+                    = cp.next_b_prefetches(cfg, blk, b_ptr, rd_start);
+            prefetches.insert(prefetches.end(), b.begin(), b.end());
+        }
+
+        for (const prefetch_t &p : prefetches) {
+            ir.prefetch(p.ptr, p.off, p.kind);
+        }
+    });
+}
+
 // Emits the loop nest of `nest_cfg` over the output blocks.
 //
 // `innermost_loop` decides which of the M and N levels is inside the other, as
@@ -1216,6 +1328,9 @@ void emit_nest(ir::ir_t &ir, const conf_t &cfg, const nest_conf_t &nest_cfg,
         ld_tail_mask = ir.new_mask();
         ir.set_mask_imm(ld_tail_mask, blocking.ldb_tail);
     }
+
+    emit_next_call_prefetches_before_nest(
+            ir, cfg, nest_cfg, cp, regs, ld_tail_mask);
 
     const std::vector<block_run_t> m = m_runs(blocking);
     const std::vector<block_run_t> n = n_runs(cfg);
@@ -1465,7 +1580,8 @@ void build_unrolled_ir(conf_t cfg, size_t inject_postops_bytes, ir::ir_t &ir) {
 
 // Picks the compute path the caller chose when it created the descriptor, and
 // fills the fields of the compute path configuration that do not depend on the
-// compute path: the batch kind and the leading dimensions of A and B.
+// compute path: the batch kind, the leading dimensions of A and B, and where
+// the A and B of the next call are.
 //
 // The finalized descriptor already holds the choice (`is_ace()`, `is_tmm`), so
 // it is read from there. The ACE compute path does not exist yet and is
@@ -1490,9 +1606,27 @@ status_t init_compute_path(
     compute_path.batch_kind = brg.type;
     compute_path.lda = brg.LDA;
     compute_path.ldb = brg.LDB;
-    // `LDB2` is the distance between panels of `LDB` N elements. A B whose N
-    // fits in `LDB` is one panel.
-    compute_path.b_panel_cols = brg.load_dim > brg.LDB ? brg.LDB : 0;
+
+    // With sprinkled prefetch, the A of the next call is the `bcast_dim` rows
+    // after those of this call, and its B the `ldb` N tiles after those of
+    // this call, at the same K. Without `LDB2`, B has no N elements past
+    // `LDB`, so a next B past them is not prefetched. Only the uker takes
+    // sprinkled prefetch, and `brgemm_desc_set_attr()` accepts it only with
+    // `max_bs == 1`.
+    if (brg.can_dispatch_uker()) {
+        const dim_t next_b_ld = (dim_t)brg.ldb * brg.ld_block;
+        const bool has_next_b
+                = brg.brgattr.LDB2 != 0 || next_b_ld + brg.load_dim <= brg.LDB;
+        if (brg.prfA.sprinkled) compute_path.next_a_bd = brg.bcast_dim;
+        if (brg.prfB.sprinkled && has_next_b)
+            compute_path.next_b_ld = next_b_ld;
+    }
+
+    // `LDB2` is the distance between panels of `LDB` N elements. When the N
+    // elements of B the kernel addresses, up to the end of the next B, fit in
+    // `LDB`, B is one panel.
+    const dim_t b_cols = compute_path.next_b_ld + brg.load_dim;
+    compute_path.b_panel_cols = b_cols > brg.LDB ? brg.LDB : 0;
     compute_path.b_panel_stride = brg.LDB2;
     // A tile or a vector register is one load, so it must not cross panels.
     assert(compute_path.b_panel_cols % brg.ld_block == 0);
@@ -1792,15 +1926,17 @@ status_t init_nest_confs(
     // Reject the uker features that the kernel does not have yet, under the
     // conditions in which the uker uses them.
     if (can_dispatch_uker) {
-        auto prefetches = [](const brgemm_prf_t &prf) {
-            return prf.sprinkled || prf.dist0 >= 0 || prf.dist1 >= 0
-                    || prf.dist2 >= 0 || prf.distNTA >= 0;
+        // A distance of A or B prefetches the tiles that the uker loads that
+        // many K blocks later.
+        auto has_distance = [](const brgemm_prf_t &prf) {
+            return prf.dist0 >= 0 || prf.dist1 >= 0 || prf.dist2 >= 0
+                    || prf.distNTA >= 0;
         };
 
-        VCONDCHECK_BRGEMM_IR(!prefetches(brg.prfA), VERBOSE_UNSUPPORTED_FEATURE,
-                "A prefetch");
-        VCONDCHECK_BRGEMM_IR(!prefetches(brg.prfB), VERBOSE_UNSUPPORTED_FEATURE,
-                "B prefetch");
+        VCONDCHECK_BRGEMM_IR(!has_distance(brg.prfA),
+                VERBOSE_UNSUPPORTED_FEATURE, "A prefetch of a later K block");
+        VCONDCHECK_BRGEMM_IR(!has_distance(brg.prfB),
+                VERBOSE_UNSUPPORTED_FEATURE, "B prefetch of a later K block");
         // A `prfC.dist0` above 0 prefetches the lines of a later block in the
         // loop order of the uker.
         VCONDCHECK_BRGEMM_IR(brg.prfC.dist0 <= 0, VERBOSE_UNSUPPORTED_FEATURE,
@@ -1914,10 +2050,15 @@ status_t init_nest_confs(
 // the positions and moves along each level for its `level_form_t`. Checking
 // the offset at the bounds of all levels covers every displacement and move,
 // including the step of the outer one of the M and N loops, which moves C
-// along M and N with one `add`. The B prefetch is not checked here, see
-// `emit_microkernel()`. `build_unrolled_ir()` only loops levels that are
-// unrolled here. A looped level stays within the bounds of an unrolled one, as
-// `max_looped_pos()` is at most `level_size()`.
+// along M and N with one `add`. The B prefetch of the vector compute path is
+// not checked here, see its `emit_microkernel()`. `build_unrolled_ir()` only
+// loops levels that are unrolled here. A looped level stays within the bounds
+// of an unrolled one, as `max_looped_pos()` is at most `level_size()`, and so
+// do the prefetches before the nest
+// (`emit_next_call_prefetches_before_nest()`).
+//
+// The prefetches of the next call's A and B add `next_a_bd` rows to the
+// positions in A and `next_b_ld` N elements to those in B.
 //
 // With a looped M level inside a looped N level, each block of an N step runs
 // the M level, and the N step moves the M pointers back past all of them. The
@@ -1937,9 +2078,11 @@ status_t check_displacements(const conf_t &conf, const nest_conf_t &nest_cfg) {
         m *= conf.n_blocks_per_step();
     }
 
-    VCONDCHECK_BRGEMM_IR(fits(conf.a_off(m, k)), VERBOSE_UNSUPPORTED_FEATURE,
-            "A displacement overflows int32");
-    VCONDCHECK_BRGEMM_IR(fits(conf.b_off(k, n)) && fits(conf.b_off(-k, -n)),
+    const compute_path_conf_t &compute_path = conf.compute_path;
+    VCONDCHECK_BRGEMM_IR(fits(conf.a_off(m + compute_path.next_a_bd, k)),
+            VERBOSE_UNSUPPORTED_FEATURE, "A displacement overflows int32");
+    VCONDCHECK_BRGEMM_IR(fits(conf.b_off(k, n + compute_path.next_b_ld))
+                    && fits(conf.b_off(-k, -n)),
             VERBOSE_UNSUPPORTED_FEATURE, "B displacement overflows int32");
     VCONDCHECK_BRGEMM_IR(fits(conf.c_off(m, n)) && fits(conf.c_off(-m, -n)),
             VERBOSE_UNSUPPORTED_FEATURE, "C displacement overflows int32");

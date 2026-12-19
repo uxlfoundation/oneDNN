@@ -40,6 +40,9 @@ namespace sdpa {
             status::unimplemented, "%s," msg, this->info(engine), \
             ##__VA_ARGS__)
 
+status_t check_kv_heads_and_batch(
+        const sdpa_pd_t *pd, const impl::engine_t *engine);
+
 struct micro_fwd_params_t : trivially_serializable_t<micro_fwd_params_t> {
 
     const std::vector<const char *> &get_kernel_names() const {
@@ -328,16 +331,7 @@ struct micro_fwd_t : public primitive_t {
                         "data type is u4 or s4.");
             }
 
-            VDISPATCH_SDPA(
-                    desc()->qry_md()->dims[1] >= desc()->key_md()->dims[1]
-                            && desc()->qry_md()->dims[1]
-                                    >= desc()->val_md()->dims[1],
-                    "number of heads in query tensor(%ld) must be greater "
-                    "than the number of heads in the key(%ld) and value(%ld) "
-                    "tensors",
-                    static_cast<long int>(desc()->qry_md()->dims[1]),
-                    static_cast<long int>(desc()->key_md()->dims[1]),
-                    static_cast<long int>(desc()->val_md()->dims[1]));
+            CHECK(check_kv_heads_and_batch(this, engine));
 
             // Asymmetric heads are only supported when the QK head size is at
             // least the V head size (d_qk >= d_v). The kernel config is chosen
@@ -646,16 +640,7 @@ struct micro_bwd_t : public primitive_t {
             VDISPATCH_SDPA(desc()->values() == desc()->head_size(),
                     "values does not match head size");
 
-            VDISPATCH_SDPA(
-                    desc()->qry_md()->dims[1] >= desc()->key_md()->dims[1]
-                            && desc()->qry_md()->dims[1]
-                                    >= desc()->val_md()->dims[1],
-                    "number of heads in query tensor(%ld) must be greater "
-                    "than the number of heads in the key(%ld) and value(%ld) "
-                    "tensors",
-                    static_cast<long int>(desc()->qry_md()->dims[1]),
-                    static_cast<long int>(desc()->key_md()->dims[1]),
-                    static_cast<long int>(desc()->val_md()->dims[1]));
+            CHECK(check_kv_heads_and_batch(this, engine));
             {
                 memory_desc_wrapper diff_qry_mdw(desc()->diff_qry_md());
                 memory_desc_wrapper diff_key_mdw(desc()->diff_key_md());

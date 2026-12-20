@@ -93,10 +93,10 @@ private:
     // not found, an empty pointer is returned.
     const deserialized_op_t *get_parent_op(size_t in_lt_id) const;
 
-    // Returns the f8 data type of the probabilities if the partition contains
+    // Returns the MatMul consuming f8 probabilities if the partition contains
     // MatMul -> ... -> SoftMax -> f8 [Dynamic]Quantize -> [Dynamic]Dequantize
-    // -> MatMul, and `dnnl_data_type_undef` otherwise
-    dnnl_data_type_t get_sdpa_f8_probs_dt() const;
+    // -> MatMul, and `nullptr` otherwise.
+    const deserialized_op_t *get_sdpa_f8_probs_matmul() const;
 
     // Returns the MatMul consuming float probabilities if the partition
     // contains SoftMax -> [Dropout] -> [TypeCast] -> MatMul, and `nullptr`

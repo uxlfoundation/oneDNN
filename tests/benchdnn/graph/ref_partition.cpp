@@ -384,7 +384,12 @@ int ref_partition_t::check_partition_correctness(
     // Fused SDPA rounds the scaled unnormalized exp(s - max) to fp8, while the
     // reference rounds the normalized softmax output. Each rounding contributes
     // up to half an fp8 epsilon of relative error, so one epsilon covers both
-    const dnnl_data_type_t probs_dt = get_sdpa_f8_probs_dt();
+    const deserialized_op_t *f8_probs_matmul = get_sdpa_f8_probs_matmul();
+    const dnnl_data_type_t probs_dt = f8_probs_matmul
+            ? convert_dt(get_parent_op(f8_probs_matmul->in_lts_[0].id_)
+                                 ->in_lts_[0]
+                                 .get_data_type())
+            : dnnl_data_type_undef;
     const float p2p_threshold
             = probs_dt != dnnl_data_type_undef ? epsilon_dt(probs_dt) : 0.f;
 
@@ -396,9 +401,19 @@ int ref_partition_t::check_partition_correctness(
     // is covered by one epsilon of their data type for rounding and
     // `n_f32_eps` f32 epsilons for the rest. A wrongly computed element shifts
     // the output by about `P * |V|`, which is far above the bound for f32.
+    // The relative threshold above doesn't hold for f8 probabilities, since
+    // `V` values of different signs cancel in `P x V`, while the absolute
+    // bound does, with the f8 epsilon covering both roundings. Since
+    // `|P x V| <= max|V|`, the absolute bound also covers the relative one, so
+    // the latter is left only for outputs the absolute bound doesn't reach.
+    // The bound assumes all errors align with the sign of `V`, so typical
+    // diffs stay about twice below it. A per-element bound of `P x |V|` would
+    // be tighter, but would make the check depend on reference intermediates.
     std::unordered_set<size_t> probs_dst_op_ids;
     float probs_dst_abs_threshold = 0.f;
-    if (const auto *pv_matmul = get_sdpa_float_probs_matmul()) {
+    const auto *pv_matmul
+            = f8_probs_matmul ? f8_probs_matmul : get_sdpa_float_probs_matmul();
+    if (pv_matmul) {
         const auto &v_mem_ref
                 = ref_prims_.at(pv_matmul->id_)->get_arg(DNNL_ARG_WEIGHTS);
         const dnn_mem_t v_mem(
@@ -408,22 +423,25 @@ int ref_partition_t::check_partition_correctness(
             v_max = MAX2(v_max, fabsf(v_mem.get_f32_elem(i)));
 
         constexpr float n_f32_eps = 10.f;
-        const auto pv_probs_dt
-                = convert_dt(pv_matmul->in_lts_[0].get_data_type());
+        // The f8 MatMul consumes dequantized probabilities.
+        const auto pv_probs_dt = f8_probs_matmul
+                ? probs_dt
+                : convert_dt(pv_matmul->in_lts_[0].get_data_type());
         probs_dst_abs_threshold
                 = (epsilon_dt(pv_probs_dt) + n_f32_eps * epsilon_dt(dnnl_f32))
                 * v_max;
 
-        // Layout ops move values without changing them.
+        // Layout ops move values without changing them, and the rounding of
+        // TypeCast is covered by the one ulp flip of the output.
         const deserialized_op_t *cur = pv_matmul;
         while (cur) {
             probs_dst_op_ids.insert(cur->id_);
             const deserialized_op_t *child = nullptr;
             if (!has_child_op(*cur, &child)) break;
-            const bool is_layout_op = child->kind_ == "StaticTranspose"
+            const bool keeps_bound = child->kind_ == "StaticTranspose"
                     || child->kind_ == "StaticReshape"
-                    || child->kind_ == "Reorder";
-            cur = is_layout_op ? child : nullptr;
+                    || child->kind_ == "Reorder" || child->kind_ == "TypeCast";
+            cur = keeps_bound ? child : nullptr;
         }
         BENCHDNN_PRINT(6, "[SDPA_PROBS] v_max=%g dst_abs_threshold=%g\n", v_max,
                 probs_dst_abs_threshold);
@@ -493,9 +511,10 @@ int ref_partition_t::check_partition_correctness(
         //      |                  |
         // The graph driver allows nans from the branch of Sqrt, but for the
         // other branch, the driver should not tolerate that.
+        const bool has_abs_bound = probs_dst_op_ids.count(op_id);
         ref_prim->check_correctness(output_args, has_eltwise, output_has_nans,
-                res, p2p_threshold,
-                probs_dst_op_ids.count(op_id) ? probs_dst_abs_threshold : 0.f);
+                res, has_abs_bound ? 0.f : p2p_threshold,
+                has_abs_bound ? probs_dst_abs_threshold : 0.f);
         if (res->state == FAILED) {
             if (is_nvidia_gpu()) {
                 res->state = SKIPPED;
@@ -582,7 +601,7 @@ const deserialized_op_t *ref_partition_t::get_parent_op(size_t in_lt_id) const {
     return nullptr;
 }
 
-dnnl_data_type_t ref_partition_t::get_sdpa_f8_probs_dt() const {
+const deserialized_op_t *ref_partition_t::get_sdpa_f8_probs_matmul() const {
     const auto is_one_of
             = [](const std::string &kind, const char *a, const char *b) {
         return kind == a || kind == b;
@@ -621,9 +640,9 @@ dnnl_data_type_t ref_partition_t::get_sdpa_f8_probs_dt() const {
         if (!has_child_op(*dequant, &matmul) || matmul->kind_ != "MatMul")
             continue;
         if (!has_matmul_ancestor(softmax)) continue;
-        return dt;
+        return matmul;
     }
-    return dnnl_data_type_undef;
+    return nullptr;
 }
 
 const deserialized_op_t *ref_partition_t::get_sdpa_float_probs_matmul() const {

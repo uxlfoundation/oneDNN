@@ -783,10 +783,13 @@ int partition_data_displacer_t::displace_input_data(size_t lt_id,
 int partition_data_displacer_t::gen_compressed_sdpa_filling(
         const ::graph::deserialized_op_t &main_op, int arg, dnn_mem_t &mem,
         const ::std::string &dt, res_t *res) {
-    if (!(arg & DNNL_ARG_WEIGHTS)) return FAIL;
+    const bool is_src = arg == DNNL_ARG_SRC;
+    if (!is_src && arg != DNNL_ARG_WEIGHTS) return FAIL;
+    // Matmul supports x4 data types for weights only.
+    if (is_src && (dt == "s4" || dt == "u4")) return FAIL;
     // clone a deserialized op object and modify to specified data type
     ::graph::deserialized_op_t op = main_op;
-    bool s8_mem_for_u8_wei = dt == "u8";
+    bool s8_mem_for_u8_wei = !is_src && dt == "u8";
     op.in_lts_[0].data_type_ = dt;
     op.in_lts_[1].data_type_ = dt;
 

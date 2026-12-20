@@ -47,6 +47,7 @@ public:
 
     status_t wait() override { return impl()->wait(); }
     status_t barrier() override { return impl()->barrier(); }
+    void pin_events() override { impl()->mark_external_events(); }
 
     void before_exec_hook() override;
     void after_exec_hook() override;

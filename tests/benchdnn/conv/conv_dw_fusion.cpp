@@ -217,7 +217,8 @@ int init_ref_memory_args(dnn_mem_map_t &mem_map0, dnn_mem_map_t &mem_map1,
                     fill_cfg_t binary_fill_cfg(mem.dt(), -16.f, 16.f,
                             /* int = */ true, attr_t::post_ops_t::kind_t::ADD,
                             "binary post-op");
-                    if (exec_arg & DNNL_ARG_SRC_1) {
+                    if ((exec_arg & (DNNL_ARG_ATTR_MULTIPLE_POST_OP_BASE - 1))
+                            == DNNL_ARG_SRC_1) {
                         if (!fill_from_file(exec_arg, mem, ref_mem, res))
                             SAFE(fill_random_real(
                                          mem, ref_mem, res, binary_fill_cfg),
@@ -242,7 +243,9 @@ int init_ref_memory_args(dnn_mem_map_t &mem_map0, dnn_mem_map_t &mem_map1,
         int post_ops_range = DNNL_ARG_ATTR_MULTIPLE_POST_OP(31)
                 - DNNL_ARG_ATTR_MULTIPLE_POST_OP(0);
         bool is_post_ops_arg = (arg & post_ops_range);
-        if (is_post_ops_arg && (arg & DNNL_ARG_SRC_1)) {
+        if (is_post_ops_arg
+                && (arg & (DNNL_ARG_ATTR_MULTIPLE_POST_OP_BASE - 1))
+                        == DNNL_ARG_SRC_1) {
             int second_conv_idx = arg / DNNL_ARG_ATTR_MULTIPLE_POST_OP_BASE - 1;
             int orig_idx = DNNL_ARG_ATTR_MULTIPLE_POST_OP(
                                    second_conv_idx + dw_idx + 1)

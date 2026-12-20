@@ -1794,8 +1794,9 @@ int update_ref_mem_map_from_prim(dnnl_primitive_t prim_ref,
         const int post_ops_range = DNNL_ARG_ATTR_MULTIPLE_POST_OP(31)
                 - DNNL_ARG_ATTR_MULTIPLE_POST_OP(0);
         const bool is_post_ops_arg = (exec_arg & post_ops_range);
-        const bool is_prelu_arg
-                = is_post_ops_arg && (exec_arg & DNNL_ARG_WEIGHTS);
+        const bool is_prelu_arg = is_post_ops_arg
+                && (exec_arg & (DNNL_ARG_ATTR_MULTIPLE_POST_OP_BASE - 1))
+                        == DNNL_ARG_WEIGHTS;
         // The library doesn't return a memory desc for prelu post-op. Prelu
         // requires `tag::axb` format, thus, need to put a desc into ref prim.
         if (is_prelu_arg) {

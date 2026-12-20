@@ -105,3 +105,5 @@
 --reset --dt=f32 --stag=abx --dtag=abx --strides=:4194304x1: 1x2:2x4096_n"wei_ld_2pow24_bytes"
 # s32 weights zero points loaded with an instruction unsupported by the ISA
 --reset --dt=f32:s8:f32 --attr-fpmath=strict:true --attr-zero-points=wei:per_oc:s32 1x32:32x16_n"wei_zp_s32"
+# grouped weights scales over N with K == 1 were applied as a per-column vector
+--reset --dt=f32:u8:f32 --attr-scales=wei:per_tensor:f32:1x64 1x1:1x128_n"wei_scales_n_group_k1"

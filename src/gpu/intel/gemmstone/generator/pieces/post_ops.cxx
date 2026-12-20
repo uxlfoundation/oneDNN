@@ -910,13 +910,22 @@ void Generator<hw>::gemmApplyABOffset(const GEMMProblem &problem, const GEMMStra
         // Vector offset path.
 
         Subregister aoBase, boBase;
+        const bool strided = (problem.batch == BatchMode::Strided);
         if (aoVector) {
             aoBase = state.ra.alloc_sub<uint64_t>();
-            eaddScaled(1, aoBase, state.inputs.aoPtr, state.i0, Tao, strategy, state);
+            if (strided) {
+                eadd(1, aoBase, state.inputs.aoPtr, state.offsetAo, strategy, state);
+                eaddScaled(1, aoBase, aoBase, state.i0, Tao, strategy, state);
+            } else
+                eaddScaled(1, aoBase, state.inputs.aoPtr, state.i0, Tao, strategy, state);
         }
         if (boVector) {
             boBase = state.ra.alloc_sub<uint64_t>();
-            eaddScaled(1, boBase, state.inputs.boPtr, state.j0, Tbo, strategy, state);
+            if (strided) {
+                eadd(1, boBase, state.inputs.boPtr, state.offsetBo, strategy, state);
+                eaddScaled(1, boBase, boBase, state.j0, Tbo, strategy, state);
+            } else
+                eaddScaled(1, boBase, state.inputs.boPtr, state.j0, Tbo, strategy, state);
         }
 
         if (aoVector) aoData = loadVector(Tao, Tc, aoBase, strategy.unroll[LoopM], state.remainders[LoopM], strategy, state);

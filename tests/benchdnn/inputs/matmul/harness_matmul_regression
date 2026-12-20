@@ -103,3 +103,5 @@
 --reset --dt=f32 --stag=abx --wtag=abx --dtag=abx --attr-post-ops=add:f32:per_dim_0:abx 246x58:58x38_n"binary_po_2d_per_row_gemm_pp"
 # weights leading dimension of exactly 2^24 bytes is not supported by GPU block 2D messages
 --reset --dt=f32 --stag=abx --dtag=abx --strides=:4194304x1: 1x2:2x4096_n"wei_ld_2pow24_bytes"
+# s32 weights zero points loaded with an instruction unsupported by the ISA
+--reset --dt=f32:s8:f32 --attr-fpmath=strict:true --attr-zero-points=wei:per_oc:s32 1x32:32x16_n"wei_zp_s32"

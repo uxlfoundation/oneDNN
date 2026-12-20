@@ -109,3 +109,6 @@
 # grouped weights scales over N with K == 1 were applied as a per-column vector
 # TODO: CPU is unimplemented. Enable once support is added.
 # --reset --dt=f32:u8:f32 --attr-scales=wei:per_tensor:f32:1x64 1x1:1x128_n"wei_scales_n_group_k1"
+# weights zero points varying over batch were applied from the first batch only
+# TODO: CPU is unimplemented. Enable once support is added.
+# --reset --dt=f16:u8:f32 --attr-zero-points=wei:per_tensor:s32:64x1 2x16x64:2x64x32_n"wei_zp_batch_vector"

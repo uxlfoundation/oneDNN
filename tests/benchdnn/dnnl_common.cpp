@@ -383,6 +383,14 @@ void init_isa_settings() {
     }
 }
 
+bool is_post_op_input(int exec_arg, int input_arg) {
+    // Post-op inputs are enumerated values, not bit flags, and any other bit
+    // below the base, e.g., scales, denotes a different arg, so the remainder
+    // must match exactly.
+    return exec_arg >= DNNL_ARG_ATTR_MULTIPLE_POST_OP_BASE
+            && exec_arg % DNNL_ARG_ATTR_MULTIPLE_POST_OP_BASE == input_arg;
+}
+
 // This ctor is responsible to provide proper pointers to memory objects for
 // correspondent arguments. It is important for in-place cases when a single
 // object should be used as SRC and DST.
@@ -396,11 +404,8 @@ args_t::args_t(const dnn_mem_map_t &mem_map) {
         if (arg == DNNL_ARG_DST) return DNNL_ARG_SRC;
         if (arg == DNNL_ARG_DIFF_SRC) return DNNL_ARG_DIFF_DST;
         // An in-place binary post-op reads the destination as its right-hand
-        // side. Note that post-op args start past `..._POST_OP_BASE` while the
-        // remainder tells which of the post-op inputs the arg stands for.
-        if (arg >= DNNL_ARG_ATTR_MULTIPLE_POST_OP_BASE
-                && arg % DNNL_ARG_ATTR_MULTIPLE_POST_OP_BASE == DNNL_ARG_SRC_1)
-            return DNNL_ARG_DST;
+        // side.
+        if (is_post_op_input(arg, DNNL_ARG_SRC_1)) return DNNL_ARG_DST;
         return DNNL_ARG_UNDEF;
     };
 
@@ -1792,11 +1797,7 @@ int update_ref_mem_map_from_prim(dnnl_primitive_t prim_ref,
             break;
         }
 
-        const int post_ops_range = DNNL_ARG_ATTR_MULTIPLE_POST_OP(31)
-                - DNNL_ARG_ATTR_MULTIPLE_POST_OP(0);
-        const bool is_post_ops_arg = (exec_arg & post_ops_range);
-        const bool is_prelu_arg
-                = is_post_ops_arg && (exec_arg & DNNL_ARG_WEIGHTS);
+        const bool is_prelu_arg = is_post_op_input(exec_arg, DNNL_ARG_WEIGHTS);
         // The library doesn't return a memory desc for prelu post-op. Prelu
         // requires `tag::axb` format, thus, need to put a desc into ref prim.
         if (is_prelu_arg) {
@@ -1854,12 +1855,10 @@ int init_ref_memory_args_default_case(int exec_arg, dnn_mem_t &mem,
         const int bin_po_idx
                 = exec_arg / DNNL_ARG_ATTR_MULTIPLE_POST_OP_BASE - 1;
         assert(bin_po_idx < attr.post_ops.len());
-        const bool exact_match_for_src1_arg = !(exec_arg
-                ^ (DNNL_ARG_ATTR_MULTIPLE_POST_OP(bin_po_idx)
-                        | DNNL_ARG_SRC_1));
-        const bool exact_match_for_src2_arg = !(exec_arg
-                ^ (DNNL_ARG_ATTR_MULTIPLE_POST_OP(bin_po_idx)
-                        | DNNL_ARG_SRC_2));
+        const bool exact_match_for_src1_arg
+                = is_post_op_input(exec_arg, DNNL_ARG_SRC_1);
+        const bool exact_match_for_src2_arg
+                = is_post_op_input(exec_arg, DNNL_ARG_SRC_2);
 
         if (exact_match_for_src1_arg) {
             // The right-hand side of an in-place Binary has no dedicated memory
@@ -1893,7 +1892,7 @@ int init_ref_memory_args_default_case(int exec_arg, dnn_mem_t &mem,
                     = has_external_cfg ? (*it).second : def_binary_cfg;
             TIME_FILL(SAFE(fill_random_real(mem, ref_mem, res, binary_fill_cfg),
                     WARN));
-        } else if (exec_arg & DNNL_ARG_WEIGHTS) {
+        } else if (is_post_op_input(exec_arg, DNNL_ARG_WEIGHTS)) {
             // Prelu post-op filling.
             fill_cfg_t def_prelu_fill_cfg(mem.dt(), -2.f, 2.f, /* int = */ true,
                     attr_t::post_ops_t::kind_t::PRELU, "def_prelu_post_op");

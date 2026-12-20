@@ -391,6 +391,23 @@ status_t micro_fwd_t::pd_t::init_conf_microkernels(
         config = &unaligned_config;
     }
 
+    // The VS microkernel stages value rows that are not 16-byte aligned
+    // through SLM laid out for its own subgroup grid, while every subgroup of
+    // the work group calls it. Subgroups outside a VS grid smaller than the KQ
+    // one hang the kernel, so the VS grid is widened along M to cover them.
+    const int kq_sg_per_wg = config->wg_m_kq * config->wg_n_kq;
+    fwd_config_t vs_grid_config;
+    if (alignment_for_md(val_mdw_cfg, ldv_cfg) < 16
+            && config->wg_m_vs * config->wg_n_vs != kq_sg_per_wg) {
+        VDISPATCH_SDPA(kq_sg_per_wg % config->wg_n_vs == 0,
+                "[CONFIG] KQ subgroups per work_group(%d) must be divisible "
+                "by VS work_group N(%d) for unaligned value rows",
+                kq_sg_per_wg, config->wg_n_vs);
+        vs_grid_config = *config;
+        vs_grid_config.wg_m_vs = kq_sg_per_wg / config->wg_n_vs;
+        config = &vs_grid_config;
+    }
+
     VDEBUGINFO(4, primitive, sdpa,
             "D=%d,K=%d,%s%s%s"
             "kq_tile(%d, %d): unroll_m=%d unroll_n=%d wg_m=%d wg_n=%d,"

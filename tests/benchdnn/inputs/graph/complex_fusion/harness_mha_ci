@@ -107,3 +107,5 @@
 --reset --in-shapes=1:1x12x49x32*28620x45x540x1+2:1x12x49x32+3:1x12x49x32+5:1x1x49x49 --case=complex_fusion/mha/sdpa-plain-simplified-f16-f32.json
 # Value head size not aligned to 16 bytes with a value subgroup grid narrower than the key one
 --reset --in-shapes=1:1x4x1x36+2:1x4x512x36*abdc+3:1x4x512x36+5:1x1x1x512 --case=complex_fusion/mha/sdpa-plain-simplified-f16-f32.json
+# 8-bit values with an odd head size
+--reset --tensor-property=18:host_scalar+21:host_scalar --in-shapes=18:scalar+21:scalar+24:2x16x128x63 --case=complex_fusion/mha/sdpa-dynamic-fp8-bf16.json

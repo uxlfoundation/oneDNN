@@ -652,7 +652,15 @@ status_t micro_fwd_t::pd_t::init_conf_microkernels(
     const memory_desc_wrapper val_mdw(desc()->val_md());
     auto ldv = static_cast<int>(
             gemm_desc_t::get_ld(*desc()->val_md()) * val_mdw.data_type_size());
-    problem_vs.A.setAlignment(alignment_for_md(val_mdw, ldv));
+    const int v_align = alignment_for_md(val_mdw, ldv);
+    // The VS microkernel computes wrong values for byte-aligned value rows,
+    // e.g. 8-bit values with an odd head size.
+    // TODO: fix gemmstone block access (`aB`) of byte-aligned 8-bit A, which
+    // is emulated with byte pseudo-block loads, and drop this check. The same
+    // strategy with scattered access (`aS`) gives correct values.
+    VDISPATCH_SDPA(v_align > 1,
+            "value rows with %d-byte alignment are not supported", v_align);
+    problem_vs.A.setAlignment(v_align);
     problem_vs.B.setAlignment(64); // S is packed in SLM
     // S is staged as Tb_ext, and the systolic op consumes ksys = 32 / Tb_ext
     // elements of it per channel

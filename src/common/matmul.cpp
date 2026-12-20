@@ -586,6 +586,12 @@ status_t matmul_attr_check(const matmul_desc_t &desc, const engine_t *engine,
             VCHECK_MATMUL(mask_fits_ndims(mask_wei, ndims_wei),
                     VERBOSE_UNSUPPORTED_SCALES_CFG);
 
+            // A scale varying along K but shared across the whole N dimension
+            // has no practical value.
+            VCHECK_MATMUL_UNIMPL(
+                    IMPLICATION(mask_wei & wei_qmask_K, mask_wei & wei_qmask_N),
+                    VERBOSE_UNSUPPORTED_SCALES_CFG);
+
             if (!sc.get(DNNL_ARG_WEIGHTS).has_default_groups()) {
                 if (mask_wei & wei_qmask_K)
                     wei_scale_group_k = sc.get_group(DNNL_ARG_WEIGHTS, 0);
@@ -760,6 +766,17 @@ status_t matmul_attr_check(const matmul_desc_t &desc, const engine_t *engine,
             const int mask_wei = zp.get_mask(DNNL_ARG_WEIGHTS);
 
             VCHECK_MATMUL(mask_fits_ndims(mask_wei, ndims_wei),
+                    VERBOSE_UNSUPPORTED_ZP_CFG);
+
+            // Sub-byte zero points serve weights compression, where a zero
+            // point varying along K but shared across the whole N dimension
+            // has no practical value.
+            const bool wei_zp_is_sub_byte
+                    = types::data_type_bits(zp.get_data_type(DNNL_ARG_WEIGHTS))
+                    < 8;
+            VCHECK_MATMUL_UNIMPL(
+                    IMPLICATION(wei_zp_is_sub_byte && (mask_wei & wei_qmask_K),
+                            mask_wei & wei_qmask_N),
                     VERBOSE_UNSUPPORTED_ZP_CFG);
 
             if (!zp.get(DNNL_ARG_WEIGHTS).has_default_groups()) {

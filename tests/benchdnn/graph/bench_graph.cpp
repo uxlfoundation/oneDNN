@@ -50,8 +50,10 @@ void check_correctness(const settings_t &s) {
                 i_dt_map, i_op_kind_map, i_tensor_property);
         // TODO(zhitao): use const fw as the parameter of rewrite for the dg
         // instead, as all the states should the updated in the ctor.
+        // The rewriter applies user knobs to the graph, so its failure means
+        // the knobs are inconsistent with the graph.
         if (fw.rewrite(dg) != OK) {
-            res.state = UNTESTED;
+            res.state = INVALID_ARGUMENTS;
             res.reason = reason_t::graph_untested_rewriter_error;
             parse_result(res, pstr);
             continue;

@@ -193,8 +193,11 @@ Setting `KIND` to `undef` removes the operation. A removed unary, TypeCast,
 StaticTranspose, or StaticReshape operation is bypassed; the shapes after it are
 inferred again and must be consistent with the rest of the graph. A removed
 Dropout operation passes its `src` input through; it can't be removed if it has
-a `mask` output. For a binary or Select operation, the driver bypasses the data
-input produced by another operation; the Select condition is never bypassed.
+a `mask` output. A removed DynamicDequantize operation passes its `src` input
+through and drops its scales and zero points inputs; `--dt` must set a data type
+the consumer accepts. For a binary or Select operation, the driver bypasses the
+data input produced by another operation; the Select condition is never
+bypassed.
 Removal fails if that input cannot be determined unambiguously.
 
 Operations whose outputs are left unused after a removal drops their consumer

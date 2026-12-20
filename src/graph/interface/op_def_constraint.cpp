@@ -398,6 +398,25 @@ bool check_dyn_quant_dequant_scales_zps(const op_t *n) {
             ? n->get_attr<std::string>(op_attr::qtype)
             : "per_tensor";
 
+    // The primitive API supports int4 quantization only with scales and zps
+    // varying over at least one dimension.
+    const bool per_tensor = !has_group
+            && (has_mask ? n->get_attr<int64_t>(op_attr::mask) == 0
+                         : qtype == "per_tensor");
+    if (per_tensor) {
+        VCHECK_SHAPE_INFER(
+                !utils::one_of(src_lt.data_type, data_type::s4, data_type::u4),
+                "%s, per-tensor quantization does not support s4 or u4 src.",
+                op_name.c_str());
+        if (has_zps) {
+            const auto zps_dt = n->get_input_logical_tensor(2).data_type;
+            VCHECK_SHAPE_INFER(
+                    !utils::one_of(zps_dt, data_type::s4, data_type::u4),
+                    "%s, per-tensor zps do not support s4 or u4 data types.",
+                    op_name.c_str());
+        }
+    }
+
     // There is a usage of graph API that the input/output logical tensors of
     // the op are not fully specialized (containing unknown ndim and dims) when
     // adding the op into a graph. The concrete shapes and layouts will be

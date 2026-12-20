@@ -5,7 +5,8 @@ DynamicDequantize {#dev_guide_op_dynamicdequantize}
 
 The DynamicDequantize operation converts a quantized (`s4`, `u4`, `s8`, `u8`,
 `f8_e4m3`, or `f8_e5m2`) tensor to a `bf16`, `f16`, or `f32` tensor. It supports
-per-tensor, per-channel, per-group, and mask-based linear de-quantization. The
+per-tensor, per-channel, per-group, and mask-based linear de-quantization.
+Per-tensor de-quantization is not supported for `s4` and `u4` sources. The
 rounding mode is defined by the library implementation. Unlike the
 @ref dev_guide_op_dequantize, DynamicDequantize takes scales and zero-points as
 operator source tensors.
@@ -68,7 +69,8 @@ set in `mask`, there is one dimension in `scales` with size equal to
 specified).
 
 @note `zps` is a tensor with offset values that map to zero. For `qtype` =
-`per-tensor`, there should be only one element in the `zps` tensor. For `qtype` =
+`per-tensor` (or `mask` = 0), there should be only one element in the `zps`
+tensor, and it must not have an `s4` or `u4` data type. For `qtype` =
 `per-channel`, the element number should be equal to the element number of input
 tensor along the dimension axis. For `qtype` = `per-group`, the `zps` tensor
 should have the same number of dimensions as the `src` tensor. On the dimensions

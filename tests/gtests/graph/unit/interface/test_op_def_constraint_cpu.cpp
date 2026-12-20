@@ -600,8 +600,9 @@ struct dynq_t {
         group_ = g;
         return *this;
     }
-    dynq_t &zps(const dims &z) {
+    dynq_t &zps(const dims &z, graph::data_type_t dt = s8) {
         zps_ = z;
+        zps_dt_ = dt;
         with_zps_ = true;
         return *this;
     }
@@ -611,21 +612,25 @@ struct dynq_t {
     }
     // Use f8_e4m3 as the quantized data type.
     dynq_t &f8() {
-        f8_ = true;
+        qdt_ = f8_e4m3;
+        return *this;
+    }
+    dynq_t &qdt(graph::data_type_t dt) {
+        qdt_ = dt;
         return *this;
     }
 
     bool check() const {
         const bool is_quant = kind_ == DynamicQuantize;
-        const auto qdt = f8_ ? f8_e4m3 : s8;
-        const auto src_dt = is_quant ? f32 : qdt;
-        const auto dst_dt = is_quant ? qdt : f32;
+        const auto src_dt = is_quant ? f32 : qdt_;
+        const auto dst_dt = is_quant ? qdt_ : f32;
         graph::op_t op(kind_);
         op.add_input(unknown_src_rank_
                         ? utils::logical_tensor_init(0, src_dt)
                         : utils::logical_tensor_init(0, src_, src_dt));
         op.add_input(utils::logical_tensor_init(1, scales_, f32));
-        if (with_zps_) op.add_input(utils::logical_tensor_init(2, zps_, s8));
+        if (with_zps_)
+            op.add_input(utils::logical_tensor_init(2, zps_, zps_dt_));
         op.add_output(utils::logical_tensor_init(3, src_, dst_dt));
         if (with_mask_) op.set_attr<int64_t>(graph::op_attr::mask, mask_);
         if (!qtype_.empty())
@@ -640,9 +645,10 @@ private:
     graph::op_kind_t kind_ = DynamicDequantize;
     dims src_, scales_, zps_, group_;
     std::string qtype_;
+    graph::data_type_t qdt_ = s8, zps_dt_ = s8;
     int64_t mask_ = 0, axis_ = 1;
     bool with_mask_ = false, with_axis_ = false, with_zps_ = false;
-    bool unknown_src_rank_ = false, f8_ = false;
+    bool unknown_src_rank_ = false;
 };
 } // namespace
 
@@ -705,6 +711,46 @@ TEST(test_interface_op_def_constraint, DynQuantSpecPerTensor) {
             EXPECT_FALSE(dynq_t(src, s).kind(kind).mask(0).check());
         }
     }
+}
+
+// int4 quantization needs scales and zps varying over some dimension, since
+// the primitive API rejects a single value.
+TEST(test_interface_op_def_constraint, DynDequantSpecInt4PerTensor) {
+    const dims src = {2, 64};
+    for (auto dt : {s4, u4}) {
+        EXPECT_FALSE(dynq_t(src, {1}).qdt(dt).check());
+        EXPECT_FALSE(dynq_t(src, {1}).qdt(dt).qtype("per_tensor").check());
+        EXPECT_FALSE(dynq_t(src, {1}).qdt(dt).mask(0).check());
+        EXPECT_FALSE(dynq_t(src, {1}).qdt(dt).zps({1}, s32).check());
+        EXPECT_TRUE(dynq_t(src, {64})
+                            .qdt(dt)
+                            .qtype("per_channel")
+                            .axis(1)
+                            .zps({64}, dt)
+                            .check());
+        EXPECT_TRUE(dynq_t(src, {64}).qdt(dt).mask(1 << 1).check());
+        EXPECT_TRUE(dynq_t(src, {2, 2})
+                            .qdt(dt)
+                            .qtype("per_group")
+                            .group({1, 32})
+                            .zps({2, 2}, dt)
+                            .check());
+
+        EXPECT_FALSE(dynq_t(src, {1}).zps({1}, dt).check());
+        EXPECT_FALSE(dynq_t(src, {1}).qtype("per_tensor").zps({1}, dt).check());
+        EXPECT_FALSE(dynq_t(src, {1}).mask(0).zps({1}, dt).check());
+        EXPECT_TRUE(dynq_t(src, {64})
+                            .qtype("per_channel")
+                            .axis(1)
+                            .zps({64}, dt)
+                            .check());
+        EXPECT_TRUE(dynq_t(src, {2, 2})
+                            .qtype("per_group")
+                            .group({1, 32})
+                            .zps({2, 2}, dt)
+                            .check());
+    }
+    EXPECT_TRUE(dynq_t(src, {1}).zps({1}, s32).check());
 }
 
 // per_channel by qtype/axis: implied mask is 1 << axis.

@@ -761,7 +761,6 @@ private:
     dim_t choose_prefill_kv_chunk_count(
             dim_t grouped_q_block, dim_t full_key_blocks) const;
     dim_t heuristic_q_block_limit(dim_t heads_per_item) const;
-    dim_t choose_reference_q_block(dim_t heads_per_item) const;
     dim_t max_per_tile_q_blocks(dim_t heads_per_item, bool needs_kv_copy) const;
     schedule_plan_t make_fused_plan(
             schedule_t schedule, dim_t heads_per_item) const;
@@ -769,10 +768,6 @@ private:
             dim_t q_block, const split_kv_chunks_t &chunks) const;
     dim_t estimate_q_block_l2_limit(
             dim_t heads_per_item, kv_packing_t packing) const;
-    dim_t adjust_fused_q_block_for_l2(dim_t qb, dim_t heads_per_item,
-            dim_t groups, kv_packing_t packing) const;
-    dim_t balance_fused_q_block(dim_t qb, schedule_t schedule,
-            dim_t heads_per_item, dim_t groups, kv_packing_t packing) const;
     size_t mask_phase_bytes(dim_t heads_per_item, kv_packing_t packing,
             dim_t rows, bool include_mask) const;
     bool mask_fits_after_shrink(dim_t heads_per_item, kv_packing_t packing,
@@ -874,9 +869,9 @@ schedule_plan_t schedule_plan_builder_t::build() const {
 }
 
 // Return the starting QK and PV key block sizes and whether K needs
-// packing. The planner uses these sizes to check split-KV eligibility.
-// Once the Q block size is selected, execution_blocks() may reduce the
-// key block sizes in a copy to fit the per-call L2 budget.
+// packing. The planner uses these sizes to check split-KV eligibility and
+// larger Q blocks. Once the Q block size is selected, execution_blocks()
+// may reduce the key block sizes in a copy to fit the per-call L2 budget.
 kv_blocking_t schedule_plan_builder_t::choose_kv_blocking(
         const sdpa_desc_t &desc, const blocking_hw_t &hw, data_type_t mm_dt,
         bool transpose_k, bool k_needs_vnni) {
@@ -995,59 +990,6 @@ dim_t schedule_plan_builder_t::heuristic_q_block_limit(
             seq_q, nstl::max(step, utils::rnd_dn(rows_per_head, step)));
 }
 
-// Choose a starting Q block for the fused plan. Prefer fewer rows on
-// the busiest worker, but account for extra passes over K and V.
-dim_t schedule_plan_builder_t::choose_reference_q_block(
-        dim_t heads_per_item) const {
-    const auto &desc = *pd_.desc();
-    const dim_t seq_q = desc.queries();
-    const dim_t step = hw_.q_block_step();
-    const dim_t qb_max = heuristic_q_block_limit(heads_per_item);
-
-    if (hw_.nthr == 1 || qb_max <= step) return qb_max;
-
-    const dim_t min_rows = hw_.is_amx ? 3 * step : step;
-    const dim_t min_rows_per_head = utils::div_up(min_rows, heads_per_item);
-    const dim_t groups = desc.batch() * desc.num_q_heads() / heads_per_item;
-    const size_t score_bytes_per_row
-            = static_cast<size_t>(conf_.ld_scores) * sizeof(float);
-
-    const auto work_for = [&](dim_t qb) {
-        return peak_query_work(groups, seq_q, qb, hw_.is_amx, hw_.nthr);
-    };
-    const auto scores_fit = [&](dim_t qb) {
-        return qb * heads_per_item * score_bytes_per_row <= hw_.l2_bytes;
-    };
-
-    dim_t best_qb = qb_max;
-    auto best = work_for(qb_max);
-    for (dim_t qb = utils::rnd_dn(qb_max - 1, step); qb >= step; qb -= step) {
-        const dim_t blocks = utils::div_up(seq_q, qb);
-        const dim_t best_blocks = utils::div_up(seq_q, best_qb);
-        // Use small AMX tiles only to fill idle workers without a second wave.
-        if (qb < min_rows_per_head
-                && (groups * best_blocks >= hw_.nthr
-                        || groups * blocks > hw_.nthr))
-            break;
-
-        const auto work = work_for(qb);
-        const dim_t saved_rows = best.rows - work.rows;
-        const dim_t extra_items = work.items - best.items;
-        // Save at least one step of row work for each extra K/V pass.
-        const bool better_balance
-                = saved_rows > 0 && saved_rows >= extra_items * step;
-        // Prefer keeping the scores in L2 at the softmax handoff if it
-        // costs neither another K/V pass nor more work on the busiest core.
-        const bool better_locality = blocks == best_blocks && saved_rows >= 0
-                && !scores_fit(best_qb) && scores_fit(qb);
-        if (better_balance || better_locality) {
-            best = work;
-            best_qb = qb;
-        }
-    }
-    return best_qb;
-}
-
 // Return the largest number of Q blocks per query head that may use
 // per-tile packing, or zero if it is not allowed. Count work items that
 // share a KV head because they can pack the same K/V data repeatedly.
@@ -1070,25 +1012,132 @@ dim_t schedule_plan_builder_t::max_per_tile_q_blocks(
     return max_items_per_kv_head / items_per_q_block;
 }
 
+// Choose the Q block size (rows per query head) and packing mode together.
+// In this schedule, each work item covers the whole KV sequence.
 schedule_plan_t schedule_plan_builder_t::make_fused_plan(
         schedule_t schedule, dim_t heads_per_item) const {
     const auto &desc = *pd_.desc();
     const dim_t seq_q = desc.queries();
-    const dim_t ref_q_block = choose_reference_q_block(heads_per_item);
     const bool packs_kv = initial_kv_blocking_.pack_k || pack_v_;
     const dim_t per_tile_limit
             = max_per_tile_q_blocks(heads_per_item, packs_kv);
-    const auto reference_packing
-            = utils::div_up(seq_q, ref_q_block) <= per_tile_limit
-            ? kv_packing_t::per_tile
-            : kv_packing_t::ahead;
+    // More Q blocks mean more copies with per-tile packing. Use each
+    // candidate's actual block count to choose its packing mode.
+    const auto packing_for = [&](dim_t blocks) {
+        return blocks <= per_tile_limit ? kv_packing_t::per_tile
+                                        : kv_packing_t::ahead;
+    };
+    if (seq_q == 1)
+        return {schedule, heads_per_item, 1,
+                execution_blocks(1, heads_per_item), pack_v_, packing_for(1), 0,
+                0};
+
+    const dim_t default_q_block_limit = heuristic_q_block_limit(heads_per_item);
+    const dim_t step = hw_.q_block_step();
     const dim_t groups = desc.batch() * desc.num_q_heads() / heads_per_item;
-    const dim_t adjusted_q = adjust_fused_q_block_for_l2(
-            ref_q_block, heads_per_item, groups, reference_packing);
-    const auto kv = execution_blocks(adjusted_q, heads_per_item);
-    const dim_t qb = balance_fused_q_block(
-            adjusted_q, schedule, heads_per_item, groups, reference_packing);
-    return {schedule, heads_per_item, qb, kv, pack_v_, reference_packing, 0, 0};
+    // Heuristic cutoff for what counts as a small Q block.
+    const dim_t min_rows = utils::div_up(3 * step, heads_per_item);
+
+    // Estimate the largest Q block that fits the work item's L2 budget.
+    // For operands packed ahead, count the full padded copy instead of
+    // the original size. For per-tile packing, count the original K/V sizes.
+    const dim_t ahead_l2_cap
+            = estimate_q_block_l2_limit(heads_per_item, kv_packing_t::ahead);
+    const dim_t tile_l2_cap
+            = estimate_q_block_l2_limit(heads_per_item, kv_packing_t::per_tile);
+
+    const auto balanced_q_block = [&](dim_t blocks) {
+        return blocks == 1 ? seq_q
+                           : utils::rnd_up(utils::div_up(seq_q, blocks), step);
+    };
+    const auto scores_fit = [&](dim_t qb) {
+        return qb * heads_per_item * static_cast<size_t>(conf_.ld_scores)
+                * sizeof(float)
+                <= hw_.l2_bytes;
+    };
+
+    // 1. Use the same comparison for both candidate ranges.
+    dim_t best_qb = 0, best_blocks = 0;
+    peak_query_work_t best_work {};
+    const auto consider = [&](dim_t qb) {
+        const dim_t blocks = utils::div_up(seq_q, qb);
+        // Use small AMX blocks to fill idle workers, not to add another
+        // wave of work. Still allow balancing within the same block count.
+        if (best_qb != 0 && hw_.is_amx && qb < min_rows && blocks != best_blocks
+                && (groups * best_blocks >= hw_.nthr
+                        || groups * blocks > hw_.nthr))
+            return;
+        const auto work
+                = peak_query_work(groups, seq_q, qb, hw_.is_amx, hw_.nthr);
+        const dim_t saved_rows = best_work.rows - work.rows;
+        // A block above the default limit loses to a candidate with fewer
+        // peak rows. Within the limit, require one row step saved per
+        // increase in the maximum work item count per worker.
+        const bool better_balance = saved_rows > 0
+                && (best_qb > default_q_block_limit
+                        || saved_rows >= (work.items - best_work.items) * step);
+        const auto packing = packing_for(blocks);
+        const dim_t cap = packing == kv_packing_t::per_tile ? tile_l2_cap
+                                                            : ahead_l2_cap;
+        // Prefer better L2 fit only without adding Q blocks or increasing
+        // peak rows. If the mask causes the overflow, try the balanced size.
+        const bool better_locality = blocks == best_blocks && saved_rows >= 0
+                && ((qb <= cap && best_qb > cap)
+                        || (scores_fit(qb) && !scores_fit(best_qb))
+                        || (qb == balanced_q_block(blocks)
+                                && mask_fits_after_shrink(
+                                        heads_per_item, packing, best_qb, qb)));
+        if (best_qb == 0 || better_balance || better_locality) {
+            best_qb = qb;
+            best_blocks = blocks;
+            best_work = work;
+        }
+    };
+
+    // 2. Visit larger blocks first. They must allow per-tile packing and
+    //    fit the work item, mask phase, and BRGEMM calls in L2 without
+    //    shrinking the QK or PV key block.
+    if (packs_kv && per_tile_limit > 0 && tile_l2_cap > default_q_block_limit) {
+        const auto &kv = initial_kv_blocking_;
+        const dim_t qk_cap = brgemm_l2_max_rows(
+                hw_, mm_dt_, kv.mm1_n_block, desc.head_size(), kv.pack_k);
+        const dim_t pv_cap
+                = brgemm_l2_max_rows(hw_, mm_dt_, pv_panel_width(desc, pack_v_),
+                        nstl::min(desc.keys(), kv.mm2_k_block), pack_v_);
+        const dim_t cap = nstl::min(tile_l2_cap, nstl::min(qk_cap, pv_cap));
+        if (cap > default_q_block_limit) {
+            const dim_t workers = nstl::min<dim_t>(
+                    hw_.nthr, groups * utils::div_up(seq_q, step));
+            // Too few blocks exceed the L2 estimate or leave workers idle.
+            // Too many exceed the packing limit or yield blocks within
+            // the default limit.
+            const dim_t min_blocks = nstl::max(
+                    utils::div_up(seq_q, cap), utils::div_up(workers, groups));
+            const dim_t max_blocks = nstl::min(per_tile_limit,
+                    utils::div_up(seq_q, default_q_block_limit));
+            for (dim_t blocks = min_blocks; blocks <= max_blocks; ++blocks) {
+                const dim_t qb = balanced_q_block(blocks);
+                if (qb <= default_q_block_limit) break;
+                // Rounding the block size up can reduce the actual count.
+                if (qb > cap || groups * utils::div_up(seq_q, qb) < workers)
+                    continue;
+                if (mask_phase_bytes(
+                            heads_per_item, kv_packing_t::per_tile, qb, true)
+                        <= hw_.brgemm_l2_budget())
+                    consider(qb);
+            }
+        }
+    }
+    // 3. Try sizes up to the default limit even if K/V exceeds L2.
+    consider(default_q_block_limit);
+    for (dim_t qb = utils::rnd_dn(default_q_block_limit - 1, step); qb >= step;
+            qb -= step)
+        consider(qb);
+
+    // Fit execution key blocks once, for the selected Q block size.
+    return {schedule, heads_per_item, best_qb,
+            execution_blocks(best_qb, heads_per_item), pack_v_,
+            packing_for(best_blocks), 0, 0};
 }
 
 schedule_plan_t schedule_plan_builder_t::make_split_kv_plan(
@@ -1132,83 +1181,6 @@ dim_t schedule_plan_builder_t::estimate_q_block_l2_limit(
     return rows_that_fit >= seq_q
             ? seq_q
             : utils::rnd_dn(rows_that_fit, hw_.q_block_step());
-}
-
-// Adjust the reference block for the work item's L2 budget without losing
-// workers or increasing the busiest worker's row count.
-dim_t schedule_plan_builder_t::adjust_fused_q_block_for_l2(dim_t qb,
-        dim_t heads_per_item, dim_t groups, kv_packing_t packing) const {
-    const dim_t seq_q = pd_.desc()->queries();
-    const dim_t q_step = hw_.q_block_step();
-
-    if (seq_q <= q_step || hw_.l2_bytes == 0) return qb;
-
-    const dim_t cap = estimate_q_block_l2_limit(heads_per_item, packing);
-    if (cap == 0 || cap == qb) return qb;
-
-    const dim_t n_blocks = utils::div_up(seq_q, qb);
-    const auto peak_rows = [&](dim_t q_block) {
-        return peak_query_work(groups, seq_q, q_block, hw_.is_amx, hw_.nthr)
-                .rows;
-    };
-    // Grow only to reduce passes over K and V with per-tile packing.
-    if (cap > qb) {
-        if (packing != kv_packing_t::per_tile
-                || !(initial_kv_blocking_.pack_k || pack_v_))
-            return qb;
-        const dim_t blocks = utils::div_up(seq_q, cap);
-        if (blocks >= n_blocks) return qb;
-
-        const dim_t candidate = blocks == 1
-                ? seq_q
-                : utils::rnd_up(utils::div_up(seq_q, blocks), q_step);
-        if (groups * blocks < nstl::min<dim_t>(hw_.nthr, groups * n_blocks))
-            return qb;
-        return peak_rows(candidate) <= peak_rows(qb) ? candidate : qb;
-    }
-    // Shrinking must not add another pass over K and V.
-    if (cap < utils::div_up(seq_q, n_blocks)) return qb;
-    return peak_rows(cap) <= peak_rows(qb) ? cap : qb;
-}
-
-dim_t schedule_plan_builder_t::balance_fused_q_block(dim_t qb,
-        schedule_t schedule, dim_t heads_per_item, dim_t groups,
-        kv_packing_t packing) const {
-    const dim_t seq_q = pd_.desc()->queries();
-    const int nthr = hw_.nthr;
-    const dim_t q_step = hw_.q_block_step();
-    if (hw_.is_amx && schedule == schedule_t::per_head) {
-        const dim_t q_blocks = utils::div_up(seq_q, qb);
-        const dim_t max_q_blocks = nthr / groups;
-        // Try a smaller query block to give idle workers a tile.
-        if (groups * q_blocks > 1 && q_blocks < max_q_blocks) {
-            const dim_t candidate
-                    = utils::rnd_dn((seq_q - 1) / q_blocks, q_step);
-            // Reject the smaller block if it creates more work items than threads.
-            if (candidate >= utils::div_up(seq_q, max_q_blocks)) qb = candidate;
-        }
-    }
-
-    // Balance the chosen tiles without adding another K/V pass.
-    const dim_t q_blocks = utils::div_up(seq_q, qb);
-    if (q_blocks > 1) {
-        const dim_t candidate
-                = utils::rnd_up(utils::div_up(seq_q, q_blocks), q_step);
-        if (candidate < qb && utils::div_up(seq_q, candidate) == q_blocks) {
-            const auto work = [&](dim_t qb) {
-                return peak_query_work(groups, seq_q, qb, hw_.is_amx, nthr)
-                        .rows;
-            };
-            const dim_t candidate_rows = work(candidate);
-            const dim_t current_rows = work(qb);
-            if (candidate_rows < current_rows
-                    || (candidate_rows == current_rows
-                            && mask_fits_after_shrink(
-                                    heads_per_item, packing, qb, candidate)))
-                return candidate;
-        }
-    }
-    return qb;
 }
 
 size_t schedule_plan_builder_t::mask_phase_bytes(dim_t heads_per_item,

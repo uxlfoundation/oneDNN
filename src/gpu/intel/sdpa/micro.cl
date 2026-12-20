@@ -805,6 +805,17 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
     /* Convert to half precision and store */
     const size_t k_offset = KEY_BATCH(b1, b0_kv);
     const size_t v_offset = VAL_BATCH(b1, b0_kv);
+    /* Quantization parameters are dense over K/V heads, so their offsets come
+     * from a dense head offset; strided K/V offsets would overrun them. */
+#if KEY_SCALES || KEY_ZERO_POINTS || VAL_SCALES || VAL_ZERO_POINTS
+    const size_t kv_head = (size_t)b1 * (DST_D1 / KV_GROUP_SIZE) + b0_kv;
+#endif
+#if KEY_SCALES || KEY_ZERO_POINTS
+    const size_t k_quant_offset = kv_head * d_qk * k;
+#endif
+#if VAL_SCALES || VAL_ZERO_POINTS
+    const size_t v_quant_offset = kv_head * d_v * k;
+#endif
     /* Locate K/Q/V/A matrices within batch */
     K += k_offset / KEY_ELEMENTS_PER_BYTE;
     Q += QRY_BATCH(b1, b0);
@@ -830,22 +841,22 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
 
 #if KEY_SCALES
-    K_scales += k_offset / KEY_GROUP_SIZE;
+    K_scales += k_quant_offset / KEY_GROUP_SIZE;
 #endif
 #if KEY_SCALES == QUANTIZE_COMMON
     qk_descale *= into_float(*K_scales);
 #endif
 #if KEY_ZERO_POINTS
-    K_zp += k_offset / KEY_GROUP_SIZE / KEY_ZP_ELEMENTS_PER_BYTE;
+    K_zp += k_quant_offset / KEY_GROUP_SIZE / KEY_ZP_ELEMENTS_PER_BYTE;
 #endif
 #if VAL_SCALES
-    V_scales += v_offset / VAL_GROUP_SIZE;
+    V_scales += v_quant_offset / VAL_GROUP_SIZE;
 #endif
 #if VAL_SCALES == QUANTIZE_COMMON
     float v_scale = into_float(*V_scales);
 #endif
 #if VAL_ZERO_POINTS
-    V_zp += v_offset / VAL_GROUP_SIZE / VAL_ZP_ELEMENTS_PER_BYTE;
+    V_zp += v_quant_offset / VAL_GROUP_SIZE / VAL_ZP_ELEMENTS_PER_BYTE;
 #endif
 
     if (k0end > 0) {

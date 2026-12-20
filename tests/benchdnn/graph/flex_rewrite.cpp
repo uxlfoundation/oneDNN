@@ -1176,6 +1176,13 @@ int flex_rewrite_t::linked_shape_and_attr_rewrite(
                 }
 
                 for (size_t idx = 0; idx < src_lt.shape_.size(); ++idx) {
+                    if (group_shape[idx] <= 0) {
+                        BENCHDNN_PRINT(0,
+                                "Error: `group-shape` attribute values must be "
+                                "positive, group shape: %lld\n",
+                                (long long)group_shape[idx]);
+                        SAFE(FAIL, WARN);
+                    }
                     if (src_lt.shape_[idx] % group_shape[idx] != 0) {
                         BENCHDNN_PRINT(0,
                                 "Error: the dimension of `group-shape` "
@@ -1228,6 +1235,19 @@ int flex_rewrite_t::linked_shape_and_attr_rewrite(
 
                 group_shape = std::vector<int64_t>(src_lt.shape_.size(), 1);
                 for (size_t idx = 0; idx < src_lt.shape_.size(); ++idx) {
+                    // A zero-sized source has no groups to derive, and a unit
+                    // group keeps the attribute well-formed for the library.
+                    if (src_lt.shape_[idx] == 0 && scale_lt.shape_[idx] == 0)
+                        continue;
+                    if (scale_lt.shape_[idx] <= 0) {
+                        BENCHDNN_PRINT(0,
+                                "Error: the dimension of scale shape must be "
+                                "positive for a non-empty input, scale shape: "
+                                "%lld, input shape: %lld\n",
+                                (long long)scale_lt.shape_[idx],
+                                (long long)src_lt.shape_[idx]);
+                        SAFE(FAIL, WARN);
+                    }
                     if (src_lt.shape_[idx] % scale_lt.shape_[idx] != 0) {
                         BENCHDNN_PRINT(0,
                                 "Error: the dimension of scale  shape should "

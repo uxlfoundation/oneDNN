@@ -54,7 +54,11 @@ int quant_entry_ndims(
     if (k_idx >= 0 && count == 1 && qmd.dims[k_idx] > 1) return 2;
 
     // If M/N quantization requires broadcast it is unsupported
-    // by post-ops and must be submitted as 2D.
+    // by post-ops and must be submitted as 2D. This also covers a single
+    // grouped M/N dimension left when K collapses, e.g. K == 1.
+    const int mn_group_idx = k_idx == qmd.ndims - 2 ? -1 : -2;
+    if (k_idx >= 0 && entry.get_group(mn_group_idx) > 1) return 2;
+
     int gcount = 0;
     for (int i = 0; i < 2; ++i) {
         if (entry.get_group(i) > 1) { gcount++; }

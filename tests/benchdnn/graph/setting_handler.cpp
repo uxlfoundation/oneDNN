@@ -1996,6 +1996,19 @@ bool get_reorder_stag_and_dtag(const deserialized_op_t &base_op_ref,
     return ret;
 }
 
+// A tag keeps only the order of dimensions. Padded strides are passed as is,
+// so the reference memory matches the graph memory size and can be copied.
+bool get_reorder_strides(const deserialized_op_t &base_op_ref,
+        const std::string &stag, const std::string &dtag, vdims_t &strides) {
+    const auto &src_lt = base_op_ref.in_lts_[0];
+    const auto &dst_lt = base_op_ref.out_lts_[0];
+    if (!is_contiguous_memory(src_lt.stride_, src_lt.shape_, stag))
+        strides[0] = src_lt.stride_;
+    if (!is_contiguous_memory(dst_lt.stride_, dst_lt.shape_, dtag))
+        strides[1] = dst_lt.stride_;
+    return true;
+}
+
 bool get_reorder_attrs(const deserialized_op_t &base_op_ref,
         attr_t::arg_scales_t &arg_scales, attr_t::zero_points_t &zp) {
 
@@ -2140,6 +2153,10 @@ bool get_reorder_attrs(const deserialized_op_t &base_op_ref,
     DNN_GRAPH_CHECK_SETTINGS(
             reorder::get_reorder_stag_and_dtag(base_op_ref,
                     op_setting.stag.front(), op_setting.dtag.front()),
+            res);
+    DNN_GRAPH_CHECK_SETTINGS(
+            reorder::get_reorder_strides(base_op_ref, op_setting.stag.front(),
+                    op_setting.dtag.front(), op_setting.strides.front()),
             res);
 
     if (op_kind == "Dequantize" || op_kind == "Quantize"

@@ -108,6 +108,41 @@ partition_data_displacer_t::partition_data_displacer_t(
         // Skip the check if op is not in the partition.
         if (op_ids_set_.find(aop.id_) == op_ids_set_.end()) continue;
 
+        // Fill the scales of fp8 SDPA probabilities quantization with a
+        // realistic value. Generic scales keep normalized probabilities, which
+        // are about `1 / Skv`, in the fp8 subnormal range, where the
+        // reference rounds them with a large relative error or flushes them,
+        // while the fused kernel rounds unnormalized probabilities, which are
+        // up to `1`. `1 / 256` maps the probabilities into the fp8 normal
+        // range and is a power of 2 to avoid extra rounding.
+        while (aop.kind_ == "DynamicQuantize") {
+            if (dg.get_recognized_pattern()
+                    != graph_recognized_pattern_t::sdpa_fwd)
+                break;
+            const auto q_dt = aop.out_lts_[0].get_data_type();
+            if (q_dt != logical_tensor::data_type::f8_e4m3
+                    && q_dt != logical_tensor::data_type::f8_e5m2)
+                break;
+
+            const auto *softmax_op = &dg_->get_op_by_out_lt(aop.in_lts_[0].id_);
+            if (softmax_op->kind_ != "SoftMax") break;
+            const auto *dequant_op = &dg_->get_op_by_in_lt(aop.out_lts_[0].id_);
+            if (dequant_op->kind_ != "DynamicDequantize") break;
+            if (op_ids_set_.find(dequant_op->id_) == op_ids_set_.end()) break;
+
+            static const std::vector<float> user_set {1.f / 256};
+            for (const auto *op : {&aop, dequant_op}) {
+                if (op->in_lts_.size() < 2) continue;
+                const auto &scale_lt = op->in_lts_[1];
+                if (!dg_->get_op_by_out_lt(scale_lt.id_).empty()) continue;
+                displace_args_.emplace(scale_lt.id_,
+                        displace_args_t {*op, 1, scale_lt,
+                                filling_type_t::fixed_setting,
+                                {user_set, "SDPA probs scale displacer"}});
+            }
+            break;
+        }
+
         // Here is how quantize filling work
         //
         // partition input (lt)

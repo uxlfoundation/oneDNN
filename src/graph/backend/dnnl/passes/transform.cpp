@@ -1483,6 +1483,23 @@ status_t fuse_dst_scales(std::shared_ptr<subgraph_t> &sg) {
             fusion_info_t fusion_info;
             base_op->set_attr<fusion_info_t>(op_attr::fusion_info, fusion_info);
         }
+        // Dst scales divide the result, so a quantization multiplier given as
+        // a reciprocal of the user scale must be applied as the user scale.
+        if (scale_op->num_inputs() > 1) {
+            auto scale_val = scale_op->get_input_value(1);
+            if (scale_val->has_producer()
+                    && is_reciprocal(&scale_val->get_producer())) {
+                auto &reciprocal_op = scale_val->get_producer();
+                scale_val->remove_consumer(*scale_op, 1);
+                scale_op->connect_input(1, reciprocal_op.get_input_value(0));
+                if (scale_val->get_consumers().empty()) {
+                    reciprocal_op.get_input_value(0)->remove_consumer(
+                            reciprocal_op, 0);
+                    rewriter.to_remove(reciprocal_op.shared_from_this());
+                }
+            }
+        }
+
         fusion_info_t fusion_info
                 = base_op->get_attr<fusion_info_t>(op_attr::fusion_info);
         fusion_info.set_runtime_scales(scale_op->shared_from_this(), false, 0);

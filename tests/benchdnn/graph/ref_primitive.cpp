@@ -42,9 +42,82 @@ DEFINE_REF_PRIM_HELPER_FUNCS(matmul);
 DEFINE_REF_PRIM_HELPER_FUNCS(pool);
 DEFINE_REF_PRIM_HELPER_FUNCS(prelu);
 DEFINE_REF_PRIM_HELPER_FUNCS(reduction);
-DEFINE_REF_PRIM_HELPER_FUNCS(reorder);
+// DEFINE_REF_PRIM_HELPER_FUNCS(reorder); // Has defined body below.
 DEFINE_REF_PRIM_HELPER_FUNCS(resampling);
 // DEFINE_REF_PRIM_HELPER_FUNCS(softmax); // Has defined body below.
+
+namespace reorder {
+
+// The library supports only common zero-points for reorder while Graph
+// (de-)quantization ops may carry per-channel or grouped ones. Such ops are
+// computed by the benchdnn reference directly.
+void init_memory_args_native(dnn_mem_map_t &mem_map, const base_prb_t *base_prb,
+        const graph::deserialized_op_t &, const engine_t &ref_eng) {
+    const auto *prb = ::reorder::prb_t::from(base_prb);
+
+    const auto append_mem
+            = [&](int exec_arg, dnnl_data_type_t dt, const std::string &tag,
+                      const dims_t &strides) {
+        benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> md;
+        DNN_SAFE_V(dnn_mem_t::init_md(
+                md, prb->ndims, prb->dims.data(), dt, tag, strides));
+        mem_map.emplace(exec_arg, dnn_mem_t(md, ref_eng, /* prefill = */ true));
+    };
+    append_mem(DNNL_ARG_FROM, prb->src_dt(), prb->stag, prb->strides[0]);
+    append_mem(DNNL_ARG_TO, prb->dst_dt(), prb->dtag, prb->strides[1]);
+
+    const auto append_attr_mem
+            = [&](int exec_arg, int arg, int mask, dnnl_data_type_t dt,
+                      const dims_t &groups) {
+        const dims_t dims = mask > 0
+                ? md2dims(mem_map.at(arg).md_, mask, false, groups)
+                : dims_t {1};
+        mem_map.emplace(exec_arg,
+                dnn_mem_t(static_cast<int>(dims.size()), dims.data(), dt,
+                        tag::abx, ref_eng, /* prefill = */ true));
+    };
+    for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
+        const auto &sc = prb->attr.scales;
+        if (!sc.is_def(arg)) {
+            const auto &e = sc.get(arg);
+            append_attr_mem(DNNL_ARG_ATTR_SCALES | arg, arg,
+                    sc.get_mask(arg, dnnl_reorder, prb->ndims), e.dt, e.groups);
+        }
+        const auto &zp = prb->attr.zero_points;
+        if (!zp.is_def(arg)) {
+            const auto &e = zp.get(arg);
+            append_attr_mem(DNNL_ARG_ATTR_ZERO_POINTS | arg, arg,
+                    zp.get_mask(arg, dnnl_reorder, prb->ndims), e.dt, e.groups);
+        }
+    }
+}
+
+int execute(const base_prb_t *base_prb, const args_t &args, res_t *res) {
+    // `::reorder::compute_ref` expects f32 dense memories for data.
+    const dnn_mem_t &src = args.find(DNNL_ARG_FROM);
+    dnn_mem_t src_f32_abx(src, dnnl_f32, tag::abx, src.engine());
+
+    dnn_mem_t &dst = const_cast<dnn_mem_t &>(args.find(DNNL_ARG_TO));
+    dnn_mem_t dst_f32_abx(dst, dnnl_f32, tag::abx, dst.engine());
+
+    args_t ref_args;
+    ref_args.set(DNNL_ARG_FROM, src_f32_abx);
+    ref_args.set(DNNL_ARG_TO, dst_f32_abx);
+    for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
+        for (int attr_arg : {DNNL_ARG_ATTR_SCALES, DNNL_ARG_ATTR_ZERO_POINTS}) {
+            const dnn_mem_t &mem = args.find(attr_arg | arg);
+            if (mem) ref_args.set(attr_arg | arg, mem);
+        }
+    }
+
+    ::reorder::compute_ref(base_prb, FLAG_FWD, ref_args, nullptr);
+
+    SAFE(dst.reorder(dst_f32_abx, res), WARN);
+
+    res->state = EXECUTED;
+    return OK;
+}
+} // namespace reorder
 
 namespace softmax {
 

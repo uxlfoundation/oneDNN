@@ -3497,15 +3497,12 @@ status_t reorder_canonicalization(std::shared_ptr<subgraph_t> &sg) {
             return dt == graph::data_type::s4 || dt == graph::data_type::u4;
         };
 
-        const bool is_per_group = utils::has_group_shape(cur_op.get());
-
-        if (is_per_channel && !is_per_group) {
+        if (is_per_channel) {
             VCHECK_TRANSFORM((!(cur_op->has_attr(op_attr::with_runtime_src_zps)
                                      || cur_op->has_attr(
                                              op_attr::with_runtime_dst_zps))),
                     status::unimplemented,
-                    "Reorder primitive does not support zero points for "
-                    "per-channel quantization");
+                    "Reorder primitive supports only common zero points");
         }
 
         // check runtime src_zps and add typecast if necessary

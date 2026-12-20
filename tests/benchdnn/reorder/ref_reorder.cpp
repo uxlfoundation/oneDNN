@@ -56,8 +56,11 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
                       DNNL_ARG_SRC, dnnl_reorder, src.ndims())
             : 0;
     const auto &src_zp_groups = prb->attr.zero_points.get(DNNL_ARG_SRC).groups;
-    assert(IMPLICATION(has_dst_zp, dst_zps.nelems() == 1));
-    const int dst_zero_point = has_dst_zp ? dst_zps.get_elem(0) : 0;
+    const int dst_zp_mask = has_dst_zp
+            ? prb->attr.zero_points.get_mask(
+                      DNNL_ARG_DST, dnnl_reorder, dst.ndims())
+            : 0;
+    const auto &dst_zp_groups = prb->attr.zero_points.get(DNNL_ARG_DST).groups;
 
     float beta = 0;
     const auto &po = prb->attr.post_ops;
@@ -79,6 +82,12 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
             const auto src_zp_idx
                     = src.get_idx(idx, src_zp_mask, src.ndims(), src_zp_groups);
             src_zp = src_zps.get_elem(src_zp_idx);
+        }
+        int dst_zero_point = 0;
+        if (has_dst_zp) {
+            const auto dst_zp_idx
+                    = dst.get_idx(idx, dst_zp_mask, dst.ndims(), dst_zp_groups);
+            dst_zero_point = dst_zps.get_elem(dst_zp_idx);
         }
         float s = src.get_f32_elem(idx) - src_zp;
         float d = 0;

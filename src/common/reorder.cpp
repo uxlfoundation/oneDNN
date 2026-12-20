@@ -179,6 +179,15 @@ status_t reorder_desc_init(reorder_desc_t *reorder_desc,
                 VERBOSE_UNSUPPORTED_SCALES_CFG);
     }
 
+    // Check zero points
+    // Non-common zero-points are a weights decompression feature which belongs
+    // to computational primitives, e.g. matmul, not to a reorder.
+    for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
+        VCHECK_REORDER_UNIMPL(IMPLICATION(!zero_points.has_default_values(arg),
+                                      zero_points.get_mask(arg) == 0),
+                VERBOSE_UNSUPPORTED_ZP_CFG);
+    }
+
     *reorder_desc = desc;
     return status::success;
 }

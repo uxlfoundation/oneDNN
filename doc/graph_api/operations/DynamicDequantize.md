@@ -100,3 +100,9 @@ DynamicDequantize operation supports the following data type combinations.
 | f8_e5m2 | f16, bf16, f32 | f16, bf16, f32 | N/A |
 
 It's expected that the data types of scales and dst should be the same.
+
+## Implementation Notes
+
+Per-channel, per-group, or mask-based `zps` are supported only when the
+operation is fused into a computational operation. A partition containing a
+standalone DynamicDequantize operation with such `zps` fails to compile.

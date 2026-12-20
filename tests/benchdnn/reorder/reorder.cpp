@@ -246,6 +246,16 @@ void prb_t::skip_unimplemented(res_t *res) const {
         res->reason = reason_t::skip_not_supported;
         return;
     }
+
+    // The library supports only common zero-points for reorder, while Graph
+    // relies on non-common ones for (de-)quantization reference.
+    for (int arg : {DNNL_ARG_SRC, DNNL_ARG_DST}) {
+        if (prb->attr.zero_points.is_def(arg)) continue;
+        if (prb->attr.zero_points.get_mask(arg, dnnl_reorder, prb->ndims) == 0)
+            continue;
+        res->state = DEFERRED;
+        return;
+    }
 }
 
 void prb_t::skip_invalid(res_t *res) const {

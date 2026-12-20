@@ -2122,19 +2122,16 @@ bool get_reorder_attrs(const deserialized_op_t &base_op_ref,
         // zps is optional for DynamicDequantize/DynamicQuantize, default is
         // symmetric quantization
         if (base_op_ref.in_lts_.size() == 3) {
-            if (is_per_group) {
-                auto zp_dt = static_cast<dnnl_data_type_t>(
-                        base_op_ref.in_lts_[2].get_data_type());
-                attr_t::zero_points_t::entry_t zp_entry(
-                        attr_t::COMMON, 0, zp_dt, groups);
-                if (mask != 0) {
-                    zp_entry.mask = mask;
-                    zp_entry.mask_input = attr_t::mask_input_t::mask;
-                }
-                zp.set(arg, zp_entry);
-            } else {
-                zp.set(arg, attr_t::policy_t::COMMON, 1);
+            auto zp_dt = static_cast<dnnl_data_type_t>(
+                    base_op_ref.in_lts_[2].get_data_type());
+            // Dummy value (1) ensures is_def() returns false for memory alloc.
+            attr_t::zero_points_t::entry_t zp_entry(
+                    attr_t::COMMON, is_per_group ? 0 : 1, zp_dt, groups);
+            if (mask != 0) {
+                zp_entry.mask = mask;
+                zp_entry.mask_input = attr_t::mask_input_t::mask;
             }
+            zp.set(arg, zp_entry);
         }
     }
     return true;

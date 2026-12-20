@@ -713,8 +713,15 @@ int partition_data_displacer_t::displace_input_data(size_t lt_id,
         const bool mds_are_fp8
                 = is_fp8_dt(mem_replace.dt()) && mem_replace.dt() == mem.dt();
         if (mds_are_int8 || mds_are_fp8) {
+            // Filled values carry no layout semantics, so `mem_replace` is
+            // reinterpreted as a dense buffer of `mem` dims. Taking `mem`
+            // strides would read beyond the buffer for non-dense `mem`.
+            benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> new_replace_md;
+            DNN_SAFE(dnn_mem_t::init_md(new_replace_md, mem.ndims(), mem.dims(),
+                             mem.dt(), tag::abx),
+                    WARN);
             dnnl_memory_desc_destroy(mem_replace.md_);
-            dnnl_memory_desc_clone(&mem_replace.md_, mem.md_);
+            dnnl_memory_desc_clone(&mem_replace.md_, new_replace_md);
             SAFE(mem.reorder(mem_replace, res), WARN);
             break;
         }

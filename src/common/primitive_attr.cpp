@@ -449,9 +449,11 @@ status_t post_ops_t::entry_t::validate_binary(
     return status::success;
 }
 
-status_t post_ops_t::validate_binary(
-        engine_kind_t engine_kind, const memory_desc_t *dst_md) const {
+status_t post_ops_t::validate_binary(engine_kind_t engine_kind,
+        const memory_desc_t *dst_md, bool allow_ternary) const {
     for (const auto &e : entry_) {
+        VCHECK_ATTR(IMPLICATION(e.is_binary_with_ternary_op(), allow_ternary),
+                VERBOSE_INVALID_TERNARY_POSTOP);
         CHECK(e.validate_binary(engine_kind, dst_md));
     }
 

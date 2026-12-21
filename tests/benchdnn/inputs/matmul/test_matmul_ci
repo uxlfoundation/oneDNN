@@ -10,3 +10,9 @@
 # When a generator support must be expanded, leave a TODO note.
 
 --batch=harness_matmul_decompression_u3
+
+# Ternary post-ops with src2 (cond) broadcast
+# TODO: integrate into generator once numeric masks are supported
+--reset --dt=f32,bf16 --attr-post-ops=select:f32:8,select:f32:12
+1x16x32x256:1x16x256x33n"sdpa_cond_bcast"
+1x16x32x257:1x16x257x33n"sdpa_cond_bcast_tail"

@@ -147,6 +147,39 @@ dims_t get_padded_strides(const dims_t &dims, dims_t strides) {
     return strides;
 }
 
+// A driver may extend a graph tensor with unit dims. They get a zero stride
+// that fits any layout of the other dims, and no stride when the graph tensor
+// is dense so that the tag defines the layout.
+void insert_unit_dim_strides(dims_t &strides, size_t pos, size_t count = 1) {
+    if (strides.empty()) return;
+    strides.insert(strides.begin() + pos, count, 0);
+}
+
+bool get_driver_strides_by_idx(const deserialized_op_t &base_op_ref,
+        dims_t &strides, int idx = 0, bool from_output = false) {
+    const auto &lt = from_output ? base_op_ref.out_lts_[idx]
+                                 : base_op_ref.in_lts_[idx];
+    dims_t dims = lt.shape_;
+    dims_t lt_strides = lt.stride_;
+    if (base_op_ref.has_NXC_format()) change_format_to_ncx(dims, lt_strides);
+    strides = get_padded_strides(dims, std::move(lt_strides));
+    return true;
+}
+
+bool get_driver_strides(const deserialized_op_t &base_op_ref,
+        dims_t &src_strides, dims_t &dst_strides) {
+    return get_driver_strides_by_idx(base_op_ref, src_strides)
+            && get_driver_strides_by_idx(base_op_ref, dst_strides, 0, true);
+}
+
+// Backward drivers share a stride slot between tensors, e.g. `src` and
+// `diff_src`, which graph may lay out differently, so only forward is covered.
+bool get_driver_fwd_strides(const deserialized_op_t &base_op_ref, dir_t dir,
+        dims_t &src_strides, dims_t &dst_strides) {
+    if (!(dir & FLAG_FWD)) return true;
+    return get_driver_strides(base_op_ref, src_strides, dst_strides);
+}
+
 bool get_driver_tag(const deserialized_op_t &base_op_ref, std::string &tag,
         bool from_output = false) {
     return get_driver_tag_by_idx(base_op_ref, tag, 0, from_output);
@@ -504,6 +537,11 @@ bool get_bnorm_flag(
     DNN_GRAPH_CHECK_SETTINGS(
             get_driver_tag(base_op_ref, op_setting.tag.front()), res);
     DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_fwd_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[0],
+                    op_setting.strides.front()[1]),
+            res);
+    DNN_GRAPH_CHECK_SETTINGS(
             bnorm::get_bnorm_flag(base_op_ref, op_setting.flags.front()), res);
     DNN_GRAPH_CHECK_SETTINGS(
             get_graph_attr(base_op_ref, op_setting.fpmath_mode.front()), res);
@@ -694,12 +732,13 @@ bool get_conv_dt(const deserialized_op_t &base_op_ref,
     return true;
 }
 
-bool get_conv_wtag(const deserialized_op_t &base_op_ref, std::string &tag) {
+// Brings graph weights to the driver `[g]OIX` order.
+bool get_conv_wei_shape_and_strides(const deserialized_op_t &base_op_ref,
+        logical_tensor::dims &shape, logical_tensor::dims &strides) {
     std::string weights_format {};
     if (!base_op_ref.get_attr_string(weights_format, "weights_format"))
         return false;
 
-    logical_tensor::dims strides {}, shape {};
     if (base_op_ref.kind_ == "ConvolutionBackwardWeights") {
         strides = base_op_ref.out_lts_[0].stride_;
         shape = base_op_ref.out_lts_[0].shape_;
@@ -729,8 +768,25 @@ bool get_conv_wtag(const deserialized_op_t &base_op_ref, std::string &tag) {
         shape[1] = shape_oc / groups; // GOIX
         strides.insert(strides.begin(), stride_oc * shape_oc / groups); // GOIX
     }
-    tag = strides2memory_tag(shape, strides, true);
+    return true;
+}
 
+bool get_conv_wtag(const deserialized_op_t &base_op_ref, std::string &tag) {
+    logical_tensor::dims shape, strides;
+    if (!get_conv_wei_shape_and_strides(base_op_ref, shape, strides))
+        return false;
+    tag = strides2memory_tag(shape, strides, true);
+    return true;
+}
+
+// `weights` and `diff_weights` share a stride slot, so only forward is covered.
+bool get_conv_wei_strides(
+        const deserialized_op_t &base_op_ref, dir_t dir, dims_t &wei_strides) {
+    if (!(dir & FLAG_FWD)) return true;
+    logical_tensor::dims shape, strides;
+    if (!get_conv_wei_shape_and_strides(base_op_ref, shape, strides))
+        return false;
+    wei_strides = get_padded_strides(shape, std::move(strides));
     return true;
 }
 
@@ -778,6 +834,15 @@ bool get_conv_stag_and_dtag(
             conv::get_conv_stag_and_dtag(base_op_ref, op_setting), res);
     DNN_GRAPH_CHECK_SETTINGS(
             conv::get_conv_wtag(base_op_ref, op_setting.wtag.front()), res);
+    DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_fwd_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[STRIDES_SRC],
+                    op_setting.strides.front()[STRIDES_DST]),
+            res);
+    DNN_GRAPH_CHECK_SETTINGS(
+            conv::get_conv_wei_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[STRIDES_WEI]),
+            res);
     DNN_GRAPH_CHECK_SETTINGS(
             get_graph_attr(base_op_ref, op_setting.fpmath_mode.front()), res);
 
@@ -905,13 +970,14 @@ bool get_deconv_dt(const deserialized_op_t &base_op_ref,
     return true;
 }
 
-bool get_deconv_wtag(const deserialized_op_t &base_op_ref, std::string &tag) {
+// Brings graph weights to the driver `[g]OIX` order.
+bool get_deconv_wei_shape_and_strides(const deserialized_op_t &base_op_ref,
+        logical_tensor::dims &shape, logical_tensor::dims &strides) {
     std::string weights_format {};
     if (!base_op_ref.get_attr_string(weights_format, "weights_format"))
         return false;
     if (weights_format != "XOI" && weights_format != "IOX") return false;
 
-    logical_tensor::dims strides {}, shape {};
     if (base_op_ref.kind_ == "ConvTransposeBackwardWeights") {
         strides = base_op_ref.out_lts_[0].stride_;
         shape = base_op_ref.out_lts_[0].shape_;
@@ -945,8 +1011,25 @@ bool get_deconv_wtag(const deserialized_op_t &base_op_ref, std::string &tag) {
         shape[2] = shape_ic / groups; // GOIX
         strides.insert(strides.begin(), stride_ic * shape_ic / groups); // GOIX
     }
-    tag = strides2memory_tag(shape, strides, true);
+    return true;
+}
 
+bool get_deconv_wtag(const deserialized_op_t &base_op_ref, std::string &tag) {
+    logical_tensor::dims shape, strides;
+    if (!get_deconv_wei_shape_and_strides(base_op_ref, shape, strides))
+        return false;
+    tag = strides2memory_tag(shape, strides, true);
+    return true;
+}
+
+// `weights` and `diff_weights` share a stride slot, so only forward is covered.
+bool get_deconv_wei_strides(
+        const deserialized_op_t &base_op_ref, dir_t dir, dims_t &wei_strides) {
+    if (!(dir & FLAG_FWD)) return true;
+    logical_tensor::dims shape, strides;
+    if (!get_deconv_wei_shape_and_strides(base_op_ref, shape, strides))
+        return false;
+    wei_strides = get_padded_strides(shape, std::move(strides));
     return true;
 }
 
@@ -970,6 +1053,15 @@ bool get_deconv_wtag(const deserialized_op_t &base_op_ref, std::string &tag) {
             res);
     DNN_GRAPH_CHECK_SETTINGS(
             deconv::get_deconv_wtag(base_op_ref, op_setting.wtag.front()), res);
+    DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_fwd_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[STRIDES_SRC],
+                    op_setting.strides.front()[STRIDES_DST]),
+            res);
+    DNN_GRAPH_CHECK_SETTINGS(
+            deconv::get_deconv_wei_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[STRIDES_WEI]),
+            res);
     DNN_GRAPH_CHECK_SETTINGS(
             get_graph_attr(base_op_ref, op_setting.fpmath_mode.front()), res);
 
@@ -1131,6 +1223,11 @@ bool get_eltwise_beta(const deserialized_op_t &base_op_ref, float &beta) {
     DNN_GRAPH_CHECK_SETTINGS(
             get_driver_tag(base_op_ref, op_setting.tag.front()), res);
     DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_fwd_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[0],
+                    op_setting.strides.front()[1]),
+            res);
+    DNN_GRAPH_CHECK_SETTINGS(
             eltwise::get_eltwise_alg(base_op_ref, op_setting.alg.front()), res);
 
     DNN_GRAPH_CHECK_SETTINGS(
@@ -1265,6 +1362,11 @@ bool get_gnorm_stag_and_dtag(const deserialized_op_t &base_op_ref,
     DNN_GRAPH_CHECK_SETTINGS(
             gnorm::get_gnorm_stag_and_dtag(base_op_ref, op_setting.tag), res);
     DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_fwd_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[0],
+                    op_setting.strides.front()[1]),
+            res);
+    DNN_GRAPH_CHECK_SETTINGS(
             gnorm::get_gnorm_flags(base_op_ref, op_setting.flags.front()), res);
     DNN_GRAPH_CHECK_SETTINGS(
             get_graph_attr(base_op_ref, op_setting.fpmath_mode.front()), res);
@@ -1390,6 +1492,11 @@ bool get_lnorm_flags(
             get_driver_tag(base_op_ref, op_setting.tag[0].front()), res);
     DNN_GRAPH_CHECK_SETTINGS(
             get_driver_tag(base_op_ref, op_setting.tag[0].back(), true), res);
+    DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_fwd_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[0],
+                    op_setting.strides.front()[1]),
+            res);
     DNN_GRAPH_CHECK_SETTINGS(
             lnorm::get_lnorm_flags(base_op_ref, op_setting.flags.front()), res);
     DNN_GRAPH_CHECK_SETTINGS(
@@ -1801,6 +1908,11 @@ bool get_pool_alg(const deserialized_op_t &base_op_ref, ::pool::alg_t &alg) {
             pool::get_pool_dt(base_op_ref, op_setting.dt.front()), res);
     DNN_GRAPH_CHECK_SETTINGS(
             get_driver_tag(base_op_ref, op_setting.tag.front()), res);
+    DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_fwd_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[0],
+                    op_setting.strides.front()[1]),
+            res);
 
     return op_setting;
 }
@@ -1865,6 +1977,29 @@ bool get_prelu_sdt(const deserialized_op_t &base_op_ref,
     return true;
 }
 
+// Unit dims are inserted at the same positions as in `get_prelu_prb_vdims`.
+bool get_prelu_wei_strides(
+        const deserialized_op_t &base_op_ref, dir_t dir, dims_t &wei_strides) {
+    if (!(dir & FLAG_FWD)) return true;
+    const auto &wei_lt = base_op_ref.in_lts_[1];
+    const size_t ndims = base_op_ref.in_lts_[0].shape_.size();
+    const size_t wei_ndims = wei_lt.shape_.size();
+    const bool is_nxc = base_op_ref.has_NXC_format();
+
+    dims_t strides = get_padded_strides(wei_lt.shape_, wei_lt.stride_);
+    if (ndims > wei_ndims) {
+        if (wei_ndims > 1 || is_nxc) {
+            insert_unit_dim_strides(strides, 0, ndims - wei_ndims);
+        } else {
+            insert_unit_dim_strides(strides, 0);
+            insert_unit_dim_strides(strides, 2, ndims - 2);
+        }
+    }
+    if (is_nxc) change_format_to_ncx(strides);
+    wei_strides = std::move(strides);
+    return true;
+}
+
 bool get_prelu_stag(
         const deserialized_op_t &base_op_ref, ::prelu::settings_t &op_setting) {
     std::string tag0, tag1;
@@ -1887,6 +2022,15 @@ bool get_prelu_stag(
     DNN_GRAPH_CHECK_SETTINGS(
             prelu::get_prelu_stag(base_op_ref, op_setting), res);
     DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_fwd_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[STRIDES_SRC],
+                    op_setting.strides.front()[STRIDES_DST]),
+            res);
+    DNN_GRAPH_CHECK_SETTINGS(
+            prelu::get_prelu_wei_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[STRIDES_WEI]),
+            res);
+    DNN_GRAPH_CHECK_SETTINGS(
             get_graph_attr(base_op_ref, op_setting.fpmath_mode.front()), res);
 
     return op_setting;
@@ -1896,13 +2040,11 @@ bool get_prelu_stag(
 
 namespace reduction {
 
-bool get_reduction_prb_vdims(
-        const deserialized_op_t &base_op_ref, prb_vdims_t &prb_vdims) {
-    const auto &src_dims = base_op_ref.in_lts_[0].shape_;
-    auto dst_dims = base_op_ref.out_lts_[0].shape_;
-
-    std::vector<int64_t> axes {};
-    int64_t ndims = src_dims.size();
+// Returns the sorted non-negative axes missing in the graph `dst`, which is
+// empty with `keep_dims=true`.
+bool get_reduction_squeezed_axes(
+        const deserialized_op_t &base_op_ref, std::vector<int64_t> &axes) {
+    const int64_t ndims = base_op_ref.in_lts_[0].shape_.size();
     base_op_ref.get_attr_s64_vector(axes, "axes");
     // -ndims <= axis <= ndims-1
     for (size_t i = 0; i < axes.size(); i++) {
@@ -1913,16 +2055,37 @@ bool get_reduction_prb_vdims(
 
     bool keep_dims = false;
     base_op_ref.get_attr_bool(keep_dims, "keep_dims");
-    // unsequeeze dst dims for primitive
-    if (!keep_dims) {
+    if (keep_dims)
+        axes.clear();
+    else
         std::sort(axes.begin(), axes.end());
-        for (const auto &axis : axes) {
-            dst_dims.insert(dst_dims.begin() + axis, 1);
-        }
+    return true;
+}
+
+bool get_reduction_prb_vdims(
+        const deserialized_op_t &base_op_ref, prb_vdims_t &prb_vdims) {
+    const auto &src_dims = base_op_ref.in_lts_[0].shape_;
+    auto dst_dims = base_op_ref.out_lts_[0].shape_;
+
+    std::vector<int64_t> axes;
+    if (!get_reduction_squeezed_axes(base_op_ref, axes)) return false;
+    // unsequeeze dst dims for primitive
+    for (const auto &axis : axes) {
+        dst_dims.insert(dst_dims.begin() + axis, 1);
     }
 
     prb_vdims.vdims = {src_dims, dst_dims};
     prb_vdims.ndims = static_cast<int>(src_dims.size());
+    return true;
+}
+
+bool get_reduction_strides(
+        const deserialized_op_t &base_op_ref, vdims_t &strides) {
+    if (!get_driver_strides(base_op_ref, strides[0], strides[1])) return false;
+    std::vector<int64_t> axes;
+    if (!get_reduction_squeezed_axes(base_op_ref, axes)) return false;
+    for (const auto &axis : axes)
+        insert_unit_dim_strides(strides[1], axis);
     return true;
 }
 
@@ -1967,6 +2130,9 @@ bool get_reduction_p(const deserialized_op_t &base_op_ref, float &p) {
     DNN_GRAPH_CHECK_SETTINGS(
             get_driver_stag_and_dtag(base_op_ref, op_setting.stag.front(),
                     op_setting.dtag.front()),
+            res);
+    DNN_GRAPH_CHECK_SETTINGS(reduction::get_reduction_strides(
+                                     base_op_ref, op_setting.strides.front()),
             res);
     DNN_GRAPH_CHECK_SETTINGS(
             reduction::get_reduction_alg(base_op_ref, op_setting.alg.front()),
@@ -2150,6 +2316,10 @@ bool get_reorder_attrs(const deserialized_op_t &base_op_ref,
             reorder::get_reorder_stag_and_dtag(base_op_ref,
                     op_setting.stag.front(), op_setting.dtag.front()),
             res);
+    DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_strides(base_op_ref, op_setting.strides.front()[0],
+                    op_setting.strides.front()[1]),
+            res);
 
     if (op_kind == "Dequantize" || op_kind == "Quantize"
             || op_kind == "DynamicDequantize" || op_kind == "DynamicQuantize") {
@@ -2246,6 +2416,11 @@ bool get_resampling_alg(
     DNN_GRAPH_CHECK_SETTINGS(
             get_driver_tag(base_op_ref, op_setting.tag.front()), res);
     DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_fwd_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[0],
+                    op_setting.strides.front()[1]),
+            res);
+    DNN_GRAPH_CHECK_SETTINGS(
             resampling::get_resampling_alg(base_op_ref, op_setting.alg.front()),
             res);
 
@@ -2327,6 +2502,11 @@ bool get_softmax_alg(
             softmax::get_softmax_sdt_and_ddt(base_op_ref, op_setting), res);
     DNN_GRAPH_CHECK_SETTINGS(
             softmax::get_softmax_stag_and_dtag(base_op_ref, op_setting), res);
+    DNN_GRAPH_CHECK_SETTINGS(
+            get_driver_fwd_strides(base_op_ref, op_setting.dir.front(),
+                    op_setting.strides.front()[0],
+                    op_setting.strides.front()[1]),
+            res);
     DNN_GRAPH_CHECK_SETTINGS(
             softmax::get_softmax_alg(base_op_ref, op_setting.alg.front()), res);
     DNN_GRAPH_CHECK_SETTINGS(

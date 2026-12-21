@@ -708,6 +708,7 @@ dnnl::graph::logical_tensor::dims memory_tag2strides(
 }
 
 void change_format_to_ncx(dims_t &dims) {
+    if (dims.empty()) return;
     // change format from nxc to ncx
     const auto ndims = static_cast<int>(dims.size());
     dims.insert(dims.begin() + 1, dims[ndims - 1]);

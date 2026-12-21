@@ -32,10 +32,6 @@ namespace impl {
 namespace cpu {
 namespace x64 {
 
-// brgemm_sdpa_fwd_t computes SDPA with a softmax over the complete key axis:
-// each query tile covers all keys before softmax (f32/f16/bf16). The compute
-// is implemented as free functions (namespace sdpa_full_softmax) operating on
-// the pd's conf and the primitive's kernels.
 struct brgemm_sdpa_fwd_t : public primitive_t {
     struct pd_t : public sdpa_fwd_pd_t {
         using sdpa_fwd_pd_t::sdpa_fwd_pd_t;
@@ -44,14 +40,12 @@ struct brgemm_sdpa_fwd_t : public primitive_t {
 
         status_t init(const engine_t *engine);
 
-        const sdpa_full_softmax_conf_t &full_softmax_conf() const {
-            return full_conf_;
-        }
+        const sdpa_impl::sdpa_conf_t &conf() const { return conf_; }
 
     private:
         friend struct brgemm_sdpa_fwd_t;
 
-        sdpa_full_softmax_conf_t full_conf_;
+        sdpa_impl::sdpa_conf_t conf_;
     };
 
     brgemm_sdpa_fwd_t(const pd_t *apd) : primitive_t(apd) {}
@@ -65,8 +59,7 @@ private:
         return static_cast<const pd_t *>(primitive_t::pd().get());
     }
 
-    // Compute state owned by the primitive, built in init() from the pd's conf.
-    sdpa_full_softmax_kernels_t full_kernels_;
+    sdpa_impl::sdpa_kernels_t kernels_;
 };
 
 } // namespace x64

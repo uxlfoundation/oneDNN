@@ -28,6 +28,8 @@ namespace impl {
 namespace cpu {
 namespace x64 {
 
+using namespace sdpa_impl;
+
 DEFINE_PD_CREATE(brgemm_sdpa_fwd_t::pd_t)
 
 status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
@@ -146,10 +148,10 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
 
     auto scratchpad = scratchpad_registry().registrar();
 
-    VDISPATCH_SDPA_SC(sdpa_full_softmax::configure(*this, full_conf_),
-            "sdpa_full_softmax configuration failed");
+    VDISPATCH_SDPA_SC(
+            sdpa_impl::configure(*this, conf_), "sdpa configuration failed");
     scratchpad.book(memory_tracking::names::key_sdpa_brgemm_buffer,
-            full_conf_.scratch_total(), 1, 64);
+            conf_.scratch_total(), 1, 64);
 
     return status::success;
 }
@@ -157,8 +159,7 @@ status_t brgemm_sdpa_fwd_t::pd_t::init(const engine_t *engine) {
 status_t brgemm_sdpa_fwd_t::init(engine_t *engine) {
     const auto isa_for_ir = mayiuse(avx512_core) ? avx512_core : avx2;
 
-    return sdpa_full_softmax::create_kernels(isa_for_ir, *pd(),
-            pd()->full_softmax_conf(), engine, full_kernels_);
+    return create_kernels(isa_for_ir, *pd(), pd()->conf(), engine, kernels_);
 }
 
 namespace {
@@ -215,7 +216,7 @@ status_t brgemm_sdpa_fwd_t::execute(const exec_ctx_t &ctx) const {
         CHECK(get_scalar_value(ctx, *pd(), DNNL_ARG_ATTN_MASK_FILL, fill_val));
     }
 
-    sdpa_full_softmax_run_args_t args;
+    sdpa_run_args_t args;
     args.q = static_cast<const char *>(q);
     args.k = static_cast<const char *>(k);
     args.v = static_cast<const char *>(v);
@@ -224,8 +225,7 @@ status_t brgemm_sdpa_fwd_t::execute(const exec_ctx_t &ctx) const {
     args.scratch = scratch;
     args.scale = scale_val;
     args.fill = fill_val;
-    return sdpa_full_softmax::execute(
-            *pd(), pd()->full_softmax_conf(), full_kernels_, args);
+    return sdpa_impl::execute(*pd(), pd()->conf(), kernels_, args);
 }
 
 } // namespace x64

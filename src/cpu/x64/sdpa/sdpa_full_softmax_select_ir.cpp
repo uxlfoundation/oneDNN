@@ -14,11 +14,6 @@
 * limitations under the License.
 *******************************************************************************/
 
-// Select-mask pre-pass kernel for the full-softmax CPU SDPA. The IR builder and
-// the concrete jit_generator_t kernel live here (compiled into libdnnl); the
-// header exposes only a factory function, mirroring the brgemm IR kernels
-// (brgemm_ir.cpp). See sdpa_full_softmax_select_ir.hpp for the argument struct.
-
 #include "cpu/x64/sdpa/sdpa_full_softmax_select_ir.hpp"
 
 #if DNNL_X64
@@ -32,7 +27,7 @@ namespace dnnl {
 namespace impl {
 namespace cpu {
 namespace x64 {
-namespace sdpa_full_softmax_select_ir {
+namespace sdpa_impl {
 
 namespace {
 
@@ -140,16 +135,14 @@ class select_ir_kernel_t : public jit_generator_t {
 public:
     select_ir_kernel_t(cpu_isa_t isa, dim_t w, bool invert_select,
             dim_t scores_row_stride, dim_t cond_row_stride)
-        : jit_generator_t("sdpa_full_softmax_select_ir", isa)
+        : jit_generator_t("sdpa_select_ir", isa)
         , isa_(isa)
         , w_(w)
         , scores_row_stride_(scores_row_stride)
         , cond_row_stride_(cond_row_stride)
         , invert_select_(invert_select) {}
 
-    const char *name() const override {
-        return "sdpa_full_softmax_select_ir_kernel";
-    }
+    const char *name() const override { return "sdpa_select_ir_kernel"; }
     const char *source_file() const override { return __FILE__; }
 
 protected:
@@ -175,7 +168,7 @@ jit_generator_t *create_select_ir_kernel(cpu_isa_t isa, dim_t w,
             isa, w, invert_select, scores_row_stride, cond_row_stride);
 }
 
-} // namespace sdpa_full_softmax_select_ir
+} // namespace sdpa_impl
 } // namespace x64
 } // namespace cpu
 } // namespace impl

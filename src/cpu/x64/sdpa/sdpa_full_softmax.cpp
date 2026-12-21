@@ -46,12 +46,13 @@ namespace dnnl {
 namespace impl {
 namespace cpu {
 namespace x64 {
+namespace sdpa_impl {
 
 namespace {
 
 using mm2_output_t = sdpa_mm2_output_t;
-using schedule_t = sdpa_full_softmax_schedule_t;
-using kv_packing_t = sdpa_full_softmax_kv_packing_t;
+using schedule_t = sdpa_schedule_t;
+using kv_packing_t = sdpa_kv_packing_t;
 using b_packer_t = sdpa_brgemm_copy::b_packer_t;
 
 // Data type of the mm1/mm2 BRGEMM inputs (f32/f16/bf16): Q, K, V and P. The
@@ -382,7 +383,7 @@ status_t finalize_brgemm_desc(
 }
 
 status_t build_mm1_brgemm_desc(brgemm_desc_t &brg, const sdpa_pd_t &pd,
-        const sdpa_full_softmax_conf_t &conf, dim_t M, dim_t N) {
+        const sdpa_conf_t &conf, dim_t M, dim_t N) {
     const sdpa_desc_t &desc = *pd.desc();
     CHECK(init_brgemm_desc(brg, mm_data_type(pd), /*beta=*/0.0f, M, N,
             desc.head_size(), conf.mm1_lda, conf.ldk, conf.ld_scores));
@@ -399,8 +400,7 @@ status_t build_mm1_brgemm_desc(brgemm_desc_t &brg, const sdpa_pd_t &pd,
 }
 
 status_t build_mm2_brgemm_desc(brgemm_desc_t &brg, const sdpa_pd_t &pd,
-        const sdpa_full_softmax_conf_t &conf, float beta, dim_t M, dim_t N,
-        dim_t K) {
+        const sdpa_conf_t &conf, float beta, dim_t M, dim_t N, dim_t K) {
     CHECK(init_brgemm_desc(brg, mm_data_type(pd), beta, M, N, K, conf.ld_prob,
             conf.ldv, conf.mm2_ldc));
 
@@ -436,9 +436,8 @@ status_t insert_brgemm_desc(brgemm_containers::brgemm_desc_container_t &descs,
     return status::success;
 }
 
-status_t build_brgemm_descs(const sdpa_pd_t &pd,
-        const sdpa_full_softmax_conf_t &conf,
-        sdpa_full_softmax_brgemm_t &brg_conf, size_t &max_wsp) {
+status_t build_brgemm_descs(const sdpa_pd_t &pd, const sdpa_conf_t &conf,
+        sdpa_brgemm_t &brg_conf, size_t &max_wsp) {
     brg_conf = {};
     // The descriptor container is shared across pd clones.
     brg_conf.descs
@@ -539,8 +538,7 @@ void init_mm1_post_ops(
     }
 }
 
-void init_score_and_prob_layout(
-        const sdpa_pd_t &pd, sdpa_full_softmax_conf_t &conf) {
+void init_score_and_prob_layout(const sdpa_pd_t &pd, sdpa_conf_t &conf) {
     // The additive mask injector uses score-tile offsets to address the mask.
     const dim_t seq_kv = pd.desc()->keys();
     conf.ld_scores
@@ -645,7 +643,7 @@ struct split_kv_chunks_t {
 // For single-query decode, check whether one BRGEMM call can process
 // multiple query heads as rows instead of making a separate call per head.
 bool can_stack_heads(const sdpa_desc_t &desc, dim_t query_heads_per_item,
-        const sdpa_full_softmax_conf_t &conf) {
+        const sdpa_conf_t &conf) {
     if (desc.queries() != 1 || query_heads_per_item == 1) return false;
 
     constexpr int head_dim = sdpa_pd_t::mask_h_index;
@@ -732,8 +730,7 @@ void try_shrink_brgemm_key_blocks_for_l2(const sdpa_desc_t &desc,
             [&](dim_t k) { return fits(v_block, k, pack_v); });
 }
 
-size_t score_and_prob_row_bytes(
-        const sdpa_full_softmax_conf_t &conf, data_type_t mm_dt) {
+size_t score_and_prob_row_bytes(const sdpa_conf_t &conf, data_type_t mm_dt) {
     const size_t prob_row_bytes = has_separate_prob_buffer(mm_dt)
             ? conf.ld_prob * types::data_type_size(mm_dt)
             : 0;
@@ -742,9 +739,9 @@ size_t score_and_prob_row_bytes(
 
 class schedule_plan_builder_t {
 public:
-    schedule_plan_builder_t(const sdpa_pd_t &pd,
-            const sdpa_full_softmax_conf_t &conf, const blocking_hw_t &hw,
-            data_type_t mm_dt, bool transpose_k, bool transpose_v);
+    schedule_plan_builder_t(const sdpa_pd_t &pd, const sdpa_conf_t &conf,
+            const blocking_hw_t &hw, data_type_t mm_dt, bool transpose_k,
+            bool transpose_v);
 
     schedule_plan_t build() const;
 
@@ -775,7 +772,7 @@ private:
     kv_blocking_t execution_blocks(dim_t qb, dim_t heads_per_item) const;
 
     const sdpa_pd_t &pd_;
-    const sdpa_full_softmax_conf_t &conf_;
+    const sdpa_conf_t &conf_;
     const blocking_hw_t &hw_;
     const data_type_t mm_dt_;
     const size_t score_row_bytes_;
@@ -784,8 +781,8 @@ private:
 };
 
 schedule_plan_builder_t::schedule_plan_builder_t(const sdpa_pd_t &pd,
-        const sdpa_full_softmax_conf_t &conf, const blocking_hw_t &hw,
-        data_type_t mm_dt, bool transpose_k, bool transpose_v)
+        const sdpa_conf_t &conf, const blocking_hw_t &hw, data_type_t mm_dt,
+        bool transpose_k, bool transpose_v)
     : pd_(pd)
     , conf_(conf)
     , hw_(hw)
@@ -1240,8 +1237,7 @@ kv_blocking_t schedule_plan_builder_t::execution_blocks(
     return blocks;
 }
 
-void resolve_brgemm_layout(
-        const sdpa_pd_t &pd, sdpa_full_softmax_conf_t &conf) {
+void resolve_brgemm_layout(const sdpa_pd_t &pd, sdpa_conf_t &conf) {
     constexpr int ndims = sdpa_pd_t::ndims;
     constexpr int row_dim = ndims - 2;
     constexpr int head_dim = sdpa_pd_t::mask_h_index;
@@ -1311,10 +1307,10 @@ size_t add_shared_buffer(size_t bytes, size_t &shared_offset) {
 }
 
 void layout_scratch(const sdpa_desc_t &desc, data_type_t mm_dt,
-        size_t max_brg_wsp, sdpa_full_softmax_conf_t &conf) {
+        size_t max_brg_wsp, sdpa_conf_t &conf) {
     const bool split_kv = conf.schedule == schedule_t::split_kv;
     const size_t mm_dt_size = types::data_type_size(mm_dt);
-    sdpa_full_softmax_thread_scratch_t ts;
+    sdpa_thread_scratch_t ts;
     ts.has_prob = has_separate_prob_buffer(mm_dt);
     // Fused schedules keep score, P and pv tiles for each head of the work
     // item in its thread's scratch. split_kv keeps these tiles in shared
@@ -1389,13 +1385,11 @@ void layout_scratch(const sdpa_desc_t &desc, data_type_t mm_dt,
 
 } // namespace
 
-sdpa_full_softmax_kernels_t::sdpa_full_softmax_kernels_t() = default;
-sdpa_full_softmax_kernels_t::~sdpa_full_softmax_kernels_t() = default;
+sdpa_kernels_t::sdpa_kernels_t() = default;
+sdpa_kernels_t::~sdpa_kernels_t() = default;
 
-namespace sdpa_full_softmax {
-
-status_t configure(const sdpa_pd_t &pd, sdpa_full_softmax_conf_t &conf) {
-    conf = sdpa_full_softmax_conf_t();
+status_t configure(const sdpa_pd_t &pd, sdpa_conf_t &conf) {
+    conf = sdpa_conf_t();
 
     constexpr int ndims = sdpa_pd_t::ndims;
     const sdpa_desc_t &desc = *pd.desc();
@@ -1465,8 +1459,7 @@ status_t configure(const sdpa_pd_t &pd, sdpa_full_softmax_conf_t &conf) {
 }
 
 status_t create_kernels(cpu_isa_t isa_for_ir, const sdpa_pd_t &pd,
-        const sdpa_full_softmax_conf_t &conf, engine_t *engine,
-        sdpa_full_softmax_kernels_t &kernels) {
+        const sdpa_conf_t &conf, engine_t *engine, sdpa_kernels_t &kernels) {
     constexpr int ndims = sdpa_pd_t::ndims;
     constexpr int row_dim = ndims - 2;
 
@@ -1591,12 +1584,11 @@ status_t create_kernels(cpu_isa_t isa_for_ir, const sdpa_pd_t &pd,
         const dim_t cond_row = cond_mdw.dims()[sdpa_pd_t::mask_q_index] == 1
                 ? 0
                 : cond_mdw.strides()[sdpa_pd_t::mask_q_index];
-        std::shared_ptr<jit_generator_t> k(
-                sdpa_full_softmax_select_ir::create_select_ir_kernel(isa_for_ir,
-                        /*wseq_kv=*/seq_kv,
-                        /*invert_select=*/desc.invert_select,
-                        /*scores_row_stride=*/conf.ld_scores,
-                        /*cond_row_stride=*/cond_row));
+        std::shared_ptr<jit_generator_t> k(create_select_ir_kernel(isa_for_ir,
+                /*wseq_kv=*/seq_kv,
+                /*invert_select=*/desc.invert_select,
+                /*scores_row_stride=*/conf.ld_scores,
+                /*cond_row_stride=*/cond_row));
         CHECK(k->create_kernel());
         kernels.select_kernel = std::move(k);
     }
@@ -1608,9 +1600,8 @@ namespace {
 
 // Inputs of one execute() call, shared by all of its tasks.
 struct exec_state_t {
-    exec_state_t(const sdpa_pd_t &pd, const sdpa_full_softmax_conf_t &conf,
-            const sdpa_full_softmax_kernels_t &kernels,
-            const sdpa_full_softmax_run_args_t &args)
+    exec_state_t(const sdpa_pd_t &pd, const sdpa_conf_t &conf,
+            const sdpa_kernels_t &kernels, const sdpa_run_args_t &args)
         : pd(pd)
         , desc(*pd.desc())
         , conf(conf)
@@ -1665,9 +1656,9 @@ struct exec_state_t {
 
     const sdpa_pd_t &pd;
     const sdpa_desc_t &desc;
-    const sdpa_full_softmax_conf_t &conf;
-    const sdpa_full_softmax_kernels_t &kernels;
-    const sdpa_full_softmax_run_args_t &args;
+    const sdpa_conf_t &conf;
+    const sdpa_kernels_t &kernels;
+    const sdpa_run_args_t &args;
     const memory_desc_wrapper out_d;
     const data_type_t mm_dt;
     const size_t mm_dt_sz;
@@ -1773,7 +1764,7 @@ void softmax_rows(const exec_state_t &st, float *scores, char *prob,
         const uint8_t *cond, dim_t n_rows) {
     const auto &conf = st.conf;
     if (cond) {
-        sdpa_full_softmax_select_ir::select_row_args_t sa;
+        select_row_args_t sa;
         sa.scores = scores;
         sa.cond = cond;
         sa.fill = &st.args.fill;
@@ -1999,7 +1990,7 @@ private:
     }
 
     const exec_state_t &st_;
-    const sdpa_full_softmax_conf_t &conf_;
+    const sdpa_conf_t &conf_;
     thread_state_t &thread_state_;
     const dim_t batch_idx_, kv_head_idx_;
     // Query rows of each head, and whether they form the query tail block.
@@ -2198,9 +2189,8 @@ void execute_split_kv(const exec_state_t &st) {
 
 } // namespace
 
-status_t execute(const sdpa_pd_t &pd, const sdpa_full_softmax_conf_t &conf,
-        const sdpa_full_softmax_kernels_t &kernels,
-        const sdpa_full_softmax_run_args_t &args) {
+status_t execute(const sdpa_pd_t &pd, const sdpa_conf_t &conf,
+        const sdpa_kernels_t &kernels, const sdpa_run_args_t &args) {
     const exec_state_t st(pd, conf, kernels, args);
     if (conf.kv_packing == kv_packing_t::ahead) pack_kv_ahead(st);
     if (conf.schedule == schedule_t::split_kv)
@@ -2210,7 +2200,7 @@ status_t execute(const sdpa_pd_t &pd, const sdpa_full_softmax_conf_t &conf,
     return status::success;
 }
 
-} // namespace sdpa_full_softmax
+} // namespace sdpa_impl
 
 } // namespace x64
 } // namespace cpu

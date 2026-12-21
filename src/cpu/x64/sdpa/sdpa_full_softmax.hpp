@@ -45,15 +45,17 @@ struct jit_softmax_kernel_base_t;
 } // namespace softmax_impl
 
 // -----------------------------------------------------------------------------
-// SDPA with softmax over the complete key axis (x64):
+// SDPA with softmax over the complete key axis:
 //   scores = Q*K^T ; P = softmax(scale*scores [+ select-mask], over seq_kv)
 //   out = P*V
 // Block over seq_q into q_block tiles. Each tile computes scores for all seq_kv
 // keys, then applies softmax over that axis using the JIT softmax kernel.
 // Parallelize over batch x query heads (one head or one KV-head group per work
-// item, see sdpa_full_softmax_schedule_t) x query-tiles, and with split_kv
-// also over seq_kv chunks.
+// item, see sdpa_schedule_t) x query-tiles, and with split_kv also over seq_kv
+// chunks.
 // -----------------------------------------------------------------------------
+
+namespace sdpa_impl {
 
 // One mm1 (QK^T) post-op in chain order, folded into the BRGEMM store: binary
 // entries apply their algorithm to an RHS; eltwise entries apply an activation.
@@ -79,16 +81,16 @@ struct sdpa_mm1_post_op_t {
 // as separate parallel phases: mm1 and mm2 split seq_kv into chunks, the
 // softmax processes complete score rows, and the mm2 results of the chunks are
 // summed. configure() selects the schedule.
-enum class sdpa_full_softmax_schedule_t { per_head, kv_head_group, split_kv };
+enum class sdpa_schedule_t { per_head, kv_head_group, split_kv };
 
 // Where K and V are packed when BRGEMM needs them packed. ahead: whole tensors
 // are packed into shared scratch before the main loop. per_tile: a work item
 // packs each tile into its own scratch right before using it.
-enum class sdpa_full_softmax_kv_packing_t { ahead, per_tile };
+enum class sdpa_kv_packing_t { ahead, per_tile };
 
 // Runtime pointers / scalars, resolved per execute call. The buffers are laid
 // out as described by the pd's memory descriptors.
-struct sdpa_full_softmax_run_args_t {
+struct sdpa_run_args_t {
     const char *q = nullptr;
     const char *k = nullptr;
     const char *v = nullptr;
@@ -111,7 +113,7 @@ struct tensor_copy_desc_t {
 
 // Layout of the tile buffers in one thread's scratch block. The score tiles
 // start at offset 0; unused areas have zero size.
-struct sdpa_full_softmax_thread_scratch_t {
+struct sdpa_thread_scratch_t {
     bool has_prob = false;
     size_t pv = 0, prob = 0, brg_wsp = 0;
     size_t size = 0;
@@ -122,7 +124,7 @@ struct sdpa_full_softmax_thread_scratch_t {
 // ends at seq_kv.
 // Scores, P and the f32 mm2 results of each mm2 chunk are kept in shared
 // buffers with one row per (batch, query head, query).
-struct sdpa_full_softmax_split_kv_t {
+struct sdpa_split_kv_t {
     dim_t mm1_chunks = 0;
     dim_t mm2_chunks = 0;
     // Buffer offsets in the shared scratch area. Without a separate P buffer
@@ -130,7 +132,7 @@ struct sdpa_full_softmax_split_kv_t {
     size_t scores = 0, prob = 0, partials = 0;
 };
 
-struct sdpa_full_softmax_brgemm_t {
+struct sdpa_brgemm_t {
     std::shared_ptr<brgemm_containers::brgemm_desc_container_t> descs;
     // Canonical descriptor indices; -1 denotes an unused variant.
     // mm1: [is_q_tail][is_n_tail], mm2: [is_q_tail][is_k_tail][is_v_tail].
@@ -156,15 +158,13 @@ enum class sdpa_mm2_output_t {
 // pd and owned by the primitive_desc, which also sizes its scratchpad from
 // this config. Problem shapes, data types and strides are not duplicated
 // here; they are read from the pd.
-struct sdpa_full_softmax_conf_t {
+struct sdpa_conf_t {
     // Supported mm1 (QK^T) post-ops, applied in order: scale then attention
     // mask. Select is handled separately. These ops are sliced to the query-tile
     // shape and folded into the BRGEMM store. Empty when mm1 has no post-ops.
     std::vector<sdpa_mm1_post_op_t> mm1_post_ops;
-    sdpa_full_softmax_schedule_t schedule
-            = sdpa_full_softmax_schedule_t::per_head;
-    sdpa_full_softmax_kv_packing_t kv_packing
-            = sdpa_full_softmax_kv_packing_t::ahead;
+    sdpa_schedule_t schedule = sdpa_schedule_t::per_head;
+    sdpa_kv_packing_t kv_packing = sdpa_kv_packing_t::ahead;
     // Number of query heads in each work item: 1 for per_head,
     // group_head for kv_head_group and split_kv.
     dim_t query_heads_per_item = 1;
@@ -199,14 +199,14 @@ struct sdpa_full_softmax_conf_t {
     dim_t v_block = 0, v_tail = 0;
     bool pack_k_for_aliasing = false;
     size_t brg_wsp_bytes = 0;
-    sdpa_full_softmax_thread_scratch_t thread_scratch;
+    sdpa_thread_scratch_t thread_scratch;
     // The scratchpad holds one block per thread followed by a shared area.
     size_t scratch_per_thread = 0;
     size_t shared_scratch_bytes = 0;
     int nthr = 0;
 
-    sdpa_full_softmax_brgemm_t brgemm;
-    sdpa_full_softmax_split_kv_t split_kv;
+    sdpa_brgemm_t brgemm;
+    sdpa_split_kv_t split_kv;
 
     // The optional copy descriptors describe whole K / V tensors packed ahead
     // into the shared scratch area.
@@ -221,16 +221,14 @@ struct sdpa_full_softmax_conf_t {
     }
 };
 
-// Compiled kernels and AMX palettes for the full-softmax SDPA, owned by the
-// primitive.
-struct sdpa_full_softmax_kernels_t {
+// Compiled kernels and AMX palettes.
+struct sdpa_kernels_t {
     // The packer type is forward-declared, so construction/destruction is
     // defined where it is complete.
-    sdpa_full_softmax_kernels_t();
-    ~sdpa_full_softmax_kernels_t();
-    sdpa_full_softmax_kernels_t(const sdpa_full_softmax_kernels_t &) = delete;
-    sdpa_full_softmax_kernels_t &operator=(const sdpa_full_softmax_kernels_t &)
-            = delete;
+    sdpa_kernels_t();
+    ~sdpa_kernels_t();
+    sdpa_kernels_t(const sdpa_kernels_t &) = delete;
+    sdpa_kernels_t &operator=(const sdpa_kernels_t &) = delete;
 
     brgemm_containers::brgemm_kernel_container_t brgemm_kernels;
     brgemm_containers::brgemm_palette_container_t brgemm_palettes;
@@ -250,29 +248,22 @@ struct sdpa_full_softmax_kernels_t {
     std::shared_ptr<jit_generator_t> select_kernel;
 };
 
-// Query-blocked SDPA with softmax over the complete key axis, folded into the
-// CPU primitive: the primitive_desc owns the configuration and descriptors,
-// while the primitive owns the kernels and drives execution.
-namespace sdpa_full_softmax {
-
 // Compute the derived configuration (query/KV blocking, per-thread + global
 // scratch layout) and build the finalized BRGEMM descriptors from the pd's
 // shapes, data types and strides. JIT-free, so a primitive_desc can size its
 // scratchpad without compiling kernels.
-status_t configure(const sdpa_pd_t &pd, sdpa_full_softmax_conf_t &conf);
+status_t configure(const sdpa_pd_t &pd, sdpa_conf_t &conf);
 
 // JIT-compile the BRGEMM + softmax kernels from the configuration produced by
 // configure(), into `kernels`. The engine instantiates the reused jit softmax
 // kernel; the execute path stays engine-free.
 status_t create_kernels(cpu_isa_t isa_for_ir, const sdpa_pd_t &pd,
-        const sdpa_full_softmax_conf_t &conf, engine_t *engine,
-        sdpa_full_softmax_kernels_t &kernels);
+        const sdpa_conf_t &conf, engine_t *engine, sdpa_kernels_t &kernels);
 
-status_t execute(const sdpa_pd_t &pd, const sdpa_full_softmax_conf_t &conf,
-        const sdpa_full_softmax_kernels_t &kernels,
-        const sdpa_full_softmax_run_args_t &args);
+status_t execute(const sdpa_pd_t &pd, const sdpa_conf_t &conf,
+        const sdpa_kernels_t &kernels, const sdpa_run_args_t &args);
 
-} // namespace sdpa_full_softmax
+} // namespace sdpa_impl
 
 } // namespace x64
 } // namespace cpu

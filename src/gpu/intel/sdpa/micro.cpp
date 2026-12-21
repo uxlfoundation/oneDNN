@@ -67,23 +67,26 @@ bool with_quantize_common(const quant_entry_t &entry) {
     return !entry.has_default_values() && ((entry.get_mask() & 12) == 0);
 }
 
+// Alignment in bytes of an offset of `elems` elements
+int alignment_for_elems(data_type_t dt, dim_t elems) {
+    const dim_t bits = elems * types::data_type_bits(dt);
+    // Sub-byte types may start mid-byte, below any byte alignment
+    if (bits % 8 != 0) return 1;
+    return gemmstone::microkernel::alignmentForLD(int((bits / 8) & 0xffff));
+}
+
 // Alignment of any address a microkernel can form from this tensor, the largest
 // power of two dividing the leading dimension and every outer stride
-int alignment_for_md(const memory_desc_wrapper &mdw, dim_t ld_bytes) {
-    const int ld_align
-            = gemmstone::microkernel::alignmentForLD(int(ld_bytes & 0xffff));
+int alignment_for_md(const memory_desc_wrapper &mdw, dim_t ld) {
+    const auto dt = mdw.data_type();
+    int align = alignment_for_elems(dt, ld);
     const auto &strides = mdw.blocking_desc().strides;
-    const auto dt_size = static_cast<dim_t>(mdw.data_type_size());
-    dim_t stride_gcd = 0;
     for (int i = 0; i < mdw.ndims(); i++) {
-        const dim_t stride_bytes = strides[i] * dt_size;
         // Broadcast dims are never stepped, the innermost stride is one element
-        if (mdw.dims()[i] <= 1 || stride_bytes <= dt_size) continue;
-        stride_gcd = math::gcd(stride_gcd, stride_bytes);
+        if (mdw.dims()[i] <= 1 || strides[i] <= 1) continue;
+        align = std::min(align, alignment_for_elems(dt, strides[i]));
     }
-    if (stride_gcd == 0) return ld_align;
-    return std::min(ld_align,
-            gemmstone::microkernel::alignmentForLD(int(stride_gcd & 0xffff)));
+    return align;
 }
 
 // micro_sdpa/micro_sdpa_bwd cross-thread argument bytes, plus headroom.
@@ -176,16 +179,12 @@ fwd_problem_t make_fwd_problem(const micro_fwd_t::pd_t *pd) {
     p.f32 = (qry_mdw.data_type() == data_type::f32);
     p.fma = !pd->use_systolic_ukernel();
 
-    const dim_t ldq = (gqa_q1 ? qry_mdw.strides()[1]
-                              : gemm_desc_t::get_ld(*d->qry_md()))
-            * qry_mdw.data_type_size();
-    const dim_t ldk
-            = gemm_desc_t::get_ld(*d->key_md()) * key_mdw.data_type_size();
-    const dim_t ldv
-            = gemm_desc_t::get_ld(*d->val_md()) * val_mdw.data_type_size();
-    const dim_t lda = (gqa_q1 ? dst_mdw.strides()[1]
-                              : gemm_desc_t::get_ld(*pd->dst_md()))
-            * dst_mdw.data_type_size();
+    const dim_t ldq
+            = gqa_q1 ? qry_mdw.strides()[1] : gemm_desc_t::get_ld(*d->qry_md());
+    const dim_t ldk = gemm_desc_t::get_ld(*d->key_md());
+    const dim_t ldv = gemm_desc_t::get_ld(*d->val_md());
+    const dim_t lda = gqa_q1 ? dst_mdw.strides()[1]
+                             : gemm_desc_t::get_ld(*pd->dst_md());
     p.q_align = alignment_for_md(qry_mdw, ldq);
     p.k_align = alignment_for_md(key_mdw, ldk);
     p.v_align = alignment_for_md(val_mdw, ldv);
@@ -362,17 +361,15 @@ status_t micro_fwd_t::pd_t::init_conf_microkernels(
             "size and attributes.");
 
     const memory_desc_wrapper key_mdw(desc()->key_md());
-    auto ldk = static_cast<int>(
-            gemm_desc_t::get_ld(*desc()->key_md()) * key_mdw.data_type_size());
-    const int k_align = alignment_for_md(key_mdw, ldk);
+    const int k_align
+            = alignment_for_md(key_mdw, gemm_desc_t::get_ld(*desc()->key_md()));
     const bool unaligned_decode_k
             = k_align < 4 && desc()->queries() == 1 && desc()->keys() > 64;
 
     const memory_desc_wrapper val_mdw_cfg(desc()->val_md());
-    auto ldv_cfg = static_cast<int>(gemm_desc_t::get_ld(*desc()->val_md())
-            * val_mdw_cfg.data_type_size());
-    const bool unaligned_decode_v = alignment_for_md(val_mdw_cfg, ldv_cfg) < 4
-            && desc()->queries() == 1;
+    const int v_align_cfg = alignment_for_md(
+            val_mdw_cfg, gemm_desc_t::get_ld(*desc()->val_md()));
+    const bool unaligned_decode_v = v_align_cfg < 4 && desc()->queries() == 1;
 
     // Rows that are not dword aligned are loaded with one scattered block
     // and one A64 address range each. Halve the keys handled per subgroup
@@ -397,8 +394,7 @@ status_t micro_fwd_t::pd_t::init_conf_microkernels(
     // one hang the kernel, so the VS grid is widened along M to cover them.
     const int kq_sg_per_wg = config->wg_m_kq * config->wg_n_kq;
     fwd_config_t vs_grid_config;
-    if (alignment_for_md(val_mdw_cfg, ldv_cfg) < 16
-            && config->wg_m_vs * config->wg_n_vs != kq_sg_per_wg) {
+    if (v_align_cfg < 16 && config->wg_m_vs * config->wg_n_vs != kq_sg_per_wg) {
         VDISPATCH_SDPA(kq_sg_per_wg % config->wg_n_vs == 0,
                 "[CONFIG] KQ subgroups per work_group(%d) must be divisible "
                 "by VS work_group N(%d) for unaligned value rows",
@@ -650,9 +646,8 @@ status_t micro_fwd_t::pd_t::init_conf_microkernels(
     problem_vs.B.layout = MatrixLayout::Pr;
     problem_vs.C.layout = MatrixLayout::N;
     const memory_desc_wrapper val_mdw(desc()->val_md());
-    auto ldv = static_cast<int>(
-            gemm_desc_t::get_ld(*desc()->val_md()) * val_mdw.data_type_size());
-    const int v_align = alignment_for_md(val_mdw, ldv);
+    const int v_align
+            = alignment_for_md(val_mdw, gemm_desc_t::get_ld(*desc()->val_md()));
     // The VS microkernel computes wrong values for byte-aligned value rows,
     // e.g. 8-bit values with an odd head size.
     // TODO: fix gemmstone block access (`aB`) of byte-aligned 8-bit A, which
@@ -867,10 +862,8 @@ status_t micro_bwd_t::pd_t::init_conf_microkernels(
     problem_kq.C.layout = MatrixLayout::N;
     const memory_desc_wrapper key_mdw(desc()->key_md());
     const memory_desc_wrapper qry_mdw(desc()->qry_md());
-    auto ldk = static_cast<int>(
-            gemm_desc_t::get_ld(*desc()->key_md()) * key_mdw.data_type_size());
-    auto ldq = static_cast<int>(
-            gemm_desc_t::get_ld(*desc()->qry_md()) * qry_mdw.data_type_size());
+    auto ldk = gemm_desc_t::get_ld(*desc()->key_md());
+    auto ldq = gemm_desc_t::get_ld(*desc()->qry_md());
 
     conf.k_in_slm = !utils::one_of(
             arch_, compute::gpu_arch_t::xe_hpc, compute::gpu_arch_t::xe2);
@@ -918,8 +911,7 @@ status_t micro_bwd_t::pd_t::init_conf_microkernels(
     problem_vs.B.layout = MatrixLayout::Pr;
     problem_vs.C.layout = MatrixLayout::N;
     const memory_desc_wrapper diff_dst_mdw(diff_dst_md());
-    auto lda = static_cast<int>(gemm_desc_t::get_ld(*diff_dst_md())
-            * diff_dst_mdw.data_type_size());
+    auto lda = gemm_desc_t::get_ld(*diff_dst_md());
     problem_vs.A.setAlignment(alignment_for_md(diff_dst_mdw, lda));
     problem_vs.B.setAlignment(64); // S is packed in SLM
     if (use_systolic_ukernel()) { problem_vs.B.crosspack = 16; }
@@ -952,8 +944,7 @@ status_t micro_bwd_t::pd_t::init_conf_microkernels(
     problem_vtdA.B.layout = convert_dnnl_to_kernel_layout(diff_dst_md());
     problem_vtdA.C.layout = MatrixLayout::N;
     const memory_desc_wrapper val_mdw(desc()->val_md());
-    auto ldv
-            = gemm_desc_t::get_ld(*desc()->val_md()) * val_mdw.data_type_size();
+    auto ldv = gemm_desc_t::get_ld(*desc()->val_md());
     problem_vtdA.A.setAlignment(alignment_for_md(val_mdw, ldv));
     problem_vtdA.B.setAlignment(alignment_for_md(diff_dst_mdw, lda));
 
@@ -1086,13 +1077,10 @@ static void init_conf_common(conf_t &conf, pd_type *pd) {
     auto Q_num_heads_dim = qry_mdw.dims()[1];
     conf.kv_group_size = static_cast<int>(Q_num_heads_dim / d->num_kv_heads());
 
-    auto ldq = gemm_desc_t::get_ld(*pd->desc()->qry_md())
-            * qry_mdw.data_type_size();
-    auto ldk = gemm_desc_t::get_ld(*pd->desc()->key_md())
-            * key_mdw.data_type_size();
-    auto ldv = gemm_desc_t::get_ld(*pd->desc()->val_md())
-            * val_mdw.data_type_size();
-    auto lda = gemm_desc_t::get_ld(*pd->dst_md()) * dst_mdw.data_type_size();
+    auto ldq = gemm_desc_t::get_ld(*pd->desc()->qry_md());
+    auto ldk = gemm_desc_t::get_ld(*pd->desc()->key_md());
+    auto ldv = gemm_desc_t::get_ld(*pd->desc()->val_md());
+    auto lda = gemm_desc_t::get_ld(*pd->dst_md());
 
     conf.q_align = alignment_for_md(qry_mdw, ldq);
     conf.k_align = alignment_for_md(key_mdw, ldk);
@@ -1172,11 +1160,9 @@ status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
     // GQA Q == 1: the kernel steps Q, dst and mask by the head stride
     const bool gqa_q1 = (desc()->queries() == 1 && conf.kv_group_size > 1);
 
-    auto ldq = (gqa_q1 ? qry_mdw.strides()[1]
-                       : gemm_desc_t::get_ld(*desc()->qry_md()))
-            * qry_mdw.data_type_size();
-    auto lda = (gqa_q1 ? dst_mdw.strides()[1] : gemm_desc_t::get_ld(*dst_md()))
-            * dst_mdw.data_type_size();
+    auto ldq = gqa_q1 ? qry_mdw.strides()[1]
+                      : gemm_desc_t::get_ld(*desc()->qry_md());
+    auto lda = gqa_q1 ? dst_mdw.strides()[1] : gemm_desc_t::get_ld(*dst_md());
     if (gqa_q1) {
         conf.q_align = alignment_for_md(qry_mdw, ldq);
         conf.a_align = alignment_for_md(dst_mdw, lda);
@@ -1254,7 +1240,8 @@ status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
     } else if (arch() >= compute::gpu_arch_t::xe_hpc
             && config.unroll_m_vs < 64) {
         auto vbytes = desc()->values() * val_mdw.data_type_size();
-        if (lda % 16 == 0 && vbytes % 4 == 0) conf.block_2d_a = true;
+        if (lda * dst_mdw.data_type_size() % 16 == 0 && vbytes % 4 == 0)
+            conf.block_2d_a = true;
     }
 
     if (arch() >= compute::gpu_arch_t::xe_hpc) {

@@ -2,7 +2,7 @@
 name: Request a feature
 about: Use this template to request new functionality or change behavior of the library
 title: ''
-labels: 'enhancement'
+type: 'Feature'
 assignees: ''
 ---
 

@@ -1646,7 +1646,7 @@ int flex_rewrite_t::op_kind_rewrite(deserialized_graph_t &dgraph) {
 }
 
 int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
-        std::vector<deserialized_op_t>::iterator op_it) {
+        const std::vector<deserialized_op_t>::iterator &op_it) {
     auto &aop = *op_it;
     const auto &kind = aop.kind_;
 

@@ -79,11 +79,7 @@ struct sdpa_mm1_post_op_t {
 // as separate parallel phases: mm1 and mm2 split seq_kv into chunks, the
 // softmax processes complete score rows, and the mm2 results of the chunks are
 // summed. configure() selects the schedule.
-enum class sdpa_full_softmax_schedule_t {
-    per_head,
-    kv_head_group,
-    split_kv
-};
+enum class sdpa_full_softmax_schedule_t { per_head, kv_head_group, split_kv };
 
 // Where K and V are packed when BRGEMM needs them packed. ahead: whole tensors
 // are packed into shared scratch before the main loop. per_tile: a work item

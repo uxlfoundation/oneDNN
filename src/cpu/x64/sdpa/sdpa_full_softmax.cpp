@@ -246,7 +246,7 @@ void store_pv_tile(const float *pv, dim_t ld_pv, char *out,
         if (out_dt == data_type::f32) {
             float *dst = reinterpret_cast<float *>(out_row);
             if (dense_col)
-                std::memcpy(dst, prow, static_cast<size_t>(n) * sizeof(float));
+                std::memcpy(dst, prow, n * sizeof(float));
             else
                 for (dim_t d = 0; d < n; ++d)
                     dst[d * out_col_stride] = prow[d];
@@ -560,12 +560,12 @@ struct blocking_hw_t {
     static constexpr dim_t amx_tile_rows = 16;
 
     int nthr;
-    unsigned l2_bytes;
+    size_t l2_bytes;
     bool is_amx;
 
-    dim_t brgemm_l2_budget() const { return 3 * dim_t {l2_bytes} / 4; }
+    size_t brgemm_l2_budget() const { return 3 * l2_bytes / 4; }
 
-    dim_t brgemm_workspace_bound() const {
+    size_t brgemm_workspace_bound() const {
         return is_amx ? brgemm_desc_t::AMX_TILES_NUM * brgemm_desc_t::tilesize
                       : 0;
     }
@@ -666,8 +666,8 @@ bool can_stack_heads(const sdpa_desc_t &desc, dim_t query_heads_per_item,
 // Return the storage in bytes for a packed K-by-N B operand, including
 // padding on both dimensions.
 size_t packed_b_bytes(dim_t k, dim_t n, data_type_t dt) {
-    return static_cast<size_t>(b_packer_t::packed_k(k, dt))
-            * b_packer_t::packed_ld(n) * types::data_type_size(dt);
+    return b_packer_t::packed_k(k, dt) * b_packer_t::packed_ld(n)
+            * types::data_type_size(dt);
 }
 
 // Estimate the maximum number of output rows (M) that fit in the L2 budget
@@ -688,8 +688,8 @@ dim_t brgemm_l2_max_rows(const blocking_hw_t &hw, data_type_t dt, dim_t n,
 // Return the PV column block size: up to one panel for packed V, or all
 // value columns when reading V directly.
 dim_t pv_panel_width(const sdpa_desc_t &desc, bool pack_v) {
-    return pack_v ? nstl::min(desc.values(), b_packer_t::panel_n)
-                  : desc.values();
+    constexpr dim_t packer_panel_n = b_packer_t::panel_n;
+    return pack_v ? nstl::min(desc.values(), packer_panel_n) : desc.values();
 }
 
 // If the current block does not fit and is larger than one step, try
@@ -735,9 +735,9 @@ void try_shrink_brgemm_key_blocks_for_l2(const sdpa_desc_t &desc,
 size_t score_and_prob_row_bytes(
         const sdpa_full_softmax_conf_t &conf, data_type_t mm_dt) {
     const size_t prob_row_bytes = has_separate_prob_buffer(mm_dt)
-            ? static_cast<size_t>(conf.ld_prob) * types::data_type_size(mm_dt)
+            ? conf.ld_prob * types::data_type_size(mm_dt)
             : 0;
-    return static_cast<size_t>(conf.ld_scores) * sizeof(float) + prob_row_bytes;
+    return conf.ld_scores * sizeof(float) + prob_row_bytes;
 }
 
 class schedule_plan_builder_t {
@@ -1051,8 +1051,7 @@ schedule_plan_t schedule_plan_builder_t::make_fused_plan(
                            : utils::rnd_up(utils::div_up(seq_q, blocks), step);
     };
     const auto scores_fit = [&](dim_t qb) {
-        return qb * heads_per_item * static_cast<size_t>(conf_.ld_scores)
-                * sizeof(float)
+        return qb * heads_per_item * conf_.ld_scores * sizeof(float)
                 <= hw_.l2_bytes;
     };
 
@@ -1158,7 +1157,7 @@ dim_t schedule_plan_builder_t::estimate_q_block_l2_limit(
     const auto b_bytes = [&](dim_t k, dim_t n, bool pack) {
         return pack && packing == kv_packing_t::ahead
                 ? packed_b_bytes(k, n, mm_dt_)
-                : static_cast<size_t>(k) * n * dt_size;
+                : k * n * dt_size;
     };
     const dim_t seq_kv = desc.keys();
     const dim_t d_qk = desc.head_size();
@@ -1201,15 +1200,14 @@ size_t schedule_plan_builder_t::mask_phase_bytes(dim_t heads_per_item,
                 = initial_kv_blocking_.pack_k && packing == kv_packing_t::ahead;
         fixed_bytes = packed_ahead
                 ? packed_b_bytes(desc.head_size(), desc.keys(), mm_dt_)
-                : static_cast<size_t>(desc.head_size()) * desc.keys() * dt_size;
+                : desc.head_size() * desc.keys() * dt_size;
         fixed_bytes += hw_.brgemm_workspace_bound();
         bytes_per_row += heads * desc.head_size() * dt_size;
     }
     if (!include_mask) return fixed_bytes + rows * bytes_per_row;
 
     const size_t mask_bytes_per_row
-            = static_cast<size_t>(
-                      nstl::min(heads, mask.dims()[sdpa_pd_t::mask_h_index]))
+            = nstl::min(heads, mask.dims()[sdpa_pd_t::mask_h_index])
             * mask.dims()[sdpa_pd_t::mask_k_index] * mask.data_type_size();
     return fixed_bytes + rows * bytes_per_row
             + nstl::min(rows, mask.dims()[sdpa_pd_t::mask_q_index])
@@ -1298,8 +1296,7 @@ tensor_copy_desc_t make_b_copy_desc(size_t scratch_offset, dim_t rows,
     copy_desc.padded_k = b_packer_t::packed_k(rows, mm_dt);
     copy_desc.vnni_factor = needs_vnni ? data_type_vnni_granularity(mm_dt) : 1;
     copy_desc.head_stride = packed_b_bytes(rows, cols, mm_dt);
-    copy_desc.batch_stride
-            = static_cast<size_t>(num_head_kv) * copy_desc.head_stride;
+    copy_desc.batch_stride = num_head_kv * copy_desc.head_stride;
     return copy_desc;
 }
 
@@ -1322,9 +1319,8 @@ void layout_scratch(const sdpa_desc_t &desc, data_type_t mm_dt,
     // Fused schedules keep score, P and pv tiles for each head of the work
     // item in its thread's scratch. split_kv keeps these tiles in shared
     // buffers instead.
-    const size_t item_q_rows = split_kv
-            ? 0
-            : static_cast<size_t>(conf.query_heads_per_item) * conf.q_block;
+    const size_t item_q_rows
+            = split_kv ? 0 : conf.query_heads_per_item * conf.q_block;
     conf.brg_wsp_bytes = align64(max_brg_wsp);
     const size_t scores_bytes
             = align64(item_q_rows * conf.ld_scores * sizeof(float));
@@ -1364,20 +1360,17 @@ void layout_scratch(const sdpa_desc_t &desc, data_type_t mm_dt,
         if (conf.pack_k) {
             conf.k_copy_desc = make_b_copy_desc(shared_offset, hs_qk, seq_kv,
                     mm_dt, num_head_kv, conf.mm1_needs_vnni_b);
-            shared_offset += static_cast<size_t>(batch)
-                    * conf.k_copy_desc->batch_stride;
+            shared_offset += batch * conf.k_copy_desc->batch_stride;
         }
         if (conf.pack_v) {
             conf.v_copy_desc = make_b_copy_desc(shared_offset, seq_kv, hs_v,
                     mm_dt, num_head_kv, conf.mm2_needs_vnni_b);
-            shared_offset += static_cast<size_t>(batch)
-                    * conf.v_copy_desc->batch_stride;
+            shared_offset += batch * conf.v_copy_desc->batch_stride;
         }
     }
     if (split_kv) {
         auto &sk = conf.split_kv;
-        const size_t rows = static_cast<size_t>(batch) * desc.num_q_heads()
-                * desc.queries();
+        const dim_t rows = batch * desc.num_q_heads() * desc.queries();
         sk.scores = add_shared_buffer(
                 rows * conf.ld_scores * sizeof(float), shared_offset);
         sk.prob = ts.has_prob
@@ -1464,7 +1457,7 @@ status_t configure(const sdpa_pd_t &pd, sdpa_full_softmax_conf_t &conf) {
 
     size_t max_wsp = 0;
     CHECK(build_brgemm_descs(pd, conf, conf.brgemm, max_wsp));
-    assert(max_wsp <= static_cast<size_t>(hw.brgemm_workspace_bound()));
+    assert(max_wsp <= hw.brgemm_workspace_bound());
 
     layout_scratch(desc, mm_dt, max_wsp, conf);
 
@@ -1798,7 +1791,7 @@ void softmax_rows(const exec_state_t &st, float *scores, char *prob,
         sp.interim = is_f32 ? nullptr : srow;
         sp.src_scales = nullptr;
         sp.dst_scales = nullptr;
-        sp.process_n_elems = static_cast<size_t>(st.desc.keys());
+        sp.process_n_elems = st.desc.keys();
         sp.dst_orig = prob_row;
         sp.post_ops_binary_rhs_arg_vec = nullptr;
         (*st.kernels.softmax_kernel)(&sp);
@@ -2025,7 +2018,7 @@ void execute_fused(const exec_state_t &st) {
     assert(conf.mm2_output != mm2_output_t::merge_partials);
     const sdpa_desc_t &desc = st.desc;
     const auto &scratch_layout = conf.thread_scratch;
-    const size_t q_block = static_cast<size_t>(conf.q_block);
+    const dim_t q_block = conf.q_block;
     const dim_t n_qblk = utils::div_up(desc.queries(), conf.q_block);
     const dim_t n_items = desc.num_q_heads() / conf.query_heads_per_item;
     auto body = [&](thread_state_t &thread_state, dim_t batch_idx,

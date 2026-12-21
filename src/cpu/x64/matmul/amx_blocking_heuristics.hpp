@@ -81,7 +81,7 @@ private:
             return it->second; // x is less than the smallest x in the map
         }
 
-        auto it1 = it;
+        const auto &it1 = it;
         auto it0 = std::prev(it);
 
         int x0 = it0->first;

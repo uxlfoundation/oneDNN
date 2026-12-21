@@ -652,6 +652,11 @@ class V1ParserImpl(ParserImpl):
         )
 
 
+@register(version=2)
+class V2ParserImpl(V1ParserImpl):
+    pass
+
+
 class Parser:
     _parser_impls: Dict[int, ParserImpl] = {}
     _default_events = "exec", "create", "create_nested"
@@ -689,6 +694,11 @@ class Parser:
                     pass
                 else:
                     operation, args = args.split(",", 1)
+                    if version >= 2:
+                        try:
+                            operation, args = args.split(",", 1)
+                        except ValueError:
+                            continue
             timestamp = None
             try:
                 timestamp = float(operation)
@@ -752,9 +762,9 @@ class Parser:
         for line, version, timestamp, component, operation, args in parsed:
             if component == "graph":
                 continue
-            # Trace markers carry a trace ID instead of a time and are not
-            # timing samples.
-            if operation.endswith(":trace"):
+            # Trace markers, checks, and dispatch diagnostics are not
+            # profiling records.
+            if operation.endswith((":trace", ":check", ":dispatch")):
                 continue
             event = operation.split(":", 1)[0]
             if event == "info":

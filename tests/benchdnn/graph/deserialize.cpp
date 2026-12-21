@@ -395,7 +395,7 @@ bool deserialized_op_t::has_NXC_format() const {
                 "ConvTransposeBackwardData", "ConvTransposeBackwardWeights",
                 "Interpolate", "InterpolateBackward", "MaxPool",
                 "MaxPoolBackward", "PReLU", "PReLUBackward"};
-        return op_has_dflt_nxc_attr.find(name_) != op_has_dflt_nxc_attr.end();
+        return op_has_dflt_nxc_attr.find(kind_) != op_has_dflt_nxc_attr.end();
     }
 }
 

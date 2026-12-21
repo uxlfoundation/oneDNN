@@ -2,7 +2,8 @@
 name: Request a documentation change
 about: Use this template to report documentation issue or request documentation changes
 title: ''
-labels: 'documentation'
+labels: ['documentation', 'needs-triage']
+type: 'Bug'
 assignees: ''
 ---
 

@@ -2,7 +2,8 @@
 name: Report a bug or a performance issue
 about: Use this template to report unexpected behavior
 title: ''
-labels: 'sighting'
+labels: 'needs-triage'
+type: 'Bug'
 assignees: ''
 ---
 

@@ -99,6 +99,7 @@
 * Introduced performance hints in benchdnn that flag system settings known to cause unstable performance results.
 
 # Deprecated Functionality
+* Building oneDNN with C++11 is deprecated and will not be supported in future releases. If you are building with C++11, consider switching to a C++20 compliant compiler and toolchain.
 * The [BLAS-like API], including `dnnl::sgemm`, `dnnl::gemm_u8s8s32`, and `dnnl::gemm_s8s8s32` functions, is deprecated and will be removed in future releases. If you are using this API, consider switching to [matmul primitive].
 * `f4_e3m0` data type is deprecated and will be removed in future releases.
 

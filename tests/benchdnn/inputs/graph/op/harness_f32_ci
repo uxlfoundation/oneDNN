@@ -81,3 +81,6 @@
 
 # prelu
 --reset --op-attrs=0:per_channel_broadcast:1 --case=op/f32/prelu.json
+
+# zero stride of a unit dim
+--reset --in-shapes=0:2x1x4x4*16x0x4x1 --case=op/f32/abs.json

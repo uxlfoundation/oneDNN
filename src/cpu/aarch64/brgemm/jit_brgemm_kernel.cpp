@@ -422,14 +422,16 @@ int jit_brgemm_kernel_t::B_offset(int ld, int rd) const noexcept {
 }
 int jit_brgemm_kernel_t::C_offset(int bd, int ld) const noexcept {
     if (use_gemv_path) {
-        return (ld + bd * brg.ld_block2) * brg.typesize_C;
+        const auto gemv_c_stride = brg.is_row_major() ? brg.LDC : 1;
+        return brg.typesize_C * (bd * brg.ld_block2 * gemv_c_stride + ld);
     } else {
         return brg.typesize_C * (bd * brg.LDC + ld * brg.ld_block);
     }
 }
 int jit_brgemm_kernel_t::D_offset(int bd, int ld) const noexcept {
     if (use_gemv_path) {
-        return (ld + bd * brg.ld_block2) * brg.typesize_D;
+        const auto gemv_d_stride = brg.is_row_major() ? brg.LDD : 1;
+        return brg.typesize_D * (bd * brg.ld_block2 * gemv_d_stride + ld);
     } else {
         return brg.typesize_D * (bd * brg.LDD + ld * brg.ld_block);
     }
@@ -495,9 +497,19 @@ int jit_brgemm_kernel_t::bdb_A_offset(int bd_block2) const noexcept {
     return brg.typesize_A * bd_block2 * brg.bd_block * brg.LDA;
 }
 int jit_brgemm_kernel_t::bdb_C_offset(int bd_block2) const noexcept {
+    if (use_gemv_path) {
+        const auto gemv_c_stride = brg.is_row_major() ? brg.LDC : 1;
+        return brg.typesize_C * brg.bd_block * gemv_c_stride;
+    }
+
     return brg.typesize_C * bd_block2 * brg.bd_block * brg.LDC;
 }
 int jit_brgemm_kernel_t::bdb_D_offset(int bd_block2) const noexcept {
+    if (use_gemv_path) {
+        const auto gemv_d_stride = brg.is_row_major() ? brg.LDD : 1;
+        return brg.typesize_D * brg.bd_block * gemv_d_stride;
+    }
+
     return brg.typesize_D * bd_block2 * brg.bd_block * brg.LDD;
 }
 int jit_brgemm_kernel_t::bdb_po_offset(int bd_block2) const noexcept {
@@ -2423,14 +2435,8 @@ void jit_brgemm_kernel_t::bdb_loop() {
         do_ldb_loop(bd_block2, is_bdb_tail, check_top_vpad, check_bottom_vpad,
                 rows_for_rd_tail, skip_accumulation);
 
-        add_imm(reg_C, reg_C,
-                use_gemv_path ? brg.bd_block * brg.typesize_C
-                              : bdb_C_offset(bd_block2),
-                X_TMP_0);
-        add_imm(reg_D, reg_D,
-                use_gemv_path ? brg.bd_block * brg.typesize_D
-                              : bdb_D_offset(bd_block2),
-                X_TMP_0);
+        add_imm(reg_C, reg_C, bdb_C_offset(bd_block2), X_TMP_0);
+        add_imm(reg_D, reg_D, bdb_D_offset(bd_block2), X_TMP_0);
         add_imm(reg_a_offset, reg_a_offset, bdb_A_offset(bd_block2), X_TMP_0);
     };
 

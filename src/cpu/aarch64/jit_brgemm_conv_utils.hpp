@@ -39,7 +39,7 @@ constexpr size_t P4K = 4096;
 bool uses_batch_elements(
         brgemm_batch_kind_t brg_type, conv_brgemm_exec_type_t exec_type);
 
-int mmla_bd_block(int oc_block, int M);
+int mmla_bd_block(int oc_block, int M, int acc_simd_w);
 
 void mmla_kw_sharing(const jit_brgemm_conv_conf_t &jcp, int M, int &kw_step,
         int &pair_shift, int &phases, int &ext_rows);

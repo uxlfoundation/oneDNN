@@ -108,8 +108,8 @@ status_t validate_mmla_compute(const brgemm_desc_t &brg) {
                 || (brg.dt_a == u8 && brg.dt_b == s8);
         const bool comp_ok
                 = !brg.req_s8s8_compensation && !brg.req_cal_comp_pads;
-        // int8 mmla is currently tested on sve_256 only
-        const bool isa_ok = brg.isa_impl == sve_256 && mayiuse_sve_i8mm();
+        const bool isa_ok = utils::one_of(brg.isa_impl, sve_128, sve_256)
+                && mayiuse_sve_i8mm();
         return (dt_ok && comp_ok && isa_ok) ? status::success
                                             : status::unimplemented;
     }

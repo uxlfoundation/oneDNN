@@ -91,10 +91,9 @@ bool uses_batch_elements(
     return IMPLICATION(brg_type == brgemm_strd, exec_type == exec_vpad);
 }
 
-int mmla_bd_block(int oc_block, int M) {
+int mmla_bd_block(int oc_block, int M, int acc_simd_w) {
     constexpr int max_acc_regs = 24;
-    constexpr int ld_block = 8; // s32 lanes per vector on sve_256
-    const int ld_block2 = div_up(oc_block, ld_block);
+    const int ld_block2 = div_up(oc_block, acc_simd_w);
     // one register pair (2 rows) per ld block; at most 12 rows per bd block
     const int max_bd = nstl::min(12, 2 * (max_acc_regs / (2 * ld_block2)));
     return nstl::max(1, nstl::min(M, max_bd));
@@ -107,7 +106,7 @@ void set_mmla_brgattr(
     // weights are stored in oc_block-wide panels; the N-tail kernels must use
     // the same panel stride, so the panel width is always passed as the hint
     brgattr.hint_ld_block2 = div_up(jcp.oc_block, jcp.acc_simd_w);
-    brgattr.hint_bd_block = mmla_bd_block(jcp.oc_block, M);
+    brgattr.hint_bd_block = mmla_bd_block(jcp.oc_block, M, jcp.acc_simd_w);
     brgattr.max_top_vpad = 0;
     brgattr.max_bottom_vpad = 0;
 }
@@ -841,7 +840,7 @@ status_t brg_blocking_t::estimate_brgemm_ur() {
             brgemm_row_major, alpha, beta, LDA, LDB, LDC, vM, vN, vK, nullptr,
             is_bf32));
     CHECK(brgemm_utils::brgemm_blocking(&brg));
-    ur = use_mmla ? mmla_bd_block(oc_block, vM) : brg.bd_block;
+    ur = use_mmla ? mmla_bd_block(oc_block, vM, acc_simd_w) : brg.bd_block;
     ur_block = ur;
     ur_block_tail = 0;
 
@@ -1973,10 +1972,11 @@ status_t init_jcp(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
 
     const bool mmla_env_ok
             = getenv_int_user("AARCH64_BRGEMM_CONV_MMLA", 1) != 0;
-    jcp.use_mmla = allow_mmla && mmla_env_ok && is_fwd && isa == sve_256
-            && mayiuse_sve_i8mm() && one_of(jcp.src_dt, u8, s8)
-            && jcp.wei_dt == s8 && jcp.ngroups == 1 && !jcp.is_1x1
-            && !jcp.wei_plain && !jcp.s8s8_compensation_required && vpad_ok
+    jcp.use_mmla = allow_mmla && mmla_env_ok && is_fwd
+            && one_of(isa, sve_256, sve_128) && mayiuse_sve_i8mm()
+            && one_of(jcp.src_dt, u8, s8) && jcp.wei_dt == s8
+            && jcp.ngroups == 1 && !jcp.is_1x1 && !jcp.wei_plain
+            && !jcp.s8s8_compensation_required && vpad_ok
             && IMPLICATION(allow_perf_heuristics(jcp),
                     mmla_shape_ok
                             && int8_large_spatial_ok(
@@ -2097,9 +2097,11 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
             start_ocb = nstl::max(start_ocb, div_up(16, jcp.acc_simd_w));
 
         static const char *dbg_ocb = ::getenv("ONEDNN_MMLA_OC_BLOCK");
+        const int mmla_max_ocb
+                = isa == sve_128 && !dbg_ocb ? 16 : mmla_max_oc_block;
         if (jcp.use_mmla)
-            start_ocb = nstl::min(div_up(jcp.oc, jcp.acc_simd_w),
-                    mmla_max_oc_block / jcp.acc_simd_w);
+            start_ocb = nstl::min(div_up(rnd_up(jcp.oc, 8), jcp.acc_simd_w),
+                    mmla_max_ocb / jcp.acc_simd_w);
 
         auto finish_ocb = 1;
         for (auto ocb = start_ocb; ocb >= finish_ocb; ocb--) {
@@ -2108,10 +2110,14 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
             cur_brgb.oc_block = ocb * jcp.acc_simd_w;
             cur_brgb.nb_oc = utils::div_up(jcp.oc, cur_brgb.oc_block);
             if (!cur_brgb.fast_check_oc_block()) continue;
+            if (jcp.use_mmla && !one_of(cur_brgb.oc_block, 8, 16, 24)) continue;
             if (jcp.use_mmla && dbg_ocb && cur_brgb.oc_block != ::atoi(dbg_ocb))
                 continue;
             // eff heuristics seem to be wrong for sve_128, <16 is always worse
-            if (isa == sve_128 && cur_brgb.oc_block < 16) break;
+            if (isa == sve_128 && cur_brgb.oc_block < 16
+                    && !(jcp.use_mmla && dbg_ocb)
+                    && !(jcp.use_mmla && best_brgb.ic_block == 0))
+                break;
 
             const status_t blocking_ok = cur_brgb.calc_blocks();
             if (blocking_ok != status::success) continue;

@@ -666,7 +666,10 @@ void evaluateG(const kcatalog::Entry *const *entries, int n, const EvaluateParam
 bool gbrRowOK(const kcatalog::Entry &e, const EvaluateParams &p)
 {
     auto &s = gbr::scorers[int(e.model.params[0])];
-    return gbr::deviceOK(s, p.deviceId, ngen::getCore(p.product.family)) && gbr::alignOK(s, p.sizes.m, p.sizes.k);
+    // K in bytes of B, as the scorer's features read it.
+    auto kBytes = (p.sizes.k * extPrecision(e.selector.precisions[1], false).bits() + 7) / 8;
+    return gbr::deviceOK(s, p.deviceId, ngen::getCore(p.product.family)) && gbr::alignOK(s, p.sizes.m, p.sizes.k)
+            && gbr::sizeOK(s, p.sizes.n, kBytes);
 }
 
 bool gbrSupported(const GEMMProblem &problem, const EvaluateParams &p) {

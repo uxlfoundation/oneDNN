@@ -291,6 +291,10 @@ bool alignOK(const Scorer &s, int64_t m, int64_t k) {
     return m % s.mAlign == 0 && k % s.kAlign == 0;
 }
 
+bool sizeOK(const Scorer &s, int64_t n, int64_t kBytes) {
+    return n <= s.nMax && kBytes <= s.kBytesMax;
+}
+
 void score(int scorer, const Row *rows, int n, const Shape &shape, double *out) {
     if (n == 0) return;
     std::vector<double> X(size_t(n) * nFeatures);

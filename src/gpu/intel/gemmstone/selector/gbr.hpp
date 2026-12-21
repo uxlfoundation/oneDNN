@@ -59,6 +59,8 @@ struct Scorer {
     ngen::HW hw;
     // The domain: jit M, K multiples (elements)
     int mAlign, kAlign;
+    // The trained sizes: jit N and K in bytes of B, at most
+    int64_t nMax, kBytesMax;
 };
 
 // Whether a scorer's gate admits the device.
@@ -66,6 +68,9 @@ bool deviceOK(const Scorer &s, uint32_t deviceId, ngen::HW hw);
 
 // Whether jit m, k are in a scorer's domain.
 bool alignOK(const Scorer &s, int64_t m, int64_t k);
+
+// Whether jit n and K in bytes of B are within a scorer's trained sizes.
+bool sizeOK(const Scorer &s, int64_t n, int64_t kBytes);
 
 // mx: K bytes of the narrower of A, B
 extern const int mxKBytes;

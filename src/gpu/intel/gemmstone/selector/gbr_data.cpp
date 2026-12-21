@@ -11865,20 +11865,20 @@ static const uint64_t s13Blob[3313] = {
 };
 const int nScorers = 14;
 const Scorer scorers[14] = {
-    {200, 10, 5, s0ThrCount, s0Thr, s0Scale, s0Blob, 1, s0Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s1ThrCount, s1Thr, s1Scale, s1Blob, 1, s1Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s2ThrCount, s2Thr, s2Scale, s2Blob, 1, s2Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s3ThrCount, s3Thr, s3Scale, s3Blob, 1, s3Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s4ThrCount, s4Thr, s4Scale, s4Blob, 1, s4Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s5ThrCount, s5Thr, s5Scale, s5Blob, 1, s5Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s6ThrCount, s6Thr, s6Scale, s6Blob, 1, s6Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s7ThrCount, s7Thr, s7Scale, s7Blob, 1, s7Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s8ThrCount, s8Thr, s8Scale, s8Blob, 1, s8Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s9ThrCount, s9Thr, s9Scale, s9Blob, 1, s9Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s10ThrCount, s10Thr, s10Scale, s10Blob, 1, s10Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s11ThrCount, s11Thr, s11Scale, s11Blob, 1, s11Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s12ThrCount, s12Thr, s12Scale, s12Blob, 1, s12Ids, ngen::HW::Unknown, 16, 16},
-    {200, 10, 5, s13ThrCount, s13Thr, s13Scale, s13Blob, 1, s13Ids, ngen::HW::Unknown, 16, 16}
+    {200, 10, 5, s0ThrCount, s0Thr, s0Scale, s0Blob, 1, s0Ids, ngen::HW::Unknown, 16, 16, 131072, 73728},
+    {200, 10, 5, s1ThrCount, s1Thr, s1Scale, s1Blob, 1, s1Ids, ngen::HW::Unknown, 16, 16, 131072, 36864},
+    {200, 10, 5, s2ThrCount, s2Thr, s2Scale, s2Blob, 1, s2Ids, ngen::HW::Unknown, 16, 16, 131072, 18432},
+    {200, 10, 5, s3ThrCount, s3Thr, s3Scale, s3Blob, 1, s3Ids, ngen::HW::Unknown, 16, 16, 131072, 114688},
+    {200, 10, 5, s4ThrCount, s4Thr, s4Scale, s4Blob, 1, s4Ids, ngen::HW::Unknown, 16, 16, 131072, 57344},
+    {200, 10, 5, s5ThrCount, s5Thr, s5Scale, s5Blob, 1, s5Ids, ngen::HW::Unknown, 16, 16, 131072, 18432},
+    {200, 10, 5, s6ThrCount, s6Thr, s6Scale, s6Blob, 1, s6Ids, ngen::HW::Unknown, 16, 16, 131072, 114688},
+    {200, 10, 5, s7ThrCount, s7Thr, s7Scale, s7Blob, 1, s7Ids, ngen::HW::Unknown, 16, 16, 131072, 57344},
+    {200, 10, 5, s8ThrCount, s8Thr, s8Scale, s8Blob, 1, s8Ids, ngen::HW::Unknown, 16, 16, 131072, 57344},
+    {200, 10, 5, s9ThrCount, s9Thr, s9Scale, s9Blob, 1, s9Ids, ngen::HW::Unknown, 16, 16, 131072, 114688},
+    {200, 10, 5, s10ThrCount, s10Thr, s10Scale, s10Blob, 1, s10Ids, ngen::HW::Unknown, 16, 16, 131072, 57344},
+    {200, 10, 5, s11ThrCount, s11Thr, s11Scale, s11Blob, 1, s11Ids, ngen::HW::Unknown, 16, 16, 131072, 57344},
+    {200, 10, 5, s12ThrCount, s12Thr, s12Scale, s12Blob, 1, s12Ids, ngen::HW::Unknown, 16, 16, 131072, 28672},
+    {200, 10, 5, s13ThrCount, s13Thr, s13Scale, s13Blob, 1, s13Ids, ngen::HW::Unknown, 16, 16, 131072, 28672}
 };
 
 } // namespace gbr

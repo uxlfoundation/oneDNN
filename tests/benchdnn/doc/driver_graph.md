@@ -213,6 +213,15 @@ into an inference one. Only the last output, other than the first one, can be
 removed, and it may be consumed by `End` operations only, which are removed
 along with it.
 
+Setting `KIND` to `remove_input:LT_ID[:LT_ID...]` removes the listed input
+logical tensors from the operation, e.g. zero points of a DynamicDequantize, or
+both `gamma` and `beta` of a LayerNorm. The listed tensors must be exactly the
+trailing inputs of the operation, in any order, and can't include the first
+one. An operation producing a removed tensor is removed recursively if nothing
+else consumes its outputs. Whether the operation is valid without the inputs is
+up to the library to decide; related attributes, e.g. `use_affine`, may need an
+`--op-attrs` update.
+
 ``` sh
 # Run the same graph as Add, Divide, Maximum, and Subtract alternatives.
 ./benchdnn --mode=C --graph \

@@ -1943,6 +1943,16 @@ int flex_rewrite_t::op_kind_rewrite(deserialized_graph_t &dgraph) {
             continue;
         }
 
+        static const std::string remove_input_prefix = "remove_input:";
+        if (v.second.compare(0, remove_input_prefix.size(), remove_input_prefix)
+                == 0) {
+            SAFE(remove_op_input(it,
+                         v.second.substr(remove_input_prefix.size()),
+                         dropped_lt_ids),
+                    WARN);
+            continue;
+        }
+
         auto &aop = *it;
         auto op_driver = aop.opkind2driver();
 
@@ -2139,6 +2149,74 @@ int flex_rewrite_t::remove_op(deserialized_graph_t &dgraph,
 
     // Remove the op from the graph.
     dgraph.ops_.erase(op_it);
+
+    return OK;
+}
+
+int flex_rewrite_t::remove_op_input(
+        std::vector<deserialized_op_t>::iterator op_it,
+        const std::string &lt_ids_str, std::vector<size_t> &dropped_lt_ids) {
+    auto &aop = *op_it;
+
+    std::vector<size_t> lt_ids;
+    size_t pos = 0;
+    while (pos != std::string::npos) {
+        const auto lt_id_str = parser::get_substr(
+                lt_ids_str, pos, ':', /* allow_dangling = */ true);
+        if (lt_id_str.empty()
+                || lt_id_str.find_first_not_of("0123456789")
+                        != std::string::npos) {
+            BENCHDNN_PRINT(0,
+                    "graph: rewrite: input removal of op with ID `%zd` "
+                    "failed. `%s` is not a logical tensor ID.\n",
+                    aop.id_, lt_id_str.c_str());
+            SAFE(FAIL, WARN);
+        }
+        const size_t lt_id = std::stoull(lt_id_str);
+        if (std::find(lt_ids.begin(), lt_ids.end(), lt_id) != lt_ids.end()) {
+            BENCHDNN_PRINT(0,
+                    "graph: rewrite: input removal of op with ID `%zd` "
+                    "failed. Logical tensor `%zd` is listed more than once.\n",
+                    aop.id_, lt_id);
+            SAFE(FAIL, WARN);
+        }
+        const bool is_input = std::any_of(aop.in_lts_.begin(),
+                aop.in_lts_.end(), [lt_id](const deserialized_lt_t &lt) {
+            return lt.id_ == lt_id;
+        });
+        if (!is_input) {
+            BENCHDNN_PRINT(0,
+                    "graph: rewrite: input removal of op with ID `%zd` "
+                    "failed. Logical tensor `%zd` is not an input of the op.\n",
+                    aop.id_, lt_id);
+            SAFE(FAIL, WARN);
+        }
+        lt_ids.push_back(lt_id);
+    }
+
+    // Op inputs are positional, so only trailing ones can go without changing
+    // the meaning of the rest, and input 0 is the op operand itself. Whether
+    // the op may go without those inputs is up to the library to decide.
+    const size_t n_inputs = aop.in_lts_.size();
+    const size_t n_removed = lt_ids.size();
+    const bool is_trailing = n_removed < n_inputs
+            && std::all_of(aop.in_lts_.begin() + (n_inputs - n_removed),
+                    aop.in_lts_.end(), [&lt_ids](const deserialized_lt_t &lt) {
+        return std::find(lt_ids.begin(), lt_ids.end(), lt.id_) != lt_ids.end();
+    });
+    if (!is_trailing) {
+        BENCHDNN_PRINT(0,
+                "graph: rewrite: input removal of op with ID `%zd` failed. "
+                "Only trailing inputs, other than the first one, can be "
+                "removed.\n",
+                aop.id_);
+        SAFE(FAIL, WARN);
+    }
+
+    aop.in_lts_.resize(n_inputs - n_removed);
+    // The tensors may be the last use of their producers, which must be erased
+    // to not become extra graph outputs.
+    dropped_lt_ids.insert(dropped_lt_ids.end(), lt_ids.begin(), lt_ids.end());
 
     return OK;
 }

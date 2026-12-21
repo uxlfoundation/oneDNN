@@ -76,6 +76,8 @@ private:
     int remove_op(deserialized_graph_t &dgraph,
             std::vector<deserialized_op_t>::iterator op_it,
             std::vector<size_t> &dropped_lt_ids);
+    int remove_op_input(std::vector<deserialized_op_t>::iterator op_it,
+            const std::string &lt_ids_str, std::vector<size_t> &dropped_lt_ids);
     int remove_op_output(deserialized_graph_t &dgraph,
             std::vector<deserialized_op_t>::iterator op_it,
             const std::string &lt_id_str);

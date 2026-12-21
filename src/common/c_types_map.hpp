@@ -52,6 +52,16 @@ const status_t runtime_error = dnnl_runtime_error;
 const status_t not_required = dnnl_not_required;
 } // namespace status
 
+using verbose_severity_t = dnnl_verbose_severity_t;
+namespace verbose_severity {
+const verbose_severity_t off = dnnl_verbose_severity_off;
+const verbose_severity_t error = dnnl_verbose_severity_error;
+const verbose_severity_t warn = dnnl_verbose_severity_warn;
+const verbose_severity_t info = dnnl_verbose_severity_info;
+const verbose_severity_t debug = dnnl_verbose_severity_debug;
+const verbose_severity_t trace = dnnl_verbose_severity_trace;
+} // namespace verbose_severity
+
 using prop_kind_t = dnnl_prop_kind_t;
 namespace prop_kind {
 const prop_kind_t undef = dnnl_prop_kind_undef;

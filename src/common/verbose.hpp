@@ -239,6 +239,17 @@ struct verbose_t {
         level1 = error | exec_profile | warn,
         level2 = error | exec_profile | warn | create_profile,
 
+        // Cumulative masks translate severity levels into existing verbose
+        // flags without enabling developer-only debuginfo.
+        severity_off = none,
+        severity_error = error,
+        severity_warn = severity_error | warn,
+        severity_info
+        = severity_warn | create_profile | exec_profile | profile_externals,
+        severity_debug
+        = severity_info | create_check | exec_check | create_dispatch,
+        severity_trace = severity_debug | trace,
+
         all = (uint32_t)-1,
     };
 

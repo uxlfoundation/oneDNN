@@ -69,6 +69,27 @@ typedef enum {
 
 /// @} dnnl_api_utils
 
+/// @addtogroup dnnl_api_service
+/// @{
+
+/// Verbose output severity.
+typedef enum {
+    /// Disable verbose output.
+    dnnl_verbose_severity_off = 0,
+    /// Errors only.
+    dnnl_verbose_severity_error = 1,
+    /// Errors and warnings.
+    dnnl_verbose_severity_warn = 2,
+    /// Errors, warnings, and profiling information.
+    dnnl_verbose_severity_info = 3,
+    /// Errors, warnings, profiling information, checks, and dispatch details.
+    dnnl_verbose_severity_debug = 4,
+    /// Enable all severity levels, including trace markers.
+    dnnl_verbose_severity_trace = 5,
+} dnnl_verbose_severity_t;
+
+/// @} dnnl_api_service
+
 /// @addtogroup dnnl_api_data_types Data types
 /// @{
 

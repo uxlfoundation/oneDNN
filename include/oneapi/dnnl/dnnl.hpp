@@ -14128,6 +14128,36 @@ inline status set_verbose(int level) {
     return static_cast<status>(dnnl_set_verbose(level));
 }
 
+/// Verbose output severity.
+enum class verbose_severity {
+    /// Disable verbose output.
+    off = dnnl_verbose_severity_off,
+    /// Errors only.
+    error = dnnl_verbose_severity_error,
+    /// Errors and warnings.
+    warn = dnnl_verbose_severity_warn,
+    /// Errors, warnings, and profiling information.
+    info = dnnl_verbose_severity_info,
+    /// Errors, warnings, profiling information, checks, and dispatch details.
+    debug = dnnl_verbose_severity_debug,
+    /// Enable all severity levels, including trace markers.
+    trace = dnnl_verbose_severity_trace,
+};
+
+/// @copydoc dnnl_set_verbose_v2()
+inline status set_verbose(verbose_severity severity) {
+    return static_cast<status>(dnnl_set_verbose_v2(
+            static_cast<dnnl_verbose_severity_t>(severity)));
+}
+
+/// @copydoc dnnl_get_verbose_v2()
+inline verbose_severity get_verbose_severity() {
+    dnnl_verbose_severity_t severity;
+    error::wrap_c_api(
+            dnnl_get_verbose_v2(&severity), "could not get verbose severity");
+    return static_cast<verbose_severity>(severity);
+}
+
 /// Checks if verbose profiling mode is enabled.
 ///
 /// @returns @c true if verbose profiling is enabled and @c false

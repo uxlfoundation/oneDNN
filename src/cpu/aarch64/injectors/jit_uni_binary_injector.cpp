@@ -1104,7 +1104,7 @@ void jit_uni_binary_injector_t<isa>::calculate_mb_sp_nspc(
     const auto C = rhs_arg_static_params_.dst_d.padded_dims()[1];
 
     host_->mov_imm(X_TMP_1, C);
-    host_->umod(X_TMP_0, tmp_reg, X_TMP_1);
+    host_->udiv(X_TMP_0, tmp_reg, X_TMP_1);
 }
 
 template <cpu_isa_t isa>

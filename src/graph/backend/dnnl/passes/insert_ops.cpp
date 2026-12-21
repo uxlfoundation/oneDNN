@@ -868,18 +868,20 @@ status_t insert_unsqueeze_and_squeeze_for_matmul(
             if (i == 1 && op->has_attr(op_attr::fusion_info)) {
                 fusion_info_t fusion_info
                         = op->get_attr<fusion_info_t>(op_attr::fusion_info);
-                op_t *scales_op = fusion_info.get_mutable_scales(true, 1);
-                const bool is_per_group
-                        = scales_op && utils::has_group_shape(scales_op);
-                if (scales_op && scales_op->has_attr(op_attr::mask)
-                        && scales_op->get_attr<int64_t>(op_attr::mask) != 0
-                        && !is_per_group && !axes.empty()) {
+                for (op_t *quant_op : {fusion_info.get_mutable_scales(true, 1),
+                             fusion_info.get_mutable_zero_points(true, 1)}) {
+                    const bool is_per_group
+                            = quant_op && utils::has_group_shape(quant_op);
+                    if (!quant_op || !quant_op->has_attr(op_attr::mask)
+                            || quant_op->get_attr<int64_t>(op_attr::mask) == 0
+                            || is_per_group || axes.empty())
+                        continue;
                     const int64_t mask
-                            = scales_op->get_attr<int64_t>(op_attr::mask);
+                            = quant_op->get_attr<int64_t>(op_attr::mask);
                     const int64_t remapped_mask = wei_ndims == 1
                             ? 1LL << (unsqueezed_dst_ndims - 1)
                             : mask << batch_dim_num;
-                    scales_op->set_attr<int64_t>(op_attr::mask, remapped_mask);
+                    quant_op->set_attr<int64_t>(op_attr::mask, remapped_mask);
                 }
                 op->set_attr<fusion_info_t>(op_attr::fusion_info, fusion_info);
             }

@@ -24,6 +24,8 @@ governance:
 - changed-files:
   - any-glob-to-any-file:
     - '.github/CODEOWNERS'
+    - '.github/ISSUE_TEMPLATE/**'
+    - '.github/pull_request_template.md'
     - 'rfcs/template.md'
     - 'README.md'
     - 'SECURITY.md'

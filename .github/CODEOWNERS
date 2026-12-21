@@ -61,6 +61,8 @@
 
 # Governance and process
 /.github/CODEOWNERS @uxlfoundation/onednn-maintain
+/.github/ISSUE_TEMPLATE/ @uxlfoundation/onednn-maintain
+/.github/pull_request_template.md @uxlfoundation/onednn-maintain
 /SECURITY.md @uxlfoundation/onednn-maintain
 /MAINTAINERS.md @uxlfoundation/onednn-maintain
 /CONTRIBUTING.md @uxlfoundation/onednn-maintain

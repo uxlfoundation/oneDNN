@@ -79,6 +79,10 @@ pass::pass_registry_t dnnl_backend_t::pass_registry_
 
 size_t dnnl_backend_t::get_mem_size(const logical_tensor_t &lt) const {
     auto md = make_dnnl_memory_desc(lt);
+    // make_dnnl_memory_desc() returns an empty descriptor for an opaque layout
+    // id this backend never handed out, and such an id describes no memory.
+    if (md.is_zero() && logical_tensor_wrapper_t(lt).is_opaque())
+        return static_cast<size_t>(-1);
     return md.get_size();
 }
 

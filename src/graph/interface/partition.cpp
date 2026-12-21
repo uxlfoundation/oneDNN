@@ -128,8 +128,11 @@ status_t dnnl_graph_partition_create_with_op(
         backend_t *bkd = const_cast<backend_t *>(
                 backend_registry_t::get_singleton().get_registered_backend(
                         valid_layout_id));
-        assertm(bkd != nullptr,
-                "backend is not valid since layout id maybe not correct.");
+        if (bkd == nullptr) {
+            assertm(false,
+                    "backend is not valid since layout id maybe not correct.");
+            return status::invalid_arguments;
+        }
         ret = bkd->get_partitions(g, partition_policy::fusion);
         if (ret != status::success) return ret;
     }

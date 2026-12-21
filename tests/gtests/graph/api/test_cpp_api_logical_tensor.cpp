@@ -337,6 +337,25 @@ TEST(APILogicalTensor, LogicalTensorSize) {
     ASSERT_EQ(lt_4.get_mem_size(), (num_elem + 1) / 2);
 }
 
+TEST(APILogicalTensor, UnknownOpaqueLayoutId) {
+    using logical_tensor = dnnl::graph::logical_tensor;
+    using data_type = logical_tensor::data_type;
+
+    const size_t id = 123;
+    const logical_tensor::dims shape = {3, 4};
+    const size_t unknown_size = static_cast<size_t>(-1);
+
+    // The low 4 bits of an opaque layout id select the backend and the rest
+    // is an index into that backend's layout table. Neither half is validated
+    // on the way in, so walk every backend id with an index no backend can
+    // have handed out.
+    for (size_t backend_id = 0; backend_id < 16; ++backend_id) {
+        const size_t layout_id = (static_cast<size_t>(1) << 40) | backend_id;
+        logical_tensor lt {id, data_type::f32, shape, layout_id};
+        ASSERT_EQ(lt.get_mem_size(), unknown_size);
+    }
+}
+
 TEST(APILogicalTensor, HostScalarDataTypes) {
     using logical_tensor = dnnl::graph::logical_tensor;
     using data_type = logical_tensor::data_type;

@@ -50,6 +50,9 @@ size_t logical_tensor_wrapper_t::size() const {
         auto backend
                 = backend_registry_t::get_singleton().get_registered_backend(
                         layout_id);
+        // The layout id does not name a registered backend, so the size cannot
+        // be determined.
+        if (!backend) return (size_t)-1;
 
         // Before pass a logical tensor to specific backend, we should remove
         // the encoded backend id from the layout id. Because each backend is
@@ -142,6 +145,9 @@ bool logical_tensor_wrapper_t::is_similar(const logical_tensor_t &lhs,
         auto backend
                 = backend_registry_t::get_singleton().get_registered_backend(
                         layout_id);
+        // The layout id does not name a registered backend, so the two layouts
+        // cannot be compared.
+        if (!backend) return false;
 
         // Before pass a logical tensor to specific backend, we should remove
         // the encoded backend id from the layout id. Because each backend is

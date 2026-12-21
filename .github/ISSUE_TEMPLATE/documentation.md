@@ -1,6 +1,6 @@
 ---
 name: Request a documentation change
-about: Use this template to report documentation issue or request documentation changes
+about: Use this template to report a documentation issue or request a documentation change
 title: ''
 labels: ['documentation', 'needs-triage']
 type: 'Bug'
@@ -13,8 +13,8 @@ guidance on what factors are considered important for a documentation
 issue.
 
 # URLs
-Include pointers to documents that are impacted.
+Include links to the affected documents.
 
 # Additional details
-Provide detailed description of the expected changes in documentation
-and suggestions you have.
+Provide a detailed description of the expected changes in documentation
+and any suggestions you have.

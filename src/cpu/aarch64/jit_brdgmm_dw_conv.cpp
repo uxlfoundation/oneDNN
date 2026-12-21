@@ -200,9 +200,12 @@ status_t brdgmm_dw_convolution_fwd_t<isa>::pd_t::init(const engine_t *engine) {
                            false /*sum_requires_scale_one*/,
                            false /*sum_requires_zp_zero*/,
                            true /*sum_requires_same_params*/,
-                           {broadcasting_strategy_t::per_oc,
+                           {
+                                   broadcasting_strategy_t::per_oc,
                                    broadcasting_strategy_t::scalar,
-                                   broadcasting_strategy_t::no_broadcast}}),
+                                   broadcasting_strategy_t::no_broadcast,
+                                   broadcasting_strategy_t::per_mb,
+                           }}),
             VERBOSE_UNSUPPORTED_POSTOP);
     jcp.with_post_ops = attr()->post_ops_.len() > 0;
 

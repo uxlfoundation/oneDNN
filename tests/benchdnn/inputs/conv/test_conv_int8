@@ -14,3 +14,5 @@
 --batch=harness_conv_depthwise_int8
 
 --batch=harness_conv_zero_points
+
+--batch=harness_conv_int8_mmla

@@ -269,13 +269,13 @@ private:
             mmla_pack_kernels_[2];
     int mmla_pack_K_[2] = {0, 0};
 
-    void mmla_pack_src(brgemm_thread_ctx_t &btc, int bs, int rows,
+    void mmla_pack_src(brgemm_thread_ctx_t &btc, int bs, int ow_l, int oh_l,
             bool is_k_tail, int kd_b, int kd_e, int kh_b, int kh_e, int iid,
-            int iih, bool mark_dh_padding) const;
+            int iih, int iiw_b) const;
 
     void mmla_compute_wei_sums(const char *weights, int32_t *wsum) const;
-    bool mmla_zp_correction(const brgemm_thread_ctx_t &btc, int rows, int N,
-            int iid, int iih, const dim_t *kw_top_vpads,
+    bool mmla_zp_correction(const brgemm_thread_ctx_t &btc, int ow_l, int oh_l,
+            int N, int iid, int iih, const dim_t *kw_top_vpads,
             const dim_t *kw_bottom_vpads, int32_t *corr, dim_t ldc) const;
 
     size_t acc_dsz, bia_dsz, src_dsz, wei_dsz, dst_dsz;

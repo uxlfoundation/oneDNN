@@ -17,6 +17,7 @@
 *******************************************************************************/
 
 #include <cassert>
+#include <cstdlib>
 
 #include "common/c_types_map.hpp"
 #include "common/compiler_workarounds.hpp"
@@ -110,11 +111,9 @@ void brgemm_convolution_fwd_t<isa>::pd_t::init_batch(int icc,
                         brg_batch[b_idx].offset.A = (dim_t)A_addr - (dim_t)ptrA;
                         brg_batch[b_idx].offset.B = (dim_t)B_addr - (dim_t)ptrB;
                     }
-                    if (jcp.max_vpad != 0 || jcp.use_mmla) {
-                        brg_batch[b_idx].vvpad.top
-                                = kw_top_vpads ? kw_top_vpads[kw] : 0;
-                        brg_batch[b_idx].vvpad.bottom
-                                = kw_bottom_vpads ? kw_bottom_vpads[kw] : 0;
+                    if (jcp.max_vpad != 0) {
+                        brg_batch[b_idx].vvpad.top = kw_top_vpads[kw];
+                        brg_batch[b_idx].vvpad.bottom = kw_bottom_vpads[kw];
                     }
 
                     k++;
@@ -847,12 +846,11 @@ status_t brgemm_convolution_fwd_t<isa>::init(engine_t *engine) {
         // up to 8, the packer zero-fills the difference)
         mmla_pack_K_[0] = jcp.ic_block;
         mmla_pack_K_[1] = jcp.ic % jcp.ic_block;
-        const dim_t lda_bytes = static_cast<dim_t>(jcp.LDA) * src_dsz;
         for (int i = 0; i < 2; i++) {
             if (mmla_pack_K_[i] <= 0) continue;
             CHECK(safe_ptr_assign(mmla_pack_kernels_[i],
                     new jit_brgemm_conv_mmla_pack_kernel_t(
-                            jcp, mmla_pack_K_[i], lda_bytes)));
+                            jcp, mmla_pack_K_[i])));
             CHECK(mmla_pack_kernels_[i]->create_kernel());
         }
     }
@@ -986,7 +984,10 @@ status_t brgemm_convolution_fwd_t<isa>::init(engine_t *engine) {
         for (int owb = 0; owb < jcp.nb_ow; owb++) {
             const int ow = owb * jcp.ow_block;
             const bool is_ow_tail = (jcp.ow - ow < jcp.ow_block);
-            const int ow_b {ow}, ow_e {ow + (is_ow_tail ? jcp.M_tail : jcp.M)};
+            const bool mmla_rows = jcp.use_mmla && jcp.oh_block > 1;
+            const int ow_b {ow},
+                    ow_e {mmla_rows ? jcp.ow
+                                    : ow + (is_ow_tail ? jcp.M_tail : jcp.M)};
             const auto ow_l = ow_e - ow_b;
             MAYBE_UNUSED(ow_l);
             assert(0 <= ow_l && ow_l <= jcp.ow_block);
@@ -1120,6 +1121,7 @@ struct brgemm_convolution_fwd_t<isa>::brgemm_thread_ctx_t {
     // of the tile currently packed (reused across oc blocks)
     char *mmla_pack_buf {nullptr};
     char *mmla_pad_row {nullptr};
+    const char **mmla_row_tbl {nullptr};
     // out-of-range src zero point: per-tap weight sums and a C buffer
     bool mmla_zp_corr {false};
     const int32_t *mmla_wsum {nullptr};
@@ -1271,10 +1273,12 @@ status_t brgemm_convolution_fwd_t<isa>::execute(const exec_ctx_t &ctx) const {
         if (jcp.use_mmla) {
             char *const mmla_buf = inp_p_buffer
                     + static_cast<size_t>(ithr)
-                            * (jcp.mmla_pack_buffer_size
-                                    + jcp.mmla_pad_row_size);
+                            * (jcp.mmla_pack_buffer_size + jcp.mmla_pad_row_size
+                                    + jcp.mmla_row_tbl_size);
             btc.mmla_pack_buf = mmla_buf;
             btc.mmla_pad_row = mmla_buf + jcp.mmla_pack_buffer_size;
+            btc.mmla_row_tbl = reinterpret_cast<const char **>(
+                    btc.mmla_pad_row + jcp.mmla_pad_row_size);
             // padded rows hold the src zero point, so that the full-filter
             // zero-point compensation stays exact at the borders
             std::memset(btc.mmla_pad_row,
@@ -1294,7 +1298,14 @@ status_t brgemm_convolution_fwd_t<isa>::execute(const exec_ctx_t &ctx) const {
         int last_odb = -1;
         int last_ohb = -1;
         int last_owb = -1;
-        for (auto work = start; work < end; work++) {
+        assert(IMPLICATION(jcp.mmla_icc_outer,
+                jcp.loop_order == loop_ndhwgc && jcp.exec_type == exec_vpad));
+        for (auto work = start; work < end;) {
+            const int n_ocb = jcp.mmla_icc_outer
+                    ? static_cast<int>(
+                              nstl::min<dim_t>(end - work, jcp.nb_oc - ocb))
+                    : 1;
+            const int ocb_first = ocb;
             btc.g = g;
             btc.n = n;
             btc.ocb = ocb;
@@ -1320,15 +1331,24 @@ status_t brgemm_convolution_fwd_t<isa>::execute(const exec_ctx_t &ctx) const {
             auto oh_begin = ohb * jcp.oh_block;
             // if is_os_blocking is true then we do only one iteration of loop
             // by oh and process entire oh block in kernel call
-            auto oh_end = jcp.is_os_blocking
+            const bool one_call_per_oh_block
+                    = jcp.is_os_blocking || (jcp.use_mmla && jcp.oh_block > 1);
+            auto oh_end = one_call_per_oh_block
                     ? oh_begin + 1
                     : nstl::min(OH, oh_begin + jcp.oh_block);
             for_(int od = od_begin; od < od_end; od++)
             for (int oh = oh_begin; oh < oh_end; oh++) {
-                for (int icc = 0; icc < _pd->ic_chunks; icc++) {
+                for_(int icc = 0; icc < _pd->ic_chunks; icc++)
+                for (int i_ocb = 0; i_ocb < n_ocb; i_ocb++) {
                     btc.od = od;
                     btc.oh = oh;
                     btc.icc = icc;
+                    if (jcp.mmla_icc_outer) {
+                        btc.ocb = ocb_first + i_ocb;
+                        if (jcp.use_buffer)
+                            btc.c_buffer = c_buffer
+                                    + acc_dsz * i_ocb * jcp.mmla_c_slice_size;
+                    }
 
                     if (jcp.exec_type == exec_base) {
                         ker_base(btc);
@@ -1349,14 +1369,17 @@ status_t brgemm_convolution_fwd_t<isa>::execute(const exec_ctx_t &ctx) const {
                     last_owb = owb;
                 }
             }
-            if (jcp.loop_order == loop_ndhwgc)
-                nd_iterator_step(n, jcp.mb, odb, jcp.nb_od, ohb, jcp.nb_oh, owb,
-                        jcp.nb_ow, g, jcp.ngroups, ocb, jcp.nb_oc);
-            else if (jcp.loop_order == loop_ngcdhw)
-                nd_iterator_step(n, jcp.mb, g, jcp.ngroups, ocb, jcp.nb_oc, odb,
-                        jcp.nb_od, ohb, jcp.nb_oh, owb, jcp.nb_ow);
-            else
-                assert(!"Unknown loop order");
+            for (int i_ocb = 0; i_ocb < n_ocb; i_ocb++) {
+                if (jcp.loop_order == loop_ndhwgc)
+                    nd_iterator_step(n, jcp.mb, odb, jcp.nb_od, ohb, jcp.nb_oh,
+                            owb, jcp.nb_ow, g, jcp.ngroups, ocb, jcp.nb_oc);
+                else if (jcp.loop_order == loop_ngcdhw)
+                    nd_iterator_step(n, jcp.mb, g, jcp.ngroups, ocb, jcp.nb_oc,
+                            odb, jcp.nb_od, ohb, jcp.nb_oh, owb, jcp.nb_ow);
+                else
+                    assert(!"Unknown loop order");
+            }
+            work += n_ocb;
         }
     });
 
@@ -1447,9 +1470,11 @@ void brgemm_convolution_fwd_t<isa>::perform_outwork(
 
     assert(!jcp.is_os_blocking);
 
-    const bool is_ow_tail = (OW - ow < jcp.ow_block);
+    const bool mmla_rows = jcp.use_mmla && jcp.oh_block > 1;
+    const bool is_tail = mmla_rows ? (OH - btc.oh < jcp.oh_block)
+                                   : (OW - ow < jcp.ow_block);
 
-    const auto M = is_ow_tail ? jcp.M_tail : jcp.M;
+    const auto M = is_tail ? jcp.M_tail : jcp.M;
     const auto kdh_l = kd_l * kh_l;
     const auto ow_s = (kdh_l <= 0) ? ow : ker_ow_s;
     const auto ow_f = (kdh_l <= 0) ? ow : ker_ow_f;
@@ -2022,52 +2047,144 @@ void brgemm_convolution_fwd_t<isa>::ker_trans(
     }
 }
 
-// Packs the A operand of one brgemm call (already described by btc.brg_batch,
-// with real source addresses and w-padding in vvpad) into the mmla layout and
-// redirects the batch A pointers to the packed taps. The packed tile does not
-// depend on the oc block, so it is reused while the tile stays the same.
 template <cpu_isa_t isa>
 void brgemm_convolution_fwd_t<isa>::mmla_pack_src(brgemm_thread_ctx_t &btc,
-        int bs, int rows, bool is_k_tail, int kd_b, int kd_e, int kh_b,
-        int kh_e, int iid, int iih, bool mark_dh_padding) const {
+        int bs, int ow_l, int oh_l, bool is_k_tail, int kd_b, int kd_e,
+        int kh_b, int kh_e, int iid, int iih, int iiw_b) const {
     using namespace jit_brgemm_conv_mmla_pack_kernel;
+    const auto &jcp = pd()->jcp_;
     const int K = mmla_pack_K_[is_k_tail];
     const auto *pack_ker = mmla_pack_kernels_[is_k_tail].get();
     assert(pack_ker != nullptr && K > 0);
-    const dim_t tap_sz = jit_brgemm_conv_mmla_pack_kernel_t::tap_size(rows, K);
-    assert(bs * tap_sz <= pd()->jcp_.mmla_pack_buffer_size);
+    assert(jcp.brg_type == brgemm_addr && bs % KW == 0);
+
+    assert(IMPLICATION(oh_l > 1, jcp.mmla_ext_rows == 0));
+    const int n_phases = jcp.mmla_kw_phases;
+    const int rows = ow_l * oh_l;
+    const int seg_rows = ow_l + jcp.mmla_ext_rows;
+    const int rows_ext = rows + jcp.mmla_ext_rows;
+    const int n_pairs = div_up(rows_ext, 2);
+    const dim_t pair_sz = jit_brgemm_conv_mmla_pack_kernel_t::tap_size(2, K);
+    const dim_t tap_sz = n_pairs * pair_sz;
+    const int n_groups = bs / KW;
+    assert(n_groups * n_phases * tap_sz <= jcp.mmla_pack_buffer_size);
 
     const std::array<int, 9> key {
             {btc.n, btc.g, btc.od, btc.oh, btc.owb, btc.icc, kd_b * KH + kh_b,
                     (kd_e * KH + kh_e) * 2 + is_k_tail, rows}};
     if (key != btc.mmla_packed_key) {
-        if (mark_dh_padding) {
-            // taps whose input depth/row lies in padding: every row padded
-            const int k_l = (kd_e - kd_b) * (kh_e - kh_b) * KW;
-            for (int b = 0; b < bs; b++) {
-                const int k = b % k_l;
-                const int kd = kd_b + k / ((kh_e - kh_b) * KW);
-                const int kh = kh_b + (k / KW) % (kh_e - kh_b);
-                const int id = iid + kd * DD;
-                const int ih = iih + kh * DH;
-                if (id < 0 || id >= ID || ih < 0 || ih >= IH) {
-                    btc.brg_batch[b].vvpad.top = rows;
-                    btc.brg_batch[b].vvpad.bottom = 0;
+        const dim_t lda = static_cast<dim_t>(jcp.LDA) * src_dsz;
+        const dim_t h_step = SH * src_w_sz * src_dsz;
+        const int kh_l = kh_e - kh_b;
+        const int kdh_l = (kd_e - kd_b) * kh_l;
+        const char **const tbl = btc.mmla_row_tbl;
+
+        jit_brgemm_conv_mmla_pack_args_t p;
+        p.rows = tbl;
+        p.dst = btc.mmla_pack_buf;
+        p.n_pairs = n_pairs;
+        p.segs = nullptr;
+        p.n_segs = 0;
+        p.seg_pairs = 0;
+        p.pad_row = btc.mmla_pad_row;
+
+        static const bool dbg_no_segs = ::getenv("ONEDNN_MMLA_NO_SEGS");
+        const bool use_segs = !dbg_no_segs
+                && (oh_l == 1 || (ow_l % 2 == 0 && jcp.mmla_ext_rows == 0));
+        if (use_segs) {
+            auto *const segs
+                    = reinterpret_cast<jit_brgemm_conv_mmla_pack_seg_t *>(
+                            btc.mmla_row_tbl);
+            const int seg_pairs = oh_l == 1 ? n_pairs : ow_l / 2;
+            int n_segs = 0;
+            int kd_i = 0, kh_i = 0;
+            for (int g = 0; g < n_groups; g++) {
+                const int id = iid + (kd_b + kd_i) * DD;
+                const int ih0 = iih + (kh_b + kh_i) * DH;
+                const bool d_pad = id < 0 || id >= ID;
+                if (++kh_i == kh_l) {
+                    kh_i = 0;
+                    if (++kd_i == kdh_l / kh_l) kd_i = 0;
+                }
+                for (int ph = 0; ph < n_phases; ph++) {
+                    const char *const row0 = static_cast<const char *>(
+                            btc.brg_batch[g * KW + ph].ptr.A);
+                    const int iw = iiw_b + ph * DW;
+                    const int w_b = iw >= 0
+                            ? 0
+                            : nstl::min(seg_rows, div_up(-iw, SW));
+                    const int w_e = iw >= IW
+                            ? 0
+                            : nstl::min(seg_rows, div_up(IW - iw, SW));
+                    for (int j = 0; j < oh_l; j++, n_segs++) {
+                        const int ih = ih0 + j * SH;
+                        const bool dh_pad = d_pad || ih < 0 || ih >= IH;
+                        auto &sg = segs[n_segs];
+                        sg.row0 = row0 + j * h_step;
+                        sg.r_b = dh_pad ? 0 : w_b;
+                        sg.r_e = dh_pad ? 0 : w_e;
+                    }
                 }
             }
+            assert(static_cast<dim_t>(n_segs)
+                            * sizeof(jit_brgemm_conv_mmla_pack_seg_t)
+                    <= static_cast<dim_t>(jcp.mmla_row_tbl_size));
+            p.segs = segs;
+            p.n_segs = n_segs;
+            p.seg_pairs = seg_pairs;
+            (*pack_ker)(&p);
         }
-        jit_brgemm_conv_mmla_pack_args_t p;
-        p.batch = btc.brg_batch;
-        p.dst = btc.mmla_pack_buf;
-        p.pad_row = btc.mmla_pad_row;
-        p.bs = bs;
-        p.rows = rows;
-        (*pack_ker)(&p);
+        for (int g = 0; !use_segs && g < n_groups; g++) {
+            const int k = g % kdh_l;
+            const int id = iid + (kd_b + k / kh_l) * DD;
+            const int ih0 = iih + (kh_b + k % kh_l) * DH;
+            const bool d_pad = id < 0 || id >= ID;
+            for (int ph = 0; ph < n_phases; ph++, p.dst += tap_sz) {
+                const char *const row0 = static_cast<const char *>(
+                        btc.brg_batch[g * KW + ph].ptr.A);
+                const int iw = iiw_b + ph * DW;
+                const int w_b
+                        = iw >= 0 ? 0 : nstl::min(seg_rows, div_up(-iw, SW));
+                const int w_e = iw >= IW
+                        ? 0
+                        : nstl::min(seg_rows, div_up(IW - iw, SW));
+                const char **t = tbl;
+                for (int j = 0; j < oh_l; j++, t += ow_l) {
+                    const int ih = ih0 + j * SH;
+                    const bool dh_pad = d_pad || ih < 0 || ih >= IH;
+                    const int r_b = dh_pad ? seg_rows : w_b;
+                    const int r_e = dh_pad ? 0 : w_e;
+                    const char *const row = row0 + j * h_step;
+                    int r = 0;
+                    for (; r < r_b; r++)
+                        t[r] = btc.mmla_pad_row;
+                    for (; r < r_e; r++)
+                        t[r] = row + r * lda;
+                    for (; r < seg_rows; r++)
+                        t[r] = btc.mmla_pad_row;
+                }
+                if (rows_ext % 2) tbl[rows_ext] = btc.mmla_pad_row;
+                (*pack_ker)(&p);
+            }
+        }
         btc.mmla_packed_key = key;
     }
 
-    for (int b = 0; b < bs; b++)
-        btc.brg_batch[b].ptr.A = btc.mmla_pack_buf + b * tap_sz;
+    const dim_t shift_sz = jcp.mmla_kw_pair_shift * pair_sz;
+    const int kw_step = jcp.mmla_kw_step;
+    const char *grp = btc.mmla_pack_buf;
+    for (int g = 0, b = 0; g < n_groups; g++, grp += n_phases * tap_sz) {
+        const char *tap = grp;
+        for (int kw = 0, ph = 0; kw < KW; kw++, b++) {
+            btc.brg_batch[b].ptr.A = tap;
+            if (++ph == kw_step) {
+                ph = 0;
+                tap += shift_sz - (kw_step - 1) * tap_sz;
+            } else {
+                tap += tap_sz;
+            }
+        }
+    }
 }
 
 // wsum[ocb][tap][oc] = sum over ic of the (mmla-layout) weights
@@ -2100,29 +2217,20 @@ void brgemm_convolution_fwd_t<isa>::mmla_compute_wei_sums(
 // Returns false (corr untouched) when no row of the tile touches padding.
 template <cpu_isa_t isa>
 bool brgemm_convolution_fwd_t<isa>::mmla_zp_correction(
-        const brgemm_thread_ctx_t &btc, int rows, int N, int iid, int iih,
-        const dim_t *kw_top_vpads, const dim_t *kw_bottom_vpads, int32_t *corr,
-        dim_t ldc) const {
+        const brgemm_thread_ctx_t &btc, int ow_l, int oh_l, int N, int iid,
+        int iih, const dim_t *kw_top_vpads, const dim_t *kw_bottom_vpads,
+        int32_t *corr, dim_t ldc) const {
     const auto _pd = pd();
     const auto &jcp = _pd->jcp_;
     const int32_t *wsum = btc.mmla_wsum + btc.ocb * KS * jcp.oc_block;
+    const int rows = ow_l * oh_l;
 
     bool any = false;
     for_(int kd = 0; kd < KD; kd++)
     for_(int kh = 0; kh < KH; kh++)
     for (int kw = 0; kw < KW; kw++) {
         const int id = iid + kd * DD;
-        const int ih = iih + kh * DH;
-        const bool full = id < 0 || id >= ID || ih < 0 || ih >= IH;
-        const int top = full ? rows : static_cast<int>(kw_top_vpads[kw]);
-        const int bot = full ? 0 : static_cast<int>(kw_bottom_vpads[kw]);
-        if (top == 0 && bot == 0) continue;
-        if (!any) {
-            for (int r = 0; r < rows; r++)
-                for (int n = 0; n < N; n++)
-                    corr[r * ldc + n] = 0;
-            any = true;
-        }
+        const bool d_pad = id < 0 || id >= ID;
         const int t
                 = (_pd->maybe_invert(kd, KD) * KH + _pd->maybe_invert(kh, KH))
                         * KW
@@ -2133,9 +2241,23 @@ bool brgemm_convolution_fwd_t<isa>::mmla_zp_correction(
                 for (int n = 0; n < N; n++)
                     corr[r * ldc + n] += s[n];
         };
-        const int top_e = nstl::min(top, rows);
-        add_rows(0, top_e);
-        add_rows(nstl::max(rows - bot, top_e), rows);
+        for (int j = 0; j < oh_l; j++) {
+            const int ih = iih + j * SH + kh * DH;
+            const bool full = d_pad || ih < 0 || ih >= IH;
+            const int top = full
+                    ? ow_l
+                    : nstl::min(ow_l, static_cast<int>(kw_top_vpads[kw]));
+            const int bot = full ? 0 : static_cast<int>(kw_bottom_vpads[kw]);
+            if (top == 0 && bot == 0) continue;
+            if (!any) {
+                for (int r = 0; r < rows; r++)
+                    for (int n = 0; n < N; n++)
+                        corr[r * ldc + n] = 0;
+                any = true;
+            }
+            add_rows(j * ow_l, j * ow_l + top);
+            add_rows(j * ow_l + nstl::max(ow_l - bot, top), (j + 1) * ow_l);
+        }
     }
     if (!any) return false;
 
@@ -2163,7 +2285,10 @@ void brgemm_convolution_fwd_t<isa>::ker_vpad(brgemm_thread_ctx_t &btc) const {
                     * (btc.g * _pd->wei_g_stride
                             + btc.ocb * _pd->wei_ocb_stride);
 
-    const int ow_b {ow}, ow_e {ow + (is_ow_tail ? jcp.M_tail : jcp.M)};
+    const bool mmla_rows = jcp.use_mmla && jcp.oh_block > 1;
+    const int oh_l = mmla_rows ? nstl::min(jcp.oh_block, OH - btc.oh) : 1;
+    const int ow_b {ow},
+            ow_e {mmla_rows ? OW : ow + (is_ow_tail ? jcp.M_tail : jcp.M)};
     iiw_b = ow_b * SW - LP;
     ptr_D = dst_base
             + dst_dsz
@@ -2174,7 +2299,7 @@ void brgemm_convolution_fwd_t<isa>::ker_vpad(brgemm_thread_ctx_t &btc) const {
 
     const auto ow_l = ow_e - ow_b;
     assert(0 <= ow_l && ow_l <= jcp.ow_block);
-    const auto ker_i = ow_l - 1;
+    const auto ker_i = ow_l * oh_l - 1;
     const dim_t *const __restrict kw_top_vpads
             = owb_kw_top_vpads.data() + btc.owb * KW;
     const dim_t *const __restrict kw_bottom_vpads
@@ -2185,10 +2310,11 @@ void brgemm_convolution_fwd_t<isa>::ker_vpad(brgemm_thread_ctx_t &btc) const {
     // rows instead, so every output sees the full filter and the full-filter
     // zero-point compensation is exact.
     const bool mmla_full_taps = jcp.use_mmla && jcp.src_zero_point;
+    const bool mmla_full_kh = mmla_full_taps || mmla_rows;
     const int kd_sv = mmla_full_taps ? 0 : kd_s;
     const int kd_fv = mmla_full_taps ? KD : kd_f;
-    const int kh_sv = mmla_full_taps ? 0 : kh_s;
-    const int kh_fv = mmla_full_taps ? KH : kh_f;
+    const int kh_sv = mmla_full_kh ? 0 : kh_s;
+    const int kh_fv = mmla_full_kh ? KH : kh_f;
 
     const auto call_brgemm
             = [&](int brg_idx, int ic_block_s, int n_ic_blocks,
@@ -2204,8 +2330,8 @@ void brgemm_convolution_fwd_t<isa>::ker_vpad(brgemm_thread_ctx_t &btc) const {
                 kh_b, kh_e, 0, KW, k_l, btc.brg_batch);
 
         if (jcp.use_mmla)
-            mmla_pack_src(btc, k_l * n_ic_blocks, ow_l, is_k_tail, kd_b, kd_e,
-                    kh_b, kh_e, iid, iih, mmla_full_taps);
+            mmla_pack_src(btc, k_l * n_ic_blocks, ow_l, oh_l, is_k_tail, kd_b,
+                    kd_e, kh_b, kh_e, iid, iih, iiw_b);
 
         call_brgemm_kernel(btc, brg_ker, k_l * n_ic_blocks, ptr_C_call, ptr_D,
                 bias_w, g_oc, do_postops, comp_ker_offs, false);
@@ -2227,7 +2353,7 @@ void brgemm_convolution_fwd_t<isa>::ker_vpad(brgemm_thread_ctx_t &btc) const {
             corr = reinterpret_cast<int32_t *>(ptr_C);
         else
             corr = btc.mmla_corr_buf;
-        const bool any = mmla_zp_correction(btc, ow_l, N, iid, iih,
+        const bool any = mmla_zp_correction(btc, ow_l, oh_l, N, iid, iih,
                 kw_top_vpads, kw_bottom_vpads, corr, jcp.LDC);
         if (any) ptr_C_corr = reinterpret_cast<char *>(corr);
         return any;

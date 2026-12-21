@@ -30,28 +30,21 @@ using namespace Xbyak_aarch64;
 
 #define GET_OFF(field) \
     static_cast<uint32_t>(offsetof(jit_brgemm_conv_mmla_pack_args_t, field))
-#define GET_OFF_BATCH(field) \
-    static_cast<uint32_t>(offsetof(brgemm_batch_element_t, field))
 
 jit_brgemm_conv_mmla_pack_kernel_t::jit_brgemm_conv_mmla_pack_kernel_t(
-        const jit_brgemm_conv_conf_t &ajcp, int K, dim_t lda_bytes)
+        const jit_brgemm_conv_conf_t &ajcp, int K)
     : jit_generator_t(nullptr, MAX_CODE_SIZE, true, ajcp.isa)
     , K_(K)
-    , lda_(lda_bytes)
-    , vlen_(static_cast<int>(isa_max_vlen(ajcp.isa))) {
-    assert(K_ > 0 && lda_ > 0);
+    , vlen_(static_cast<int>(isa_max_vlen(ajcp.isa)))
+    , lda_(static_cast<dim_t>(ajcp.LDA) * ajcp.src_dsz) {
+    assert(K_ > 0);
 }
 
-void jit_brgemm_conv_mmla_pack_kernel_t::select_row_src(
-        const XReg &dst, const XReg &row_idx, const XReg &row_addr) {
-    Label done;
-    mov(dst, reg_pad);
-    cmp(row_idx, reg_top);
-    b(LT, done);
-    cmp(row_idx, reg_vend);
-    b(GE, done);
-    mov(dst, row_addr);
-    L(done);
+void jit_brgemm_conv_mmla_pack_kernel_t::select_row(
+        const XReg &dst, const XReg &r, const XReg &addr) {
+    cmp(r, reg_rb);
+    ccmp(r, reg_re, 0, GE);
+    csel(dst, addr, reg_pad, LT);
 }
 
 // Emits the packing of one row pair: for every vlen-byte group of K, rows
@@ -116,43 +109,62 @@ void jit_brgemm_conv_mmla_pack_kernel_t::generate() {
     }
     const dim_t pair_bytes = static_cast<dim_t>(utils::div_up(K_, 8)) * 16;
 
-    ldr(reg_batch, ptr(reg_param, GET_OFF(batch)));
-    ldr(reg_dst, ptr(reg_param, GET_OFF(dst)));
-    ldr(reg_pad, ptr(reg_param, GET_OFF(pad_row)));
-    ldr(reg_bs, ptr(reg_param, GET_OFF(bs)));
     ldr(reg_rows, ptr(reg_param, GET_OFF(rows)));
+    ldr(reg_dst, ptr(reg_param, GET_OFF(dst)));
+    ldr(reg_n_pairs, ptr(reg_param, GET_OFF(n_pairs)));
+    ldr(reg_n_segs, ptr(reg_param, GET_OFF(n_segs)));
 
-    Label tap_loop, pair_loop, done;
-    cbz(reg_bs, done);
-    cbz(reg_rows, done);
-
-    L(tap_loop);
+    Label pair_loop, table_mode, done;
+    cbz(reg_n_segs, table_mode);
     {
-        ldr(reg_row0, ptr(reg_batch, GET_OFF_BATCH(ptr.A)));
-        ldr(reg_top, ptr(reg_batch, GET_OFF_BATCH(vvpad.top)));
-        ldr(reg_tmp, ptr(reg_batch, GET_OFF_BATCH(vvpad.bottom)));
-        sub(reg_vend, reg_rows, reg_tmp);
-        mov(reg_r, 0);
+        ldr(reg_segs, ptr(reg_param, GET_OFF(segs)));
+        ldr(reg_seg_pairs, ptr(reg_param, GET_OFF(seg_pairs)));
+        ldr(reg_pad, ptr(reg_param, GET_OFF(pad_row)));
+        cbz(reg_seg_pairs, done);
 
-        L(pair_loop);
+        Label seg_loop, seg_pair_loop;
+        L(seg_loop);
         {
-            select_row_src(reg_src0, reg_r, reg_row0);
-            add(reg_r1, reg_r, 1);
-            add_imm(reg_tmp, reg_row0, lda_, X_TMP_0);
-            select_row_src(reg_src1, reg_r1, reg_tmp);
+            ldr(reg_row0, ptr(reg_segs));
+            ldpsw(reg_rb, reg_re, ptr(reg_segs, 8));
+            mov(reg_r, 0);
+            mov(reg_cnt, reg_seg_pairs);
 
-            pack_pair();
+            L(seg_pair_loop);
+            {
+                select_row(reg_src0, reg_r, reg_row0);
+                add(reg_r1, reg_r, 1);
+                add_imm(reg_addr1, reg_row0, lda_, X_TMP_0);
+                select_row(reg_src1, reg_r1, reg_addr1);
 
-            add_imm(reg_dst, reg_dst, pair_bytes, X_TMP_0);
-            add_imm(reg_row0, reg_row0, 2 * lda_, X_TMP_0);
-            add(reg_r, reg_r, 2);
-            cmp(reg_r, reg_rows);
-            b(LT, pair_loop);
+                pack_pair();
+
+                add_imm(reg_dst, reg_dst, pair_bytes, X_TMP_0);
+                add_imm(reg_row0, reg_row0, 2 * lda_, X_TMP_0);
+                add(reg_r, reg_r, 2);
+                subs(reg_cnt, reg_cnt, 1);
+                b(GT, seg_pair_loop);
+            }
+
+            add(reg_segs, reg_segs, sizeof(jit_brgemm_conv_mmla_pack_seg_t));
+            subs(reg_n_segs, reg_n_segs, 1);
+            b(GT, seg_loop);
         }
+        b(done);
+    }
 
-        add_imm(reg_batch, reg_batch, sizeof(brgemm_batch_element_t), X_TMP_0);
-        subs(reg_bs, reg_bs, 1);
-        b(GT, tap_loop);
+    L(table_mode);
+    cbz(reg_n_pairs, done);
+
+    L(pair_loop);
+    {
+        ldp(reg_src0, reg_src1, post_ptr(reg_rows, 16));
+
+        pack_pair();
+
+        add_imm(reg_dst, reg_dst, pair_bytes, X_TMP_0);
+        subs(reg_n_pairs, reg_n_pairs, 1);
+        b(GT, pair_loop);
     }
     L(done);
 
@@ -160,7 +172,6 @@ void jit_brgemm_conv_mmla_pack_kernel_t::generate() {
 }
 
 #undef GET_OFF
-#undef GET_OFF_BATCH
 
 } // namespace jit_brgemm_conv_mmla_pack_kernel
 

@@ -34,6 +34,10 @@
 #include "xbyak_aarch64/xbyak_aarch64.h"
 #include "xbyak_aarch64/xbyak_aarch64_util.h"
 
+#if defined(__linux__)
+#include <sys/auxv.h>
+#endif
+
 namespace dnnl {
 namespace impl {
 namespace cpu {
@@ -263,6 +267,17 @@ inline bool isa_has_s8s8(cpu_isa_t isa) {
 inline bool mayiuse_bf16() {
     using namespace Xbyak_aarch64::util;
     return cpu().isBf16Supported();
+}
+
+inline bool mayiuse_sve_i8mm() {
+#if defined(__linux__) && defined(AT_HWCAP2)
+    constexpr unsigned long hwcap2_svei8mm = 1UL << 9;
+    static const bool has_sve_i8mm
+            = (getauxval(AT_HWCAP2) & hwcap2_svei8mm) != 0;
+    return has_sve_i8mm;
+#else
+    return false;
+#endif
 }
 
 inline bool mayiuse_f16() {

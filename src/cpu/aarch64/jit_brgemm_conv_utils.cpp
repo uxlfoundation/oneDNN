@@ -16,6 +16,9 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <cstdio>
+#include <cstdlib>
+
 #include "common/c_types_map.hpp"
 #include "common/dnnl_thread.hpp"
 #include "common/math_utils.hpp"
@@ -107,6 +110,22 @@ void set_mmla_brgattr(
     brgattr.hint_bd_block = mmla_bd_block(jcp.oc_block, M);
     brgattr.max_top_vpad = 0;
     brgattr.max_bottom_vpad = 0;
+}
+
+void mmla_kw_sharing(const jit_brgemm_conv_conf_t &jcp, int M, int &kw_step,
+        int &pair_shift, int &phases, int &ext_rows) {
+    const int dw = jcp.dilate_w + 1;
+    const int step = 2 * jcp.stride_w / math::gcd(2 * jcp.stride_w, dw);
+    const int n_steps = (jcp.kw - 1) / step;
+    const int shift = step * dw / (2 * jcp.stride_w);
+    const int ext = 2 * shift * n_steps;
+    static const bool dbg_no_share = ::getenv("ONEDNN_MMLA_NO_KW_SHARE");
+    const bool share = !dbg_no_share && jcp.oh_block <= 1 && n_steps > 0
+            && step * (M + ext) < jcp.kw * M;
+    kw_step = share ? step : jcp.kw;
+    pair_shift = share ? shift : 0;
+    phases = share ? step : jcp.kw;
+    ext_rows = share ? ext : 0;
 }
 
 bool post_ops_ok(jit_brgemm_conv_conf_t &jcp, primitive_attr_t &attr,
@@ -626,6 +645,7 @@ struct brg_blocking_t : public jit_brgemm_conv_conf_t {
             int kh_block, bool maybe_use_buffer, int max_ow_block_thr);
     bool mmla_pack_fits() const;
     bool mmla_threads_ok() const;
+    int mmla_cap_ic_block(int icb) const;
     status_t calc_blocks();
 
     bool fast_check_oc_block_1x1() const;
@@ -742,8 +762,39 @@ void brg_blocking_t::select_ic_block() {
 
     ic_block = nstl::min((exec_type == exec_trans) ? rnd_up(ic, padded_ic) : ic,
             simd_blocks * simd_w);
+    if (use_mmla) ic_block = mmla_cap_ic_block(ic_block);
 
     nb_ic = utils::div_up(ic, ic_block);
+}
+
+static constexpr int mmla_reuse_ow = 64;
+
+static dim_t mmla_L2() {
+    static const char *e = ::getenv("ONEDNN_MMLA_L2_KB");
+    return e ? static_cast<dim_t>(::atoi(e)) * 1024
+             : static_cast<dim_t>(brg_blocking_t::L2);
+}
+
+int brg_blocking_t::mmla_cap_ic_block(int icb) const {
+    static const bool dbg_no_split = ::getenv("ONEDNN_MMLA_NO_IC_SPLIT");
+    const dim_t L2 = mmla_L2();
+    if (dbg_no_split || exec_type != exec_vpad || L2 == 0) return icb;
+    const dim_t taps = static_cast<dim_t>(kd) * kh * kw;
+    const dim_t wei_bytes
+            = static_cast<dim_t>(rnd_up(oc, oc_block)) * rnd_up(ic, 8) * taps;
+    if (wei_bytes <= static_cast<dim_t>(L2)) return icb;
+    if (ow >= mmla_reuse_ow && wei_bytes <= 5 * static_cast<dim_t>(L2) / 2)
+        return icb;
+
+    constexpr int mmla_target_m = 48;
+    const int rows = nstl::max(1, nstl::min(oh, div_up(mmla_target_m, ow)));
+    const dim_t m = rnd_up(static_cast<dim_t>(ow) * rows, 2);
+    const dim_t bytes_per_ic = (m + oc_block) * taps * src_dsz;
+    const int cap = static_cast<int>(
+            rnd_dn(nstl::max<dim_t>(simd_w, (L2 / 2) / bytes_per_ic), simd_w));
+    if (cap >= icb) return icb;
+    const int chunks = div_up(ic, cap);
+    return nstl::min(icb, rnd_up(div_up(ic, chunks), simd_w));
 }
 
 status_t brg_blocking_t::estimate_brgemm_ur() {
@@ -1156,10 +1207,12 @@ float brg_blocking_t::est_eff() {
 //    and the jobs are balanced (>= 80%).
 // Candidates are visited from the widest down; see iterate_ker_block().
 bool brg_blocking_t::mmla_pack_fits() const {
-    const dim_t taps = static_cast<dim_t>(kd_block) * kh_block * kw_block;
-    const dim_t pack_bytes = static_cast<dim_t>(rnd_up(ow_block, 2))
+    int kw_step, pair_shift, phases, ext_rows;
+    mmla_kw_sharing(*this, ow_block, kw_step, pair_shift, phases, ext_rows);
+    const dim_t taps = static_cast<dim_t>(kd_block) * kh_block * phases;
+    const dim_t pack_bytes = static_cast<dim_t>(rnd_up(ow_block + ext_rows, 2))
             * rnd_up(ic_block, 8) * src_dsz * taps;
-    return ow_block <= 2 || pack_bytes <= L2 / 2;
+    return ow_block <= 2 || pack_bytes <= mmla_L2() / 2;
 }
 
 bool brg_blocking_t::mmla_threads_ok() const {
@@ -1704,6 +1757,60 @@ brgemm_broadcast_t get_zp_type(const primitive_attr_t &attr, int arg) {
             ? brgemm_broadcast_t::none
             : brgemm_broadcast_t::per_tensor;
 }
+
+static void mmla_select_oh_block(jit_brgemm_conv_conf_t &jcp) {
+    const dim_t L2 = mmla_L2();
+    const bool tile_ok = utils::one_of(jcp.ndims, 4, 5)
+            && jcp.exec_type == exec_vpad && jcp.ow_block == jcp.ow
+            && jcp.oh > 1 && jcp.kd_block == jcp.kd && jcp.kh_block == jcp.kh;
+    if (!tile_ok || L2 == 0) return;
+
+    static const bool dbg_no_rows = ::getenv("ONEDNN_MMLA_NO_ROWS");
+    static const char *dbg_div = ::getenv("ONEDNN_MMLA_ROWS_L2_DIV");
+    static const bool dbg_always = ::getenv("ONEDNN_MMLA_ROWS_ALWAYS");
+    if (dbg_no_rows) return;
+    const dim_t budget = L2 / (dbg_div ? nstl::max(1, ::atoi(dbg_div)) : 2);
+
+    const dim_t taps = static_cast<dim_t>(jcp.kd) * jcp.kh * jcp.kw;
+    const dim_t wei_ocb = static_cast<dim_t>(jcp.oc_block) * rnd_up(jcp.ic, 8)
+            * taps * jcp.wei_dsz;
+    const bool wei_reread = jcp.nb_oc * wei_ocb > L2 && jcp.ow < mmla_reuse_ow;
+    const dim_t wei_ocb_chunk = static_cast<dim_t>(jcp.oc_block)
+            * rnd_up(jcp.ic_block, 8) * taps * jcp.wei_dsz;
+    constexpr int max_odd_ow = 20;
+    const bool row_waste = jcp.ow % 2 != 0 && jcp.ow < max_odd_ow;
+    if (!wei_reread && !row_waste && !dbg_always) return;
+
+    const dim_t row_bytes
+            = static_cast<dim_t>(rnd_up(jcp.ic_block, 8)) * jcp.src_dsz * taps;
+    int prev_ohb = 0;
+    for (int n = 1; n < jcp.oh; n++) {
+        const int ohb = div_up(jcp.oh, n);
+        if (ohb == prev_ohb) continue;
+        prev_ohb = ohb;
+        if (ohb < 2) break;
+
+        const dim_t pack_bytes = rnd_up(jcp.ow * ohb, 2) * row_bytes;
+        if (pack_bytes + wei_ocb_chunk > budget) continue;
+
+        const dim_t jobs = static_cast<dim_t>(jcp.mb) * jcp.ngroups
+                * div_up(jcp.od, jcp.od_block) * div_up(jcp.oh, ohb)
+                * jcp.nb_oc;
+        const dim_t per_thr_min = nstl::min(jcp.nb_oc, 4);
+        const bool reuse_ok
+                = jobs >= static_cast<dim_t>(jcp.nthr) * per_thr_min;
+        const bool balance_ok = static_cast<float>(jobs)
+                        / rnd_up(jobs, static_cast<dim_t>(jcp.nthr))
+                >= 0.8f;
+        if (!(reuse_ok && balance_ok)) continue;
+
+        jcp.oh_block = ohb;
+        jcp.M = jcp.brgM = jcp.ow * ohb;
+        jcp.M_tail = jcp.brgM_tail = jcp.ow * (jcp.oh % ohb);
+        return;
+    }
+}
+
 status_t init_jcp(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
         const convolution_desc_t &cd, memory_desc_t &src_md,
         memory_desc_t &weights_md, memory_desc_t &dst_md,
@@ -1864,10 +1971,12 @@ status_t init_jcp(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
 
     const bool mmla_shape_ok = jcp.ow >= 4 && jcp.ic > 4 && jcp.oc >= 8;
 
-    jcp.use_mmla = allow_mmla && is_fwd && isa == sve_256
-            && one_of(jcp.src_dt, u8, s8) && jcp.wei_dt == s8
-            && jcp.ngroups == 1 && !jcp.is_1x1 && !jcp.wei_plain
-            && !jcp.s8s8_compensation_required && vpad_ok
+    const bool mmla_env_ok
+            = getenv_int_user("AARCH64_BRGEMM_CONV_MMLA", 1) != 0;
+    jcp.use_mmla = allow_mmla && mmla_env_ok && is_fwd && isa == sve_256
+            && mayiuse_sve_i8mm() && one_of(jcp.src_dt, u8, s8)
+            && jcp.wei_dt == s8 && jcp.ngroups == 1 && !jcp.is_1x1
+            && !jcp.wei_plain && !jcp.s8s8_compensation_required && vpad_ok
             && IMPLICATION(allow_perf_heuristics(jcp),
                     mmla_shape_ok
                             && int8_large_spatial_ok(
@@ -1987,6 +2096,7 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
         if (isa == sve_128)
             start_ocb = nstl::max(start_ocb, div_up(16, jcp.acc_simd_w));
 
+        static const char *dbg_ocb = ::getenv("ONEDNN_MMLA_OC_BLOCK");
         if (jcp.use_mmla)
             start_ocb = nstl::min(div_up(jcp.oc, jcp.acc_simd_w),
                     mmla_max_oc_block / jcp.acc_simd_w);
@@ -1998,6 +2108,8 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
             cur_brgb.oc_block = ocb * jcp.acc_simd_w;
             cur_brgb.nb_oc = utils::div_up(jcp.oc, cur_brgb.oc_block);
             if (!cur_brgb.fast_check_oc_block()) continue;
+            if (jcp.use_mmla && dbg_ocb && cur_brgb.oc_block != ::atoi(dbg_ocb))
+                continue;
             // eff heuristics seem to be wrong for sve_128, <16 is always worse
             if (isa == sve_128 && cur_brgb.oc_block < 16) break;
 
@@ -2094,7 +2206,15 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
 
     if (!post_ops_ok(jcp, attr, dst_d)) return status::unimplemented;
 
+    if (jcp.use_mmla) mmla_select_oh_block(jcp);
+
     jcp.buffer_size = jcp.LDC * jcp.M;
+
+    jcp.mmla_icc_outer = jcp.use_mmla && jcp.exec_type == exec_vpad
+            && jcp.loop_order == loop_ndhwgc
+            && div_up(jcp.nb_ic, jcp.nb_ic_blocking) > 1;
+    jcp.mmla_c_slice_size = jcp.buffer_size;
+    if (jcp.mmla_icc_outer && jcp.use_buffer) jcp.buffer_size *= jcp.nb_oc;
 
     jcp.nb_od = div_up(jcp.od, jcp.od_block);
     jcp.nb_oh = div_up(jcp.oh, jcp.oh_block);
@@ -2153,7 +2273,6 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
 
     // disables the shape with small ic but large spatial
     // or specific large spatial shapes for int8 conv
-    // new
     const auto is_ok_large_spatial = jcp.use_mmla
             ? int8_large_spatial_ok(jcp, mmla_max_oc_block, jcp.ow)
             : int8_large_spatial_ok(jcp, jcp.oc_block, jcp.ow_block);
@@ -2178,12 +2297,36 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
         jcp.req_cal_comp_pad = false;
 
         using namespace jit_brgemm_conv_mmla_pack_kernel;
-        const int rows = nstl::max(jcp.M, jcp.M_tail);
-        jcp.mmla_pack_buffer_size = rnd_up(jcp.max_batch
+        mmla_kw_sharing(jcp, jcp.M, jcp.mmla_kw_step, jcp.mmla_kw_pair_shift,
+                jcp.mmla_kw_phases, jcp.mmla_ext_rows);
+        const int rows = nstl::max(jcp.M, jcp.M_tail) + jcp.mmla_ext_rows;
+        const dim_t packed_taps = jcp.max_batch / jcp.kw * jcp.mmla_kw_phases;
+        jcp.mmla_pack_buffer_size = rnd_up(packed_taps
                         * jit_brgemm_conv_mmla_pack_kernel_t::tap_size(
                                 rows, jcp.ic_block),
                 P4K);
         jcp.mmla_pad_row_size = rnd_up(jcp.ic_block, 64);
+        const dim_t n_segs = packed_taps * nstl::max(1, jcp.oh_block);
+        jcp.mmla_row_tbl_size = rnd_up(
+                nstl::max<dim_t>(rnd_up(rows, 2) * sizeof(char *),
+                        n_segs * sizeof(jit_brgemm_conv_mmla_pack_seg_t)),
+                64);
+        static const bool dbg_verbose = ::getenv("ONEDNN_MMLA_VERBOSE");
+        if (dbg_verbose)
+            fprintf(stderr,
+                    "mmla_conv,ic%doc%doh%dow%dkh%dkw%dsw%d,M:%d,M_tail:%d,"
+                    "oh_block:%d,ow_block:%d,oc_block:%d,ic_block:%d,"
+                    "packed_taps_per_kh:%d,ext_rows:%d,pack_bytes:%ld,"
+                    "L2:%ld,nthr:%d,ic_chunks:%d,icc_outer:%d,isa:%s\n",
+                    jcp.ic, jcp.oc, jcp.oh, jcp.ow, jcp.kh, jcp.kw,
+                    jcp.stride_w, jcp.M, jcp.M_tail, jcp.oh_block, jcp.ow_block,
+                    jcp.oc_block, jcp.ic_block, jcp.mmla_kw_phases,
+                    jcp.mmla_ext_rows,
+                    static_cast<long>(jcp.mmla_pack_buffer_size),
+                    static_cast<long>(mmla_L2()), jcp.nthr,
+                    div_up(jcp.nb_ic, jcp.nb_ic_blocking),
+                    static_cast<int>(jcp.mmla_icc_outer),
+                    isa == sve_128 ? "sve_128" : "sve_256");
     }
 
     // estimate the number of kernel range combination for compensation
@@ -2394,7 +2537,8 @@ void init_scratchpad(memory_tracking::registrar_t &scratchpad,
         assert(jcp.exec_type == exec_vpad);
         scratchpad.book(key_conv_brgemm_inp_buffer,
                 static_cast<size_t>(jcp.nthr)
-                        * (jcp.mmla_pack_buffer_size + jcp.mmla_pad_row_size),
+                        * (jcp.mmla_pack_buffer_size + jcp.mmla_pad_row_size
+                                + jcp.mmla_row_tbl_size),
                 sizeof(char), 0, P4K);
         if (jcp.src_zero_point) {
             // used only when the runtime src zero point does not fit the src

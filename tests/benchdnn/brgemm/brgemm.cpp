@@ -420,8 +420,7 @@ int init_kernel(kernel_args_t &kernel_args, res_t *res) {
     }
     // The reorder into the int8 mmla weights layout cannot compute the src
     // zero-point compensation yet.
-    if (brgemm_attr.use_mmla
-            && !prb->attr.zero_points.is_def(DNNL_ARG_SRC)) {
+    if (brgemm_attr.use_mmla && !prb->attr.zero_points.is_def(DNNL_ARG_SRC)) {
         SAFE(check_dnnl_status(dnnl_unimplemented, prb, res), WARN);
         return OK;
     }
@@ -439,8 +438,8 @@ int init_kernel(kernel_args_t &kernel_args, res_t *res) {
 #if defined(brg_aarch64)
     kernel_args.use_mmla_ = brgemm_desc.brgattr.use_mmla;
     if (kernel_args.use_mmla_) {
-        kernel_args.mmla_wei_tag_
-                = mmla_wei_tag(brgemm_desc.ld_block, brgemm_desc.ld_block2, prb->wei_dt());
+        kernel_args.mmla_wei_tag_ = mmla_wei_tag(
+                brgemm_desc.ld_block, brgemm_desc.ld_block2, prb->wei_dt());
     }
     kernel_args.use_mmla_packed_a_ = brgemm_desc.brgattr.use_mmla_packed_a;
 #endif
@@ -657,12 +656,13 @@ void init_memory_args(
     // zero point reduction values are needed.
     dnnl::impl::memory_extra_desc_t wei_md_extra {};
     wei_md_extra.flags = dnnl::impl::memory_extra_flags::none;
-    bool need_s8s8_comp = prb->get_dt(SRC) == dnnl_s8 && prb->get_dt(WEI) == dnnl_s8;
-    #if !defined(DNNL_EXPERIMENTAL_UKERNEL) && defined(brg_aarch64)
-        // SVE int8 (sdot/smmla) handles s8:s8 natively; the mmla weight layout
-        // has no reorder with s8s8 compensation, so do not request it there.
-        if (kernel_args.use_mmla_) need_s8s8_comp = false;
-    #endif
+    bool need_s8s8_comp
+            = prb->get_dt(SRC) == dnnl_s8 && prb->get_dt(WEI) == dnnl_s8;
+#if !defined(DNNL_EXPERIMENTAL_UKERNEL) && defined(brg_aarch64)
+    // SVE int8 (sdot/smmla) handles s8:s8 natively; the mmla weight layout
+    // has no reorder with s8s8 compensation, so do not request it there.
+    if (kernel_args.use_mmla_) need_s8s8_comp = false;
+#endif
     if (need_s8s8_comp) {
         wei_md_extra.flags
                 |= dnnl::impl::memory_extra_flags::compensation_conv_s8s8;

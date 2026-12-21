@@ -41,6 +41,9 @@ bool uses_batch_elements(
 
 int mmla_bd_block(int oc_block, int M);
 
+void mmla_kw_sharing(const jit_brgemm_conv_conf_t &jcp, int M, int &kw_step,
+        int &pair_shift, int &phases, int &ext_rows);
+
 void set_mmla_brgattr(
         const jit_brgemm_conv_conf_t &jcp, int M, brgemm_attr_t &brgattr);
 

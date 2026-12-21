@@ -683,6 +683,13 @@ struct jit_brgemm_conv_conf_t {
 
     dim_t mmla_pack_buffer_size;
     dim_t mmla_pad_row_size;
+    dim_t mmla_row_tbl_size;
+    int mmla_kw_step;
+    int mmla_kw_pair_shift;
+    int mmla_kw_phases;
+    int mmla_ext_rows;
+    bool mmla_icc_outer;
+    dim_t mmla_c_slice_size;
 
     int nthr_mb, nthr_g, nthr_oc_b, nthr_ic_b, nthr_oh;
     bool transform_to_vnni;

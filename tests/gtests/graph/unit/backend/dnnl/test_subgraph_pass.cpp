@@ -139,6 +139,41 @@ TEST(test_subgraph_pass, MatmulUnsqueezeShiftsScaleMask) {
             6);
 }
 
+TEST(test_subgraph_pass, MatmulPermuteTransposesZeroPointMask) {
+    auto matmul = std::make_shared<op_t>(0, op_kind::_matmul, "matmul");
+    matmul->set_attr<bool>(op_attr::transpose_a, false);
+    matmul->set_attr<bool>(op_attr::transpose_b, true);
+    matmul->add_input(
+            logical_tensor_init(0, {2, 4, 8, 16}, graph::data_type::f32));
+    matmul->add_input(
+            logical_tensor_init(1, {2, 4, 32, 16}, graph::data_type::s8));
+    matmul->add_output(
+            logical_tensor_init(2, {2, 4, 8, 32}, graph::data_type::f32));
+
+    // Per-N quantization: N is dim 2 of the transposed weights.
+    auto scales_op = std::make_shared<op_t>(op_kind::_mul_scales);
+    scales_op->set_attr<int64_t>(op_attr::mask, 4);
+    auto zps_op = std::make_shared<op_t>(op_kind::_sub_zps);
+    zps_op->set_attr<int64_t>(op_attr::mask, 4);
+    dnnl_impl::fusion_info_t fusion_info;
+    fusion_info.set_runtime_scales(scales_op, true, 1);
+    fusion_info.set_zero_points(zps_op, true, 1);
+    matmul->set_attr<dnnl_impl::fusion_info_t>(
+            op_attr::fusion_info, fusion_info);
+    auto subgraph = std::make_shared<dnnl_impl::subgraph_t>(
+            std::vector<op_ptr> {matmul});
+
+    ASSERT_EQ(dnnl_impl::insert_permute_for_matmul(subgraph), status::success);
+    auto info
+            = matmul->get_attr<dnnl_impl::fusion_info_t>(op_attr::fusion_info);
+    EXPECT_EQ(
+            info.get_mutable_scales(true, 1)->get_attr<int64_t>(op_attr::mask),
+            8);
+    EXPECT_EQ(info.get_mutable_zero_points(true, 1)->get_attr<int64_t>(
+                      op_attr::mask),
+            8);
+}
+
 TEST(test_subgraph_pass, BinaryCanonicalizationRejectsHigherRankSelectCond) {
     auto select = std::make_shared<op_t>(0, op_kind::_binary, "select");
     select->set_attr<int64_t>(op_attr::alg_kind,

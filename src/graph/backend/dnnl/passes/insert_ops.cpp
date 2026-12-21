@@ -464,22 +464,23 @@ status_t insert_permute_for_matmul(std::shared_ptr<subgraph_t> &sg) {
             if (cur_op->has_attr(op_attr::fusion_info)) {
                 fusion_info_t fusion_info
                         = cur_op->get_attr<fusion_info_t>(op_attr::fusion_info);
-                op_t *scales_op = fusion_info.get_mutable_scales(true, i);
-                const bool is_per_group
-                        = scales_op && utils::has_group_shape(scales_op);
-                if (scales_op && scales_op->has_attr(op_attr::mask)
-                        && scales_op->get_attr<int64_t>(op_attr::mask) != 0
-                        && !is_per_group) {
+                for (op_t *quant_op : {fusion_info.get_mutable_scales(true, i),
+                             fusion_info.get_mutable_zero_points(true, i)}) {
+                    const bool is_per_group
+                            = quant_op && utils::has_group_shape(quant_op);
+                    if (!quant_op || !quant_op->has_attr(op_attr::mask)
+                            || quant_op->get_attr<int64_t>(op_attr::mask) == 0
+                            || is_per_group)
+                        continue;
                     const int64_t mask
-                            = scales_op->get_attr<int64_t>(op_attr::mask);
+                            = quant_op->get_attr<int64_t>(op_attr::mask);
                     const int64_t last_bit = 1LL << (ndims - 1);
                     const int64_t second_last_bit = 1LL << (ndims - 2);
                     const int64_t transposed_mask
                             = (mask & ~(last_bit | second_last_bit))
                             | ((mask & last_bit) ? second_last_bit : 0)
                             | ((mask & second_last_bit) ? last_bit : 0);
-                    scales_op->set_attr<int64_t>(
-                            op_attr::mask, transposed_mask);
+                    quant_op->set_attr<int64_t>(op_attr::mask, transposed_mask);
                 }
                 cur_op->set_attr<fusion_info_t>(
                         op_attr::fusion_info, fusion_info);

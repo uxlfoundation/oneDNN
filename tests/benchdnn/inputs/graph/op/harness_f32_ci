@@ -84,3 +84,6 @@
 
 # zero stride of a unit dim
 --reset --in-shapes=0:2x1x4x4*16x0x4x1 --case=op/f32/abs.json
+
+# padded strides
+--reset --in-shapes=0:2x3x4x8*192x64x16x1+1:8x5*8x1 --case=op/f32/matmul.json

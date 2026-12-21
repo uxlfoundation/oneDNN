@@ -137,6 +137,16 @@ bool get_driver_tag_by_idx(const deserialized_op_t &base_op_ref,
     return true;
 }
 
+// A tag keeps only the order of dimensions. Padded strides are passed as is,
+// so the reference memory matches the graph memory size and can be copied.
+// The check uses the exact tag of the strides because `is_contiguous_memory`
+// doesn't interpret meta-tags.
+dims_t get_padded_strides(const dims_t &dims, dims_t strides) {
+    const auto tag = strides2memory_tag(dims, strides, false);
+    if (is_contiguous_memory(strides, dims, tag)) return {};
+    return strides;
+}
+
 bool get_driver_tag(const deserialized_op_t &base_op_ref, std::string &tag,
         bool from_output = false) {
     return get_driver_tag_by_idx(base_op_ref, tag, 0, from_output);
@@ -1601,13 +1611,12 @@ bool get_matmul_tags_or_strides(const deserialized_op_t &base_op_ref,
     dtag = strides2memory_tag(
             base_op_ref.out_lts_[0].shape_, dst_strides, true);
 
-    if (!is_contiguous_memory(src_strides, base_op_ref.in_lts_[0].shape_, stag)
-            || !is_contiguous_memory(
-                    wei_strides, base_op_ref.in_lts_[1].shape_, wtag)
-            || !is_contiguous_memory(
-                    dst_strides, base_op_ref.out_lts_[0].shape_, dtag)) {
-        prb_strides = {src_strides, wei_strides, dst_strides};
-    }
+    prb_strides[STRIDES_SRC] = get_padded_strides(
+            base_op_ref.in_lts_[0].shape_, std::move(src_strides));
+    prb_strides[STRIDES_WEI] = get_padded_strides(
+            base_op_ref.in_lts_[1].shape_, std::move(wei_strides));
+    prb_strides[STRIDES_DST]
+            = get_padded_strides(base_op_ref.out_lts_[0].shape_, dst_strides);
     return true;
 }
 

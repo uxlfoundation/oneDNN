@@ -402,7 +402,7 @@ bool deserialized_op_t::has_NXC_format() const {
 logical_tensor::dims deserialized_op_t::get_NCX_shape(
         size_t idx, bool input) const {
     auto src_dims = input ? in_lts_.at(idx).shape_ : out_lts_.at(idx).shape_;
-    if (has_NXC_format()) { change_format_to_ncx(src_dims); }
+    to_ncx(src_dims);
     return src_dims;
 }
 

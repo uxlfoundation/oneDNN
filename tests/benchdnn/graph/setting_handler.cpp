@@ -129,10 +129,7 @@ bool get_driver_tag_by_idx(const deserialized_op_t &base_op_ref,
     logical_tensor::dims strides = from_output
             ? base_op_ref.out_lts_[idx].stride_
             : base_op_ref.in_lts_[idx].stride_;
-    if (base_op_ref.has_NXC_format()) {
-        // convert the strides to data_format = NCX
-        change_format_to_ncx(strides);
-    }
+    base_op_ref.to_ncx(strides);
     tag = strides2memory_tag(dims, strides, true);
     return true;
 }
@@ -161,7 +158,7 @@ bool get_driver_strides_by_idx(const deserialized_op_t &base_op_ref,
                                  : base_op_ref.in_lts_[idx];
     dims_t dims = lt.shape_;
     dims_t lt_strides = lt.stride_;
-    if (base_op_ref.has_NXC_format()) change_format_to_ncx(dims, lt_strides);
+    base_op_ref.to_ncx(dims, lt_strides);
     strides = get_padded_strides(dims, std::move(lt_strides));
     return true;
 }
@@ -359,11 +356,8 @@ bool get_binary_prb_vdims_and_strides(const deserialized_op_t &base_op_ref,
             }
             src1_strides = std::move(src1_strides_tmp);
 
-            // convert NXC to NCX
-            if (base_op_ref.has_NXC_format()) {
-                change_format_to_ncx(src0_dims, src1_dims, dst_dims);
-                change_format_to_ncx(src0_strides, src1_strides, dst_strides);
-            }
+            base_op_ref.to_ncx(src0_dims, src1_dims, dst_dims, src0_strides,
+                    src1_strides, dst_strides);
         }
     } else {
         ::graph::extend_dims(base_op.in_lts_[0], ndims);
@@ -1945,10 +1939,7 @@ bool get_prelu_prb_vdims(
             }
         }
     }
-    // convert from NXC to NCX
-    if (base_op_ref.has_NXC_format()) {
-        change_format_to_ncx(src_dims, wei_dims);
-    }
+    base_op_ref.to_ncx(src_dims, wei_dims);
     prb_vdims = prb_vdims_t({src_dims, wei_dims});
 
     return true;
@@ -1984,18 +1975,17 @@ bool get_prelu_wei_strides(
     const auto &wei_lt = base_op_ref.in_lts_[1];
     const size_t ndims = base_op_ref.in_lts_[0].shape_.size();
     const size_t wei_ndims = wei_lt.shape_.size();
-    const bool is_nxc = base_op_ref.has_NXC_format();
 
     dims_t strides = get_padded_strides(wei_lt.shape_, wei_lt.stride_);
     if (ndims > wei_ndims) {
-        if (wei_ndims > 1 || is_nxc) {
+        if (wei_ndims > 1 || base_op_ref.has_NXC_format()) {
             insert_unit_dim_strides(strides, 0, ndims - wei_ndims);
         } else {
             insert_unit_dim_strides(strides, 0);
             insert_unit_dim_strides(strides, 2, ndims - 2);
         }
     }
-    if (is_nxc) change_format_to_ncx(strides);
+    base_op_ref.to_ncx(strides);
     wei_strides = std::move(strides);
     return true;
 }

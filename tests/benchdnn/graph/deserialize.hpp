@@ -103,6 +103,13 @@ struct deserialized_op_t {
 
     bool has_NXC_format() const;
 
+    // The op owns its data format, so callers convert dims and strides to NCX
+    // without checking the format themselves.
+    template <typename... Dims>
+    void to_ncx(Dims &...dims) const {
+        if (has_NXC_format()) change_format_to_ncx(dims...);
+    }
+
     logical_tensor::dims get_NCX_shape(size_t idx, bool input) const;
 
     // Returns `true` if `deserialized_op_t` wasn't created.

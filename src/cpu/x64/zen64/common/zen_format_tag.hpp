@@ -106,6 +106,46 @@ inline dim_t zen_prepack_size(
     return static_cast<dim_t>(
             zendnnl::lowoha::reorder::weight_prepack_size(rp));
 }
+
+// Whether a ZenDNN post-op reads a second tensor: add, mul, sub or div.
+template <typename T>
+inline bool zen_is_binary_post_op(T type) {
+    return utils::one_of(
+            type, T::binary_add, T::binary_mul, T::binary_sub, T::binary_div);
+}
+
+// The ZenDNN post-op of a oneDNN binary algorithm, or none.
+template <typename T>
+inline T zen_binary_post_op(alg_kind_t alg) {
+    switch (alg) {
+        case alg_kind::binary_add: return T::binary_add;
+        case alg_kind::binary_mul: return T::binary_mul;
+        case alg_kind::binary_sub: return T::binary_sub;
+        case alg_kind::binary_div: return T::binary_div;
+        default: return T::none;
+    }
+}
+
+// The ZenDNN post-op of an additional oneDNN eltwise algorithm, or none.
+template <typename T>
+inline T zen_eltwise_post_op(alg_kind_t alg) {
+    switch (alg) {
+        case alg_kind::eltwise_elu: return T::elu;
+        case alg_kind::eltwise_square: return T::square;
+        case alg_kind::eltwise_abs: return T::abs;
+        case alg_kind::eltwise_sqrt: return T::sqrt;
+        case alg_kind::eltwise_exp: return T::exp;
+        case alg_kind::eltwise_log: return T::log;
+        case alg_kind::eltwise_mish: return T::mish;
+        default: return T::none;
+    }
+}
+
+// The source type recorded by a Zen packed descriptor: one s8 prepack serves
+// u8 and s8 sources.
+inline data_type_t zen_packed_src_dt(data_type_t wei_dt) {
+    return wei_dt == data_type::s8 ? data_type::u8 : wei_dt;
+}
 #endif
 
 // True when the weights memory descriptor uses the dedicated Zen packed

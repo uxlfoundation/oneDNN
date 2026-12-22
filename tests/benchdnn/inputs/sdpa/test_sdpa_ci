@@ -65,3 +65,7 @@
 # Forward and backward (GPU only)
 --reset
 --batch=harness_sdpa_gpu
+
+# Regression
+--reset
+--batch=harness_sdpa_regression

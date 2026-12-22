@@ -91,9 +91,10 @@ struct jit_uni_dw_convolution_fwd_t : public primitive_t {
             return status::success;
         }
 
-        // Both standalone FP32 kernels index bias from logical channel zero.
+        // The standalone FP32 and BF16 kernels index bias from channel zero.
         bool uses_logical_bias_offsets() const {
-            return jcp_.src_dt == data_type::f32 && !jcp_.is_fused_conv;
+            return utils::one_of(jcp_.src_dt, data_type::f32, data_type::bf16)
+                    && !jcp_.is_fused_conv;
         }
         bool pack_bias_ = false;
         jit_conv_conf_t jcp_ = utils::zero<decltype(jcp_)>();

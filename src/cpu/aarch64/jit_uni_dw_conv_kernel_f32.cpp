@@ -342,9 +342,11 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_filter_unrolled(
                             fmla(zregs_acc, P_ALL_ONE, zregs_src.s,
                                     zregs_ker.s);
                         } else if (jcp.src_dt == data_type::bf16) {
-                            LD_MUL_VL(ld1h, zregs_src.s, P_ALL_ONE,
-                                    reg_tmp_addr, inp_off * jcp.typesize_in,
-                                    jcp.typesize_in);
+                            if (load_input) {
+                                LD_MUL_VL(ld1h, zregs_src.s, P_ALL_ONE,
+                                        reg_tmp_addr, inp_off * jcp.typesize_in,
+                                        jcp.typesize_in);
+                            }
                             ZRegS zregs_acc = ZRegS(fwd_acc_idx(ch, ow, ur_w));
                             bfmlalb(zregs_acc, zregs_src.h, zregs_ker.h);
                         } else {
@@ -627,7 +629,8 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
     constexpr int weight_count = 9;
     constexpr int first_acc = weight_count;
     const int first_src = first_acc + height * cols;
-    constexpr int vector_bytes = cpu_isa_traits<isa>::vlen;
+    const bool is_bf16 = jcp.src_dt == data_type::bf16;
+    const int block_bytes = jcp.ch_block * jcp.typesize_in;
     // S2 needs offsets for eight neighbouring pixels, S1 needs four.
     const XReg pixel_offsets[] = {x12, x13, x14, x15, x16, x20, x21, x22};
     const XReg tile_bias = x10;
@@ -636,7 +639,8 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
     assert(static_cast<size_t>(max_input_cols)
             <= 1 + utils::array_size(pixel_offsets));
     assert(out_base + height <= 9);
-    const size_t pixel_bytes = static_cast<size_t>(jcp.ngroups) * sizeof(float);
+    const size_t pixel_bytes
+            = static_cast<size_t>(jcp.ngroups) * jcp.typesize_in;
     ldr(x1, ptr(abi_param1, GET_OFF(src)));
     for (int i = 1; i < in_rows; ++i)
         add_imm(XReg(1 + i), XReg(i), size_t(jcp.iw) * pixel_bytes, X_TMP_0);
@@ -649,11 +653,19 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
         mov_imm(pixel_offsets[i - 1], i * size_t(jcp.ngroups));
 
     auto load_pixel = [&](int reg, const XReg &base, int off) {
-        if (off == 0)
-            ld1w(ZRegS(reg), P_ALL_ONE / T_z, ptr(base));
-        else
-            ld1w(ZRegS(reg), P_ALL_ONE / T_z,
-                    ptr(base, pixel_offsets[off - 1], LSL, 2));
+        if (is_bf16) {
+            if (off == 0)
+                ld1h(ZRegS(reg), P_ALL_ONE / T_z, ptr(base));
+            else
+                ld1h(ZRegS(reg), P_ALL_ONE / T_z,
+                        ptr(base, pixel_offsets[off - 1], LSL, 1));
+        } else {
+            if (off == 0)
+                ld1w(ZRegS(reg), P_ALL_ONE / T_z, ptr(base));
+            else
+                ld1w(ZRegS(reg), P_ALL_ONE / T_z,
+                        ptr(base, pixel_offsets[off - 1], LSL, 2));
+        }
     };
 
     auto emit_tile = [&](int width, int left, int right) {
@@ -666,15 +678,19 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
         if (jcp.with_bias) ldr(tile_bias, ptr(abi_param1, GET_OFF(bias)));
         L(channel);
         for (int i = 0; i < weight_count; ++i) {
-            LD_MUL_VL(ld1w, ZRegS(i), P_ALL_ONE, x19, vector_bytes * i,
-                    sizeof(float));
+            if (is_bf16)
+                LD_MUL_VL(ld1h, ZRegS(i), P_ALL_ONE, x19, block_bytes * i,
+                        jcp.typesize_in);
+            else
+                LD_MUL_VL(ld1w, ZRegS(i), P_ALL_ONE, x19, block_bytes * i,
+                        sizeof(float));
         }
         if (jcp.with_bias) {
-            // Every output in this tile starts with the same channel biases.
-            load_pixel(first_acc, tile_bias, 0);
+            // Bias is prepared in FP32 for both FP32 and BF16 convolutions.
+            ld1w(ZRegS(first_acc), P_ALL_ONE / T_z, ptr(tile_bias));
             for (int i = 1; i < height * width; ++i)
                 uni_mov(Vmm(first_acc + i), Vmm(first_acc));
-            add(tile_bias, tile_bias, vector_bytes);
+            add(tile_bias, tile_bias, jcp.ch_block * sizeof(float));
         } else {
             for (int i = 0; i < height * width; ++i)
                 uni_dup(VmmS(first_acc + i), 0);
@@ -695,7 +711,10 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
                         const int acc = first_acc + oy * width + ox;
                         const int src = first_src + col;
                         const int wei = ky * 3 + kx;
-                        fmla(ZRegS(acc), P_ALL_ONE, ZRegS(src), ZRegS(wei));
+                        if (is_bf16)
+                            bfmlalb(ZRegS(acc), ZRegH(src), ZRegH(wei));
+                        else
+                            fmla(ZRegS(acc), P_ALL_ONE, ZRegS(src), ZRegS(wei));
                     }
                 }
             }
@@ -703,14 +722,26 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
         for (int oy = 0; oy < height; ++oy) {
             const XReg base(out_base + oy);
             const int acc = first_acc + oy * width;
-            st1w(ZRegS(acc), P_ALL_ONE, ptr(base));
-            for (int ox = 1; ox < width; ++ox)
-                st1w(ZRegS(acc + ox), P_ALL_ONE,
-                        ptr(base, pixel_offsets[ox - 1], LSL, 2));
+            if (is_bf16) {
+                for (int ox = 0; ox < width; ++ox) {
+                    const ZReg dst(acc + ox);
+                    bfcvt(dst.h, P_ALL_ONE, dst.s);
+                    if (ox == 0)
+                        st1h(dst.s, P_ALL_ONE, ptr(base));
+                    else
+                        st1h(dst.s, P_ALL_ONE,
+                                ptr(base, pixel_offsets[ox - 1], LSL, 1));
+                }
+            } else {
+                st1w(ZRegS(acc), P_ALL_ONE, ptr(base));
+                for (int ox = 1; ox < width; ++ox)
+                    st1w(ZRegS(acc + ox), P_ALL_ONE,
+                            ptr(base, pixel_offsets[ox - 1], LSL, 2));
+            }
         }
         for (int i = 1; i < out_base + height; ++i)
-            add(XReg(i), XReg(i), vector_bytes);
-        add(x19, x19, weight_count * vector_bytes);
+            add(XReg(i), XReg(i), block_bytes);
+        add(x19, x19, weight_count * block_bytes);
         subs(x11, x11, 1);
         b(NE, channel);
         // The channel loop already advanced every pointer by one pixel.

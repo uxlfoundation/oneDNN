@@ -272,10 +272,10 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
 
     jcp.loop_order = loop_ngcw;
 
-    if (dw_spatial::supports_nhwc_reuse(jcp)
-            && attr.post_ops_.len() == 0 && jcp.oc_without_padding % simd_w == 0
-            && jcp.kh == jcp.kw && jcp.stride_h == jcp.stride_w
-            && jcp.dilate_h == 0 && jcp.dilate_w == 0) {
+    if (dw_spatial::supports_nhwc_reuse(jcp) && attr.post_ops_.len() == 0
+            && jcp.oc_without_padding % simd_w == 0 && jcp.kh == jcp.kw
+            && jcp.stride_h == jcp.stride_w && jcp.dilate_h == 0
+            && jcp.dilate_w == 0) {
         // Leave registers for the input columns shared by three channel blocks'
         // output accumulators: K5/S1 needs ten for width six, K3/S2 eleven for five.
         if (jcp.kw == 5 && jcp.stride_w == 1) jcp.ur_w = 6;

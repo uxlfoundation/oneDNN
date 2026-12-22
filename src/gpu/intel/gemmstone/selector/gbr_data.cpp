@@ -13554,7 +13554,6 @@ static const uint64_t s15Blob[3313] = {
     0x1da27659628d10bdull, 0xc5613a57b6c830bdull, 0xebda45774a618926ull, 0x84ae2348247131eull, 0xd9913432a62670a4ull, 0x5733a3e3d56bda69ull,
     0xf1ef0f49ull
 };
-
 const int nScorers = 16;
 const Scorer scorers[16] = {
     {200, 10, 5, s0ThrCount, s0Thr, s0Scale, s0Blob, 1, s0Ids, ngen::HW::Unknown, 16, 16},

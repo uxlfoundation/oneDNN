@@ -161,6 +161,7 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_f16_bias_and_sum(
             || (!jcp.with_bias && !jcp.with_sum))
         return;
 
+    // Apply bias and sum in FP32 after the packed FP16 accumulation.
     const auto dst_layout_nxc = is_dst_layout_nxc();
     const auto ch_blk = jcp.ch_block;
     const auto ocb_stride = dst_layout_nxc ? ch_blk : jcp.oh * jcp.ow * ch_blk;
@@ -175,24 +176,33 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_f16_bias_and_sum(
             ldr(QReg(2),
                     ptr(addr_off(reg_bias, (b_off + 4) * sizeof(float),
                             X_DEFAULT_ADDR, reg_tmp_imm)));
-            fcvtn(VReg4H(1), VReg4S(1));
-            fcvtn2(VReg8H(1), VReg4S(2));
         }
         if (jcp.with_sum)
             add_imm(reg_tmp_addr, reg_output,
                     (ch * ocb_stride) * jcp.typesize_out, reg_tmp_imm);
 
         for (int ow = 0; ow < ur_w; ow++) {
-            const int acc_idx = fwd_acc_idx(ch, ow, ur_w);
-            if (jcp.with_bias)
-                fadd(VReg8H(acc_idx), VReg8H(acc_idx), VReg8H(1));
+            const VReg acc(fwd_acc_idx(ch, ow, ur_w));
+            const VReg upper_acc(fwd_acc_idx(ch, ow, ur_w, true));
+            // Widen the upper lanes before overwriting the packed accumulator.
+            fcvtl2(upper_acc.s, acc.h8);
+            fcvtl(acc.s, acc.h4);
+            if (jcp.with_bias) {
+                fadd(acc.s, acc.s, v1.s);
+                fadd(upper_acc.s, upper_acc.s, v2.s);
+            }
             if (jcp.with_sum) {
                 ldr(QReg(0),
                         ptr(addr_off(reg_tmp_addr,
                                 ow * ow_stride * jcp.typesize_out,
                                 X_DEFAULT_ADDR, reg_tmp_imm)));
-                fadd(VReg8H(acc_idx), VReg8H(acc_idx), VReg8H(0));
+                fcvtl(v3.s, v0.h4);
+                fcvtl2(v0.s, v0.h8);
+                fadd(acc.s, acc.s, v3.s);
+                fadd(upper_acc.s, upper_acc.s, v0.s);
             }
+            fcvtn(acc.h4, acc.s);
+            fcvtn2(acc.h8, upper_acc.s);
         }
     }
 }
@@ -302,14 +312,26 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_filter_unrolled(
                 for (int ow = ow_start; ow < ow_end; ow++) {
                     int inp_off = (ow * stride_w - pad_l) * iw_stride
                             + kw * dilate_w * iw_stride;
+                    int input_idx = isa == asimd ? 1 : get_src_reg(1).getIdx();
+                    bool load_input = true;
+                    if (first_cached_input >= 0) {
+                        // The fit check above bounds column below 32.
+                        const int column = ow * stride_w + kw;
+                        const uint32_t mask = 1U << column;
+                        input_idx = first_cached_input + column;
+                        load_input = !(loaded_columns & mask);
+                        loaded_columns |= mask;
+                    }
                     if (isa == asimd) {
                         const int acc_idx = fwd_acc_idx(ch, ow, ur_w);
                         if (jcp.src_dt == data_type::f32) {
-                            ldr(QReg(1),
-                                    ptr(addr_off(reg_tmp_addr,
-                                            inp_off * jcp.typesize_in,
-                                            X_DEFAULT_ADDR, reg_tmp_imm)));
-                            fmla(VReg4S(acc_idx), VReg4S(1), VReg4S(0));
+                            if (load_input) {
+                                ldr(QReg(input_idx),
+                                        ptr(addr_off(reg_tmp_addr,
+                                                inp_off * jcp.typesize_in,
+                                                X_DEFAULT_ADDR, reg_tmp_imm)));
+                            }
+                            fmla(VReg4S(acc_idx), VReg4S(input_idx), VReg4S(0));
                         } else if (jcp.src_dt == data_type::f16) {
                             ldr(QReg(1),
                                     ptr(addr_off(reg_tmp_addr,
@@ -329,16 +351,6 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_filter_unrolled(
                         }
                     } else {
                         ZReg zregs_ker = get_ker_reg(0);
-                        int input_idx = get_src_reg(1).getIdx();
-                        bool load_input = true;
-                        if (first_cached_input >= 0) {
-                            // The fit check above bounds column below 32.
-                            const int column = ow * stride_w + kw;
-                            const uint32_t mask = 1U << column;
-                            input_idx = first_cached_input + column;
-                            load_input = !(loaded_columns & mask);
-                            loaded_columns |= mask;
-                        }
                         ZReg zregs_src(input_idx);
                         if (jcp.src_dt == data_type::f32) {
                             if (load_input) {
@@ -670,11 +682,18 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
         add_imm(XReg(out_base + i), XReg(out_base + i - 1),
                 size_t(jcp.ow) * pixel_bytes, X_TMP_0);
     ldr(x17, ptr(abi_param1, GET_OFF(filt)));
+    // Neon Q loads/stores use byte offsets. SVE scales by the element size.
+    const size_t pixel_step = isa == asimd ? pixel_bytes : size_t(jcp.ngroups);
     for (int i = 1; i < max_input_cols; ++i)
-        mov_imm(pixel_offsets[i - 1], i * size_t(jcp.ngroups));
+        mov_imm(pixel_offsets[i - 1], i * pixel_step);
 
     auto load_pixel = [&](int reg, const XReg &base, int off) {
-        if (is_f16) {
+        if (isa == asimd) {
+            if (off == 0)
+                ldr(QReg(reg), ptr(base));
+            else
+                ldr(QReg(reg), ptr(base, pixel_offsets[off - 1]));
+        } else if (is_f16) {
             if (off == 0)
                 ld1h(ZRegH(reg), P_ALL_ONE / T_z, ptr(base));
             else
@@ -705,7 +724,9 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
         if (jcp.with_bias) ldr(tile_bias, ptr(abi_param1, GET_OFF(bias)));
         L(channel);
         for (int i = 0; i < weight_count; ++i) {
-            if (is_f16)
+            if (isa == asimd)
+                ldr(QReg(i), ptr(x19, block_bytes * i));
+            else if (is_f16)
                 // Packed halfwords span a full vector, as do FP32 weights.
                 LD_MUL_VL(ld1h, ZRegH(i), P_ALL_ONE, x19, block_bytes * i,
                         sizeof(float));
@@ -718,7 +739,10 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
         }
         if (jcp.with_bias) {
             // Bias is prepared in FP32 for both FP32 and BF16 convolutions.
-            ld1w(ZRegS(first_acc), P_ALL_ONE / T_z, ptr(tile_bias));
+            if (isa == asimd)
+                ldr(QReg(first_acc), ptr(tile_bias));
+            else
+                ld1w(ZRegS(first_acc), P_ALL_ONE / T_z, ptr(tile_bias));
             for (int i = 1; i < height * width; ++i)
                 uni_mov(Vmm(first_acc + i), Vmm(first_acc));
             add(tile_bias, tile_bias, jcp.ch_block * sizeof(float));
@@ -742,7 +766,9 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
                         const int acc = first_acc + oy * width + ox;
                         const int src = first_src + col;
                         const int wei = ky * 3 + kx;
-                        if (is_f16)
+                        if (isa == asimd)
+                            fmla(VReg4S(acc), VReg4S(src), VReg4S(wei));
+                        else if (is_f16)
                             fmla(ZRegH(acc), P_ALL_ONE, ZRegH(src), ZRegH(wei));
                         else if (is_bf16)
                             bfmlalb(ZRegS(acc), ZRegH(src), ZRegH(wei));
@@ -755,7 +781,11 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
         for (int oy = 0; oy < height; ++oy) {
             const XReg base(out_base + oy);
             const int acc = first_acc + oy * width;
-            if (is_f16) {
+            if (isa == asimd) {
+                str(QReg(acc), ptr(base));
+                for (int ox = 1; ox < width; ++ox)
+                    str(QReg(acc + ox), ptr(base, pixel_offsets[ox - 1]));
+            } else if (is_f16) {
                 st1h(ZRegH(acc), P_ALL_ONE, ptr(base));
                 for (int ox = 1; ox < width; ++ox)
                     st1h(ZRegH(acc + ox), P_ALL_ONE,

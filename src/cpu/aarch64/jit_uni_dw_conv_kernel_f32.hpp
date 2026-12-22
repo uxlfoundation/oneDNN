@@ -57,7 +57,7 @@ constexpr int spatial_tile_bit = 0;
 
 inline bool supports_nhwc_reuse(const jit_conv_conf_t &jcp) {
     const bool sve = utils::one_of(jcp.isa, sve_128, sve_256);
-    const bool f32 = jcp.src_dt == data_type::f32 && sve;
+    const bool f32 = jcp.src_dt == data_type::f32 && (sve || jcp.isa == asimd);
     const bool xf16
             = sve && utils::one_of(jcp.src_dt, data_type::bf16, data_type::f16);
     return (f32 || xf16) && jcp.src_tag == format_tag::nhwc
@@ -91,7 +91,7 @@ inline bool can_tile(const jit_conv_conf_t &jcp) {
     const bool rows_alias = (jcp.iw * pixel_bytes) % row_alias_period == 0;
     const bool xf16
             = utils::one_of(jcp.src_dt, data_type::bf16, data_type::f16);
-    if (jcp.stride_w == 1) return !rows_alias || !xf16;
+    if (jcp.stride_w == 1) return !rows_alias || (jcp.isa != asimd && !xf16);
     if (jcp.stride_w != 2) return false;
 
     // For 16-bit inputs the 2x4 tile also helps with fractional cache-line pixel
@@ -103,7 +103,7 @@ inline bool can_tile(const jit_conv_conf_t &jcp) {
     const size_t pixel_lines = pixel_bytes / cache_line_bytes;
     if (pixel_bytes % cache_line_bytes != 0 || pixel_lines % 2 == 0)
         return false;
-    if (jcp.isa == sve_128) return true;
+    if (utils::one_of(jcp.isa, asimd, sve_128)) return true;
 
     return jcp.t_pad == 0 && jcp.l_pad == 0 && pixel_lines >= min_s2_pixel_lines
             && jcp.oh >= min_s2_output_size && jcp.oh <= max_s2_output_size

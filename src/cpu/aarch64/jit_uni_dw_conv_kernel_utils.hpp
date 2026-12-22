@@ -234,8 +234,16 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
                     attr.post_ops_.len() == 0, VERBOSE_UNSUPPORTED_POSTOP);
             if (jcp.is_fused_conv) return status::unimplemented;
         }
-        if (isa == asimd)
-            VDISPATCH_CONV_IC(mayiuse_fhm(), VERBOSE_UNSUPPORTED_ISA);
+        if (isa == asimd && !mayiuse_fhm()) {
+            // FP32 accumulation uses the FHM instructions FMLAL and FMLAL2.
+            VDISPATCH_CONV_IC(
+                    jcp.acc_dt == data_type::f16, VERBOSE_UNSUPPORTED_ISA);
+            // The existing bias conversion and loads expect a contiguous
+            // channel vector starting at the buffer origin.
+            VDISPATCH_CONV_IC(!jcp.with_bias
+                            || (bias_d.matches_tag(x) && bias_d.off(0) == 0),
+                    VERBOSE_UNSUPPORTED_BIAS_CFG);
+        }
     }
 
     const int simd_w = blocked_tag == nChw16c ? 16
@@ -298,7 +306,7 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
         // Leave registers for the input columns shared by three channel blocks'
         // output accumulators: K5/S1 needs ten for width six, K3/S2 eleven for five.
         if (jcp.kw == 5 && jcp.stride_w == 1) jcp.ur_w = 6;
-        if ((isa == sve_128 || sve_f16) && jcp.kw == 3) {
+        if ((utils::one_of(isa, asimd, sve_128) || sve_f16) && jcp.kw == 3) {
             if (jcp.stride_w == 1) jcp.ur_w = 6;
             if (jcp.stride_w == 2) jcp.ur_w = 5;
         }

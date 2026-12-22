@@ -38,8 +38,8 @@ inline void debug_printf(const char *fmt_str, str_args... args) {
                                                       : sizeof(msg) - 1;
     while (n > 0 && msg[n - 1] == '\n')
         msg[--n] = '\0';
-    VFORMAT(dnnl::impl::get_msec(), dnnl::impl::verbose_t::debuginfo, primitive,
-            debuginfo, "", "rvjit,%s", msg);
+    VFORMAT(dnnl::impl::get_timestamp_msec(), dnnl::impl::verbose_t::debuginfo,
+            primitive, debuginfo, "", "rvjit,%s", msg);
 }
 
 } // namespace rvjit

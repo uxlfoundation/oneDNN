@@ -22,6 +22,7 @@
 #include <memory>
 
 #include "common/c_types_map.hpp"
+#include "common/optional.hpp"
 #include "common/serialization.hpp"
 #include "common/utils.hpp"
 #include "gpu/intel/compute/device_info.hpp"
@@ -433,19 +434,19 @@ struct gen_t : public primitive_t {
                         cache_state_t kernel_cache_status;
                         auto verbose
                                 = get_verbose(verbose_t::create_profile) >= 1;
-                        double start_ms = 0;
-                        if (verbose) start_ms = get_msec();
+                        utils::optional_t<verbose_timer_t> timer;
+                        if (verbose) timer = verbose_timer_t {};
                         status = get_cached_kernels<typename trivial_key_t<
                                 dnnl::impl::gpu::intel::gemm::jit::
                                         gen_nocopy_desc_t>::value_type>(
                                 std::move(key), intel_engine, kernel,
                                 kernel_cache_status);
-                        if (verbose && status == status::success) {
-                            double duration_ms = get_msec() - start_ms;
+                        if (timer && status == status::success) {
+                            const double duration_ms = timer->elapsed_ms();
                             const char *str
                                     = cache_state2str(kernel_cache_status);
-                            VPROF(start_ms, primitive, create, str,
-                                    info(engine), duration_ms);
+                            VPROF(timer->start_stamp_ms(), primitive, create,
+                                    str, info(engine), duration_ms);
                         }
                         return status;
                     };

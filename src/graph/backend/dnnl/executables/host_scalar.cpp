@@ -63,12 +63,12 @@ void host_scalar_executable_t::execute(const stream &stream,
                 dnnl::impl::component_t::graph)) {
         const bool block_on_wait = stream.get()->is_syncable();
         if (block_on_wait) stream.get()->wait();
-        double start_ms = dnnl::impl::get_msec();
+        const dnnl::impl::verbose_timer_t timer;
         execute_impl(stream, args);
         if (block_on_wait) stream.get()->wait();
-        double duration_ms = dnnl::impl::get_msec() - start_ms;
-        VPROF(start_ms, graph, exec, VERBOSE_profile, info_.c_str(),
-                duration_ms);
+        const double duration_ms = timer.elapsed_ms();
+        VPROF(timer.start_stamp_ms(), graph, exec, VERBOSE_profile,
+                info_.c_str(), duration_ms);
     } else {
         execute_impl(stream, args);
     }
@@ -91,7 +91,7 @@ std::optional<::sycl::event> host_scalar_executable_t::execute_sycl_impl(
     const memory &src_mem = it_src->second;
     const memory &dst_mem = it_dst->second;
 
-    double start_ms = dnnl::impl::get_msec();
+    const double start_ms = dnnl::impl::get_timestamp_msec();
     auto *strm = stream.get();
     strm->before_exec_hook();
 
@@ -129,12 +129,12 @@ std::optional<::sycl::event> host_scalar_executable_t::execute_sycl(
                 dnnl::impl::component_t::graph)) {
         if (!stream.get()->is_verbose_profiler_enabled()) {
             stream.get()->wait();
-            double start_ms = dnnl::impl::get_msec();
+            const dnnl::impl::verbose_timer_t timer;
             execute_sycl_impl(stream, args, deps);
             stream.get()->wait();
-            double duration_ms = dnnl::impl::get_msec() - start_ms;
-            VPROF(start_ms, graph, exec, VERBOSE_profile, info_.c_str(),
-                    duration_ms);
+            const double duration_ms = timer.elapsed_ms();
+            VPROF(timer.start_stamp_ms(), graph, exec, VERBOSE_profile,
+                    info_.c_str(), duration_ms);
             return std::nullopt;
         } else {
             return execute_sycl_impl(stream, args, deps);
@@ -160,7 +160,7 @@ ocl_event_t host_scalar_executable_t::execute_ocl_impl(const stream &stream,
     const memory &src_mem = it_src->second;
     const memory &dst_mem = it_dst->second;
 
-    double start_ms = dnnl::impl::get_msec();
+    const double start_ms = dnnl::impl::get_timestamp_msec();
     auto *strm = stream.get();
     strm->before_exec_hook();
 
@@ -199,12 +199,12 @@ ocl_event_t host_scalar_executable_t::execute_ocl(const stream &stream,
                 dnnl::impl::component_t::graph)) {
         if (!stream.get()->is_verbose_profiler_enabled()) {
             stream.get()->wait();
-            double start_ms = dnnl::impl::get_msec();
+            const dnnl::impl::verbose_timer_t timer;
             execute_ocl_impl(stream, args, deps);
             stream.get()->wait();
-            double duration_ms = dnnl::impl::get_msec() - start_ms;
-            VPROF(start_ms, graph, exec, VERBOSE_profile, info_.c_str(),
-                    duration_ms);
+            const double duration_ms = timer.elapsed_ms();
+            VPROF(timer.start_stamp_ms(), graph, exec, VERBOSE_profile,
+                    info_.c_str(), duration_ms);
             return {};
         } else {
             return execute_ocl_impl(stream, args, deps);

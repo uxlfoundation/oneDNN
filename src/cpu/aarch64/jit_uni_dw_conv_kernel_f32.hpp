@@ -58,8 +58,9 @@ constexpr int spatial_tile_bit = 0;
 inline bool supports_nhwc_reuse(const jit_conv_conf_t &jcp) {
     const bool sve = utils::one_of(jcp.isa, sve_128, sve_256);
     const bool f32 = jcp.src_dt == data_type::f32 && sve;
-    const bool bf16 = jcp.src_dt == data_type::bf16 && sve;
-    return (f32 || bf16) && jcp.src_tag == format_tag::nhwc
+    const bool xf16
+            = sve && utils::one_of(jcp.src_dt, data_type::bf16, data_type::f16);
+    return (f32 || xf16) && jcp.src_tag == format_tag::nhwc
             && jcp.dst_tag == format_tag::nhwc && jcp.wei_dt == jcp.src_dt
             && jcp.dst_dt == jcp.src_dt && !jcp.is_fused_conv;
 }
@@ -67,7 +68,11 @@ inline bool supports_nhwc_reuse(const jit_conv_conf_t &jcp) {
 inline bool is_plain(const jit_conv_conf_t &jcp) {
     return supports_nhwc_reuse(jcp) && !jcp.with_sum && !jcp.with_eltwise
             && jcp.ngroups == jcp.oc_without_padding
-            && jcp.ch_block == isa_max_vlen(jcp.isa) / int(sizeof(float))
+            && (jcp.ch_block == isa_max_vlen(jcp.isa) / int(sizeof(float))
+                    || (jcp.acc_dt == data_type::f16
+                            && jcp.ch_block
+                                    == isa_max_vlen(jcp.isa)
+                                            / int(sizeof(uint16_t))))
             && jcp.ngroups % jcp.ch_block == 0 && jcp.dilate_h == 0
             && jcp.dilate_w == 0;
 }
@@ -84,13 +89,14 @@ inline bool can_tile(const jit_conv_conf_t &jcp) {
     const size_t pixel_bytes
             = static_cast<size_t>(jcp.ngroups) * jcp.typesize_in;
     const bool rows_alias = (jcp.iw * pixel_bytes) % row_alias_period == 0;
-    const bool bf16 = jcp.src_dt == data_type::bf16;
-    if (jcp.stride_w == 1) return !rows_alias || !bf16;
+    const bool xf16
+            = utils::one_of(jcp.src_dt, data_type::bf16, data_type::f16);
+    if (jcp.stride_w == 1) return !rows_alias || !xf16;
     if (jcp.stride_w != 2) return false;
 
-    // For BF16 the 2x4 tile also helps with fractional cache-line pixel
+    // For 16-bit inputs the 2x4 tile also helps with fractional cache-line pixel
     // strides. With a multiple of two lines, horizontal reuse is faster.
-    if (bf16) return !rows_alias && pixel_bytes % (2 * cache_line_bytes) != 0;
+    if (xf16) return !rows_alias && pixel_bytes % (2 * cache_line_bytes) != 0;
 
     // The FP32 stride-two tile benefits from an odd number of whole cache
     // lines between neighbouring NHWC pixels on both supported vector lengths.

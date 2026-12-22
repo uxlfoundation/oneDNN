@@ -156,6 +156,18 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
         default: return status::unimplemented;
     }
 
+    const bool sve_f16 = src_d.data_type() == data_type::f16 && isa != asimd;
+    if (sve_f16) {
+        if (!utils::one_of(isa, sve_128, sve_256)
+                || attr.acc_mode_ != accumulation_mode::any)
+            return status::unimplemented;
+        // SVE accumulates one channel per half lane. Use an eight-channel
+        // block when the group count cannot fill a 256-bit vector.
+        const bool use_16g = isa == sve_256 && src_d.dims()[1] % 16 == 0;
+        blocked_tag = use_16g ? nChw16c : nChw8c;
+        wei_tag = use_16g ? Goihw16g : Goihw8g;
+    }
+
     const auto nxc_tag = nhwc;
     jcp.with_bias = cd.bias_desc.format_kind != format_kind::undef;
 
@@ -199,11 +211,7 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
                     && attr.acc_mode_ == accumulation_mode::any
             ? data_type::f16
             : data_type::f32;
-    // See common/convolution_pd.hpp for VDISPATCH_CONV_IC: it returns
-    // status::unimplemented if f16 accumulation lacks ASIMD or f16 source,
-    // weights, or destination.
     if (jcp.acc_dt == data_type::f16) {
-        VDISPATCH_CONV_IC(isa == asimd, VERBOSE_UNSUPPORTED_ISA);
         VDISPATCH_CONV_IC(jcp.src_dt == data_type::f16
                         && jcp.wei_dt == data_type::f16
                         && jcp.dst_dt == data_type::f16,
@@ -216,13 +224,24 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
     }
     VDISPATCH_CONV_IC(mayiuse(isa), VERBOSE_UNSUPPORTED_ISA);
     if (jcp.src_dt == data_type::f16) {
-        // FHM implies FP16 Advanced SIMD support for both accumulation modes.
-        VDISPATCH_CONV_IC(
-                mayiuse_f16() && mayiuse_fhm(), VERBOSE_UNSUPPORTED_ISA);
+        VDISPATCH_CONV_IC(mayiuse_f16(), VERBOSE_UNSUPPORTED_ISA);
+        if (sve_f16) {
+            VDISPATCH_CONV_IC(is_data_layout_nxc && src_d.is_dense()
+                            && dst_d.is_dense() && weights_d.is_dense(),
+                    VERBOSE_UNSUPPORTED_TAG);
+            VDISPATCH_CONV_IC(!jcp.with_bias, VERBOSE_UNSUPPORTED_BIAS_CFG);
+            VDISPATCH_CONV_IC(
+                    attr.post_ops_.len() == 0, VERBOSE_UNSUPPORTED_POSTOP);
+            if (jcp.is_fused_conv) return status::unimplemented;
+        }
+        if (isa == asimd)
+            VDISPATCH_CONV_IC(mayiuse_fhm(), VERBOSE_UNSUPPORTED_ISA);
     }
 
-    const int simd_w
-            = blocked_tag == nChw8c ? 8 : isa_max_vlen(isa) / sizeof(float);
+    const int simd_w = blocked_tag == nChw16c ? 16
+            : blocked_tag == nChw8c           ? 8
+                                              : 4;
+    if (sve_f16 && src_d.dims()[1] % simd_w != 0) return status::unimplemented;
     jcp.prop_kind = cd.prop_kind;
 
     const bool with_groups = weights_d.ndims() == src_d.ndims() + 1;
@@ -279,10 +298,15 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
         // Leave registers for the input columns shared by three channel blocks'
         // output accumulators: K5/S1 needs ten for width six, K3/S2 eleven for five.
         if (jcp.kw == 5 && jcp.stride_w == 1) jcp.ur_w = 6;
-        if (isa == sve_128 && jcp.kw == 3) {
+        if ((isa == sve_128 || sve_f16) && jcp.kw == 3) {
             if (jcp.stride_w == 1) jcp.ur_w = 6;
             if (jcp.stride_w == 2) jcp.ur_w = 5;
         }
+        // K7/S1 and K5/S2 need 11 and 13 input registers at width five.
+        if (sve_f16
+                && ((jcp.kw == 7 && jcp.stride_w == 1)
+                        || (jcp.kw == 5 && jcp.stride_w == 2)))
+            jcp.ur_w = 5;
     }
     jcp.ur_w = nstl::min(jcp.ur_w, jcp.ow);
 

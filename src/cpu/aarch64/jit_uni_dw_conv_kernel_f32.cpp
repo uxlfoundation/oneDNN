@@ -216,6 +216,7 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_filter_unrolled(
     // Decide during JIT generation whether adjacent outputs can share input
     // vectors for one filter row and channel block. For eligible square NHWC
     // filters with equal strides, cache 3x3 at stride 1 or 2 and 5x5 at stride 1.
+    // SVE FP16 also caches 5x5 at stride 2 and 7x7 at stride 1.
     //
     // The first output spans jcp.kw columns. Each additional output extends
     // the span by stride_w. Four interior outputs with a 3x3 stride-one filter
@@ -224,8 +225,11 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_filter_unrolled(
     // Reserve one vector register per column after the last accumulator and
     // emit a load at each column's first use. If the span would exceed the
     // register file, keep first_cached_input at -1 and emit a load per tap.
-    const bool cache_stride_1 = stride_w == 1 && utils::one_of(jcp.kw, 3, 5);
-    const bool cache_stride_2 = stride_w == 2 && jcp.kw == 3;
+    const bool is_f16 = jcp.src_dt == data_type::f16;
+    const bool cache_stride_1 = stride_w == 1
+            && (utils::one_of(jcp.kw, 3, 5) || (is_f16 && jcp.kw == 7));
+    const bool cache_stride_2
+            = stride_w == 2 && (jcp.kw == 3 || (is_f16 && jcp.kw == 5));
 
     int first_cached_input = -1;
     if (dw_spatial::is_plain(jcp) && jcp.kh == jcp.kw
@@ -284,6 +288,10 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_filter_unrolled(
                     } else if (jcp.wei_dt == data_type::bf16) {
                         LD_MUL_VL(ld1h, zregs_ker.s, P_ALL_ONE, reg_tmp2_addr,
                                 ker_off * jcp.typesize_in, jcp.typesize_in);
+                    } else if (jcp.wei_dt == data_type::f16) {
+                        // Packed LD1H uses the full vector as its MUL VL scale.
+                        LD_MUL_VL(ld1h, zregs_ker.h, P_ALL_ONE, reg_tmp2_addr,
+                                ker_off * jcp.typesize_in, sizeof(float));
                     } else {
                         assert(!"Unsupported: data type");
                     }
@@ -349,6 +357,14 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_filter_unrolled(
                             }
                             ZRegS zregs_acc = ZRegS(fwd_acc_idx(ch, ow, ur_w));
                             bfmlalb(zregs_acc, zregs_src.h, zregs_ker.h);
+                        } else if (jcp.src_dt == data_type::f16) {
+                            if (load_input) {
+                                LD_MUL_VL(ld1h, zregs_src.h, P_ALL_ONE,
+                                        reg_tmp_addr, inp_off * jcp.typesize_in,
+                                        sizeof(float));
+                            }
+                            ZRegH acc(fwd_acc_idx(ch, ow, ur_w));
+                            fmla(acc, P_ALL_ONE, zregs_src.h, zregs_ker.h);
                         } else {
                             assert(!"Unsupported: data type");
                         }
@@ -425,6 +441,10 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::store_dst(
                 // Store the bf16 value doing the downcast
                 ST_MUL_VL(st1h, zreg_dst.s, P_ALL_ONE, reg_tmp_addr,
                         o_off * jcp.typesize_out, jcp.typesize_out);
+            } else if (jcp.dst_dt == data_type::f16) {
+                ZRegH dst(fwd_acc_idx(ch, ow, ur_w));
+                ST_MUL_VL(st1h, dst, P_ALL_ONE, reg_tmp_addr,
+                        o_off * jcp.typesize_out, sizeof(float));
             } else {
                 assert(!"Unsupported: data type");
             }
@@ -630,6 +650,7 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
     constexpr int first_acc = weight_count;
     const int first_src = first_acc + height * cols;
     const bool is_bf16 = jcp.src_dt == data_type::bf16;
+    const bool is_f16 = jcp.src_dt == data_type::f16;
     const int block_bytes = jcp.ch_block * jcp.typesize_in;
     // S2 needs offsets for eight neighbouring pixels, S1 needs four.
     const XReg pixel_offsets[] = {x12, x13, x14, x15, x16, x20, x21, x22};
@@ -653,7 +674,13 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
         mov_imm(pixel_offsets[i - 1], i * size_t(jcp.ngroups));
 
     auto load_pixel = [&](int reg, const XReg &base, int off) {
-        if (is_bf16) {
+        if (is_f16) {
+            if (off == 0)
+                ld1h(ZRegH(reg), P_ALL_ONE / T_z, ptr(base));
+            else
+                ld1h(ZRegH(reg), P_ALL_ONE / T_z,
+                        ptr(base, pixel_offsets[off - 1], LSL, 1));
+        } else if (is_bf16) {
             if (off == 0)
                 ld1h(ZRegS(reg), P_ALL_ONE / T_z, ptr(base));
             else
@@ -678,7 +705,11 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
         if (jcp.with_bias) ldr(tile_bias, ptr(abi_param1, GET_OFF(bias)));
         L(channel);
         for (int i = 0; i < weight_count; ++i) {
-            if (is_bf16)
+            if (is_f16)
+                // Packed halfwords span a full vector, as do FP32 weights.
+                LD_MUL_VL(ld1h, ZRegH(i), P_ALL_ONE, x19, block_bytes * i,
+                        sizeof(float));
+            else if (is_bf16)
                 LD_MUL_VL(ld1h, ZRegS(i), P_ALL_ONE, x19, block_bytes * i,
                         jcp.typesize_in);
             else
@@ -711,7 +742,9 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
                         const int acc = first_acc + oy * width + ox;
                         const int src = first_src + col;
                         const int wei = ky * 3 + kx;
-                        if (is_bf16)
+                        if (is_f16)
+                            fmla(ZRegH(acc), P_ALL_ONE, ZRegH(src), ZRegH(wei));
+                        else if (is_bf16)
                             bfmlalb(ZRegS(acc), ZRegH(src), ZRegH(wei));
                         else
                             fmla(ZRegS(acc), P_ALL_ONE, ZRegS(src), ZRegS(wei));
@@ -722,7 +755,12 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
         for (int oy = 0; oy < height; ++oy) {
             const XReg base(out_base + oy);
             const int acc = first_acc + oy * width;
-            if (is_bf16) {
+            if (is_f16) {
+                st1h(ZRegH(acc), P_ALL_ONE, ptr(base));
+                for (int ox = 1; ox < width; ++ox)
+                    st1h(ZRegH(acc + ox), P_ALL_ONE,
+                            ptr(base, pixel_offsets[ox - 1], LSL, 1));
+            } else if (is_bf16) {
                 for (int ox = 0; ox < width; ++ox) {
                     const ZReg dst(acc + ox);
                     bfcvt(dst.h, P_ALL_ONE, dst.s);
@@ -777,9 +815,14 @@ template <cpu_isa_t isa>
 void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::generate() {
     const int simd_w_ = cpu_isa_traits<isa>::vlen / sizeof(float);
     this->preamble();
-    //TO DO : renaming predicate register (P_ALL_ONE)
-    if (isa != asimd && simd_w_ != cpu_sveLen / sizeof(float))
-        set_preg(P_ALL_ONE.s, simd_w_, X_TMP_0);
+    if (isa != asimd) {
+        if (jcp.acc_dt == data_type::f16) {
+            if (size_t(jcp.ch_block) != cpu_sveLen / sizeof(uint16_t))
+                set_preg(P_ALL_ONE.h, jcp.ch_block, X_TMP_0);
+        } else if (simd_w_ != cpu_sveLen / sizeof(float)) {
+            set_preg(P_ALL_ONE.s, simd_w_, X_TMP_0);
+        }
+    }
     Label finished;
     if (dw_spatial::can_tile(jcp)) {
         Label single_row;

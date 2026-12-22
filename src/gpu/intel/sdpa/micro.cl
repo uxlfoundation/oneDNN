@@ -703,6 +703,10 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
         ,
         const int remainder_k
+#if SPLIT_KV
+        ,
+        uint kv_splits
+#endif
 #if WITH_DROPOUT
         ,
         global uchar *dropout_mask_buf,
@@ -717,6 +721,10 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 
     uint sg_ij = sub_group_broadcast(get_local_id(1), 0);
     uint b1 = get_group_id(2);
+#if SPLIT_KV
+    uint split = b1 % kv_splits;
+    b1 /= kv_splits;
+#endif
 
     uint b0, b0_kv;
     uint wg_j0 = get_group_id(0) * ugemm_kq_wg_tile_n;
@@ -737,8 +745,17 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
     }
 
     /* Calculate the number of keys to process */
-    int k0end = k;
-#if WITH_CAUSAL_MASK
+    int k0begin = 0, k0end = k;
+#if SPLIT_KV
+    int tiles = div_up(k, ugemm_kq_wg_tile_m);
+    k0begin = (long)tiles * split / kv_splits * ugemm_kq_wg_tile_m;
+    if (split + 1 < kv_splits)
+        k0end = (long)tiles * (split + 1) / kv_splits * ugemm_kq_wg_tile_m;
+    /* Each (batch, split) holds [rows, d_v] numerators, then row maxima
+           in log2 units and unnormalized row sums, all in FP32. */
+    const size_t rows = (size_t)DST_D1 * q;
+    ws += ((size_t)b1 * kv_splits + split) * rows * (d_v + 2);
+#elif WITH_CAUSAL_MASK
     if (attn_mask_type == ATTN_MASK_TOP_LEFT) {
         k0end = min(k, (int)(wg_j0 + ugemm_kq_wg_tile_n));
         if (q == 1) k0end = 1;
@@ -809,6 +826,9 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
     K += k_offset / KEY_ELEMENTS_PER_BYTE;
     Q += QRY_BATCH(b1, b0);
     V += v_offset / VAL_ELEMENTS_PER_BYTE;
+#if SPLIT_KV
+    V += (size_t)ldv * k0begin / VAL_ELEMENTS_PER_BYTE;
+#endif
     A += DST_BATCH(b1, b0);
 #if WITH_ATTN_MASK
     msk += MSK_BATCH(b1 % MSK_D0, b0 % MSK_D1);
@@ -840,12 +860,18 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
 #if VAL_SCALES
     V_scales += v_offset / VAL_GROUP_SIZE;
+#if SPLIT_KV && VAL_SCALES == QUANTIZE_2D
+    V_scales += (size_t)ldvq * k0begin;
+#endif
 #endif
 #if VAL_SCALES == QUANTIZE_COMMON
     float v_scale = into_float(*V_scales);
 #endif
 #if VAL_ZERO_POINTS
     V_zp += v_offset / VAL_GROUP_SIZE / VAL_ZP_ELEMENTS_PER_BYTE;
+#if SPLIT_KV && VAL_ZERO_POINTS == QUANTIZE_2D
+    V_zp += (size_t)ldvq * k0begin / VAL_ZP_ELEMENTS_PER_BYTE;
+#endif
 #endif
 
     if (k0end > 0) {
@@ -899,9 +925,10 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #if PREFETCH_K0
     if (k0end > 0) {
         /* Prefetch first K tile. */
+        const size_t offset_k = (size_t)k0begin * (TRANSPOSE_K ? ldk : 1);
         cooperative_prefetch_2d_k(
-                /* ptr */ K,
-                /* r */ k,
+                /* ptr */ K + offset_k / KEY_ELEMENTS_PER_BYTE,
+                /* r */ k0end - k0begin,
                 /* c */ d_qk,
                 /* rmax */ ugemm_kq_wg_tile_m,
                 /* cmax */ PREFETCH_D_MAX,
@@ -913,8 +940,8 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 
 #if KEY_SCALES == QUANTIZE_2D
         cooperative_prefetch_2d_maybe_rem(
-                /* ptr */ K_scales,
-                /* r */ k,
+                /* ptr */ K_scales + k0begin,
+                /* r */ k0end - k0begin,
                 /* c */ num_key_groups,
                 /* rmax */ ugemm_kq_wg_tile_m,
                 /* cmax */ D_MAX_KQ / KEY_GROUP_SIZE,
@@ -926,8 +953,8 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
 #if KEY_ZERO_POINTS == QUANTIZE_2D
         cooperative_prefetch_2d_maybe_rem(
-                /* ptr */ K_zp,
-                /* r */ k,
+                /* ptr */ K_zp + k0begin / KEY_ZP_ELEMENTS_PER_BYTE,
+                /* r */ k0end - k0begin,
                 /* c */ num_key_groups,
                 /* rmax */ ugemm_kq_wg_tile_m,
                 /* cmax */ D_MAX_KQ / KEY_GROUP_SIZE,
@@ -986,8 +1013,8 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
 
     /* Main loop over k blocks */
-    for (int k0 = 0; k0 < k0end; k0 += ugemm_kq_wg_tile_m) {
-        bool first = (k0 == 0);
+    for (int k0 = k0begin; k0 < k0end; k0 += ugemm_kq_wg_tile_m) {
+        bool first = (k0 == k0begin);
         int knext = k0 + ugemm_kq_wg_tile_m;
         bool last = (knext >= k0end);
 
@@ -1151,7 +1178,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         intel_work_group_barrier_wait(CLK_LOCAL_MEM_FENCE);
         tile_load_full(&S_max_tile, S_max_slm, ugemm_kq_wg_tile_n, sg_j0_kq, 0);
 
-#if SOFTMAX_INF_AS_ZERO
+#if SOFTMAX_INF_AS_ZERO || (SPLIT_KV && (WITH_ATTN_MASK || WITH_CAUSAL_MASK))
 #define set_zeros(v) vselect(-FLT_MAX, v, visfinite(v))
         tile_elementwise(S_max_tile, set_zeros);
 #endif
@@ -1249,16 +1276,11 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #if PREFETCH_K
         /* Prefetch next K tile. */
         if (!last) {
-#if TRANSPOSE_K
-            const uint stride_k = ldk;
-#else
-            const uint stride_k = 1;
-#endif
-
-            const global KEY_DATA_T *K_next = K + (knext)*stride_k;
+            const size_t offset_k = (size_t)knext * (TRANSPOSE_K ? ldk : 1);
+            const global KEY_DATA_T *K_next = K + offset_k;
             cooperative_prefetch_2d_k(
                     /* ptr */ K_next,
-                    /* r */ k0end - k0 - ugemm_kq_wg_tile_m,
+                    /* r */ k0end - knext,
                     /* c */ d_qk,
                     /* rmax */ ugemm_kq_wg_tile_m,
                     /* cmax */ D_MAX_KQ,
@@ -1272,7 +1294,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
                     = K_scales + knext;
             cooperative_prefetch_2d_maybe_rem(
                     /* ptr */ K_scales_next,
-                    /* r */ k0end - k0 - ugemm_kq_wg_tile_m,
+                    /* r */ k0end - knext,
                     /* c */ num_key_groups,
                     /* rmax */ ugemm_kq_wg_tile_m,
                     /* cmax */ D_MAX_KQ / KEY_GROUP_SIZE,
@@ -1286,7 +1308,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
             const global KEY_ATTR_ZP_DATA_T *K_zp_next = K_zp + knext;
             cooperative_prefetch_2d_maybe_rem(
                     /* ptr */ K_zp_next,
-                    /* r */ k0end - k0 - ugemm_kq_wg_tile_m,
+                    /* r */ k0end - knext,
                     /* c */ num_key_groups,
                     /* rmax */ ugemm_kq_wg_tile_m,
                     /* cmax */ D_MAX_KQ / KEY_GROUP_SIZE,
@@ -1305,7 +1327,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #if BROADCAST_MASK_Q
             cooperative_prefetch_2d_maybe_rem(
                     /* ptr */ msk + knext,
-                    /* r */ k0end - k0 - ugemm_kq_wg_tile_m,
+                    /* r */ k0end - knext,
                     /* c */ 1,
                     /* rmax */ ugemm_kq_wg_tile_m,
                     /* cmax */ 1,
@@ -1315,9 +1337,9 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
                     /* sg_size */ SUBGROUP_SIZE,
                     /* cache */ LSC_LDCC_L1C_L3C);
 #else
-            cooperative_prefetch_2d_maybe_rem(
-                    /* ptr */ msk + k0 + ugemm_kq_sg_tile_m + (wg_j0)*ldmsk,
-                    /* r */ k0end - k0 - ugemm_kq_wg_tile_m,
+            cooperative_prefetch_2d_rem(
+                    /* ptr */ msk + knext + (size_t)wg_j0 * ldmsk,
+                    /* r */ k0end - knext,
                     /* c */ msk_q - wg_j0,
                     /* rmax */ ugemm_kq_wg_tile_m,
                     /* cmax */ (ugemm_kq_wg_tile_n * PREFETCH_D_MAX) / D_MAX_KQ,
@@ -1379,6 +1401,14 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         if (need_sum_barrier)
             intel_work_group_barrier_wait(CLK_LOCAL_MEM_FENCE);
 
+#if SPLIT_KV
+        global float *stats = ws + rows * d_v + b0 * q;
+#define to_log2_max(value) ((value) * scale * 1.442695f)
+        tile_elementwise(S_max_tile_old, to_log2_max);
+#undef to_log2_max
+        tile_store(S_max_tile_old, stats, q_group_size, 1, q_group_size,
+                sg_j0_kq + wg_j0, sg_i0_kq);
+#endif
 #if IS_TRAINING
         s_sum_tile_type S_sum_total, S_sum_load;
         tile_fill(S_sum_total, 0.f);
@@ -1426,16 +1456,30 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
 
         /* Rescale by 1 / (column sums) */
+#if !SPLIT_KV
 #if SOFTMAX_INF_AS_ZERO
 #define set_zeros2(v) (vselect(native_vrecip(v), 1.f, v == 0))
         tile_elementwise(A_scale_tile, set_zeros2);
 #else
         tile_elementwise(A_scale_tile, native_vrecip);
 #endif
+#endif
 #if VS_S_QUANT
 #define descale_probs(x) ((x) * probs_descale)
+#if SPLIT_KV
+        tile_elementwise(A_tile, descale_probs);
+#else
         tile_elementwise(A_scale_tile, descale_probs);
+#endif
 #undef descale_probs
+#endif
+#if SPLIT_KV
+        tile_store(A_scale_tile, stats + rows, q_group_size, 1, q_group_size,
+                sg_j_vs * ugemm_vs_sg_tile_n + wg_j0, sg_i_vs);
+        tile_store(A_tile, ws + (size_t)b0 * q * d_v, d_v, q_group_size, d_v,
+                sg_i_vs * ugemm_vs_sg_tile_m,
+                sg_j_vs * ugemm_vs_sg_tile_n + wg_j0);
+        return;
 #endif
 #if WITH_DROPOUT
         /* Kept entries of S were not scaled: apply 1 / (1 - p) here. */
@@ -1467,3 +1511,56 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
     tile_store(A_tile_dst, A, d_v, q_group_size, lda, sg_i0_vs, sg_j0_vs);
 #endif
 }
+
+#if SPLIT_KV
+__attribute__((always_inline)) inline float merge_parts(const global float *ws,
+        const global float *stats, size_t rows, size_t stride, int kv_splits) {
+    float max_score = -INFINITY;
+    for (int part = 0; part < kv_splits; ++part) {
+#if WITH_ATTN_MASK || WITH_CAUSAL_MASK
+        if (stats[part * stride + rows] == 0) continue;
+#endif
+        max_score = fmax(max_score, stats[part * stride]);
+    }
+    float output = 0, sum = 0;
+    /* Shift each numerator and denominator to the same row maximum. */
+    for (int part = 0; part < kv_splits; ++part) {
+        float partial_sum = stats[part * stride + rows];
+#if WITH_ATTN_MASK || WITH_CAUSAL_MASK
+        if (partial_sum == 0) continue;
+#endif
+        float weight = native_exp2(stats[part * stride] - max_score);
+        sum += weight * partial_sum;
+        output += weight * ws[part * stride];
+    }
+#if SOFTMAX_INF_AS_ZERO
+    if (sum == 0) sum = 1;
+#endif
+    return output / sum;
+}
+
+kernel void micro_sdpa_merge(const global float *ws,
+        global dst_tile_data_t *dst, int d_v, int q, int kv_splits,
+        DST_OFFSETS) {
+    const size_t value_col = get_global_id(0), query_row = get_global_id(1);
+    const uint batch = get_global_id(2), head = query_row / q;
+    if (value_col >= d_v) return;
+    const size_t rows = (size_t)DST_D1 * q;
+    const size_t stride = rows * (d_v + 2);
+    ws += (size_t)batch * kv_splits * stride;
+    const global float *stats = ws + rows * d_v + query_row;
+    ws += query_row * d_v + value_col;
+    float result;
+    /* Keep fixed trip counts for the compiler without a JIT per split count. */
+    switch (kv_splits) {
+        case 2: result = merge_parts(ws, stats, rows, stride, 2); break;
+        case 4: result = merge_parts(ws, stats, rows, stride, 4); break;
+        case 8: result = merge_parts(ws, stats, rows, stride, 8); break;
+        case 16: result = merge_parts(ws, stats, rows, stride, 16); break;
+        case 32: result = merge_parts(ws, stats, rows, stride, 32); break;
+        default: result = merge_parts(ws, stats, rows, stride, kv_splits);
+    }
+    dst[DST_BATCH(batch, head) + (query_row % q) * DST_S2 + value_col]
+            = CONVERT_TILE_DATA_T(result);
+}
+#endif

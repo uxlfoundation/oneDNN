@@ -80,6 +80,9 @@
 --reset --case=complex_fusion/mha/sdpa-plain-wo-scale-int8-bs1.json
 --reset --case=complex_fusion/mha/sdpa-compressed-v-int8-gs32.json
 --reset --case=complex_fusion/mha/sdpa-compressed-kv-int4-gs32.json
+--reset --dt=15:f32+4:f32+16:f32+18:f32+0:s8+2:s8+6:s8+8:s8
+--in-shapes=0:1x2x128x1024*abdc+1:1x2x4x1024+2:1x2x4x1024+3:1x2x1x128+5:1x1x1x1024+6:1x2x1024x128+7:1x2x1024x4+8:1x2x1024x4
+--case=complex_fusion/mha/sdpa-compressed-kv-int4-gs32.json
 --reset --dt=0:s8+2:s8+6:s8+8:s8 --case=complex_fusion/mha/sdpa-compressed-kv-int4-gs32.json
 --reset --case=complex_fusion/mha/sdpa-compressed-kv-implicit-causal-mask-int8-gs128.json
 

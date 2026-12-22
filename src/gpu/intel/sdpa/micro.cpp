@@ -1015,6 +1015,12 @@ status_t micro_bwd_t::pd_t::init_conf_microkernels(
 }
 
 status_t micro_fwd_t::init(impl::engine_t *engine) {
+    if (pd()->conf.split_kv) {
+        const auto &names = pd()->conf.get_kernel_names();
+        compute::kernel_bundle_t bundle;
+        CHECK(create_kernels(engine, bundle, names, pd()->conf));
+        return bundle.get_kernels(names, kernel_, merge_);
+    }
     CHECK(create_kernel(
             engine, kernel_, pd()->conf.get_kernel_names()[0], pd()->conf));
 
@@ -1101,6 +1107,35 @@ static void init_conf_common(conf_t &conf, pd_type *pd) {
     conf.dropout_offset = pd->attr()->dropout_.use_offset_;
     conf.dropout_host_scalars = pd->attr()->dropout_.use_host_scalars_;
     conf.use_systolic_ukernel = pd->use_systolic_ukernel();
+}
+
+static int choose_kv_splits(const compute::device_info_t &device, dim_t groups,
+        dim_t keys, int tile_k, data_type_t decode_dt) {
+    const int forced = gpu_utils::dev_getenv("SDPA_KV_SPLITS", 0);
+    if (forced != 0) {
+        const dim_t tiles = utils::div_up(keys, dim_t(tile_k));
+        return forced > 1 && forced <= 64 && forced <= tiles ? forced : 1;
+    }
+    if (keys < 1024 || groups >= 32 || device.max_eus_per_wg() <= 0) return 1;
+    if (groups >= 8 && device.is_integrated()) {
+        if (device.gpu_arch() == compute::gpu_arch_t::xe3 && tile_k >= 512
+                && utils::one_of(decode_dt, data_type::f16, data_type::bf16))
+            return 1;
+        if (device.gpu_arch() == compute::gpu_arch_t::xe3p && keys <= 2048
+                && decode_dt == data_type::bf16)
+            return 1;
+    }
+    // Aim for one group per subslice without creating partial-only splits.
+    // Long f32 decode on Xe LPG benefits from a second wave of FMA work.
+    int target_workgroups = device.eu_count() / device.max_eus_per_wg();
+    if (decode_dt == data_type::f32 && keys >= 4096 && device.is_integrated()
+            && device.gpu_arch() == compute::gpu_arch_t::xe_hpg)
+        target_workgroups += target_workgroups / 2;
+    int splits = 1;
+    while (splits < 32 && groups * splits < target_workgroups
+            && 2 * splits <= keys / tile_k)
+        splits *= 2;
+    return splits;
 }
 
 status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
@@ -1230,8 +1265,12 @@ status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
         if (lda % 16 == 0 && vbytes % 4 == 0) conf.block_2d_a = true;
     }
 
+    const auto *intel_engine = utils::downcast<const intel::engine_t *>(engine);
+    const auto &device = *intel_engine->device_info();
     if (arch() >= compute::gpu_arch_t::xe_hpc) {
-        conf.prefetch_mask = true;
+        conf.prefetch_mask = conf.broadcast_mask_q
+                || arch() != compute::gpu_arch_t::xe3p
+                || !device.is_integrated();
         conf.prefetch_k0 = true;
         conf.prefetch_k = true;
         conf.prefetch_v = true;
@@ -1255,6 +1294,29 @@ status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
     bool is_training = desc()->prop_kind == prop_kind::forward_training;
     conf.is_training = is_training;
     if (is_training) { init_default_ws(); }
+
+    kv_splits_ = 1;
+    if (!is_training && !conf.dropout && Q <= fwd_thin_q_threshold
+            && desc()->keys() >= Q
+            && desc()->mask_type != attn_mask_type::top_left) {
+        const dim_t groups = desc()->batch()
+                * (gqa_q1 ? desc()->num_kv_heads() : desc()->num_q_heads())
+                * utils::div_up(Q_per_kv_group, dim_t(kq_wg_tile_n));
+        kv_splits_ = choose_kv_splits(device, groups, desc()->keys(), tile_k,
+                Q == 1 ? conf.qry_data_t : data_type::undef);
+        VDEBUGINFO(4, primitive, sdpa, "kv_splits:%d,groups:%lld,tile_k:%d,",
+                kv_splits_, (long long)groups, tile_k);
+    }
+    conf.split_kv = kv_splits_ > 1;
+    if (conf.split_kv) {
+        auto scratchpad = scratchpad_registry().registrar();
+        const auto alignment = utils::downcast<const gpu::engine_t *>(engine)
+                                       ->get_buffer_alignment();
+        const size_t rows = size_t(desc()->num_q_heads()) * Q;
+        scratchpad.book(memory_tracking::names::key_sdpa_kv_partials,
+                rows * (desc()->values() + 2) * kv_splits_ * desc()->batch(),
+                sizeof(float), alignment);
+    }
 
     return status::success;
 }
@@ -1378,6 +1440,7 @@ status_t micro_fwd_params_t::get_kernel_ctx(
     if (any_hf8) kernel_ctx.define_int("MATH_UTILS_DECLARE_HF8", 1);
     kernel_ctx.define_int("QRY_SLM_FP8", q_slm_fp8);
     kernel_ctx.define_int("VS_S_FP8", pv_fp8);
+    kernel_ctx.define_int("SPLIT_KV", split_kv);
     kernel_ctx.define_int("VS_S_QUANT", quantize_probs);
     kernel_ctx.define_int("VS_S_UKERNEL_CVT", pv_ukernel_cvt);
 
@@ -1899,6 +1962,7 @@ status_t micro_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
     const auto &value_zp
             = CTX_IN_STORAGE(DNNL_ARG_VALUES | DNNL_ARG_ATTR_ZERO_POINTS);
 
+    int kv_splits = pd()->kv_splits();
     // The probabilities are rounded to e4m3 as e / s_q and rescaled by s_d.
     // Without user scales, a power-of-two 256 rounds values >= 2^-6 like an
     // unscaled cast while keeping small ones out of the subnormal range.
@@ -1916,6 +1980,7 @@ status_t micro_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
                 DNNL_ARG_ATTR_SCALES | DNNL_ARG_PROBABILITIES, dequant_scale));
         probs_scale = 1.f / quant_scale;
         probs_descale = dequant_scale;
+        if (probs_scale > 448.f) kv_splits = 1;
     }
 
     const int kv_group_size = pd()->conf.kv_group_size;
@@ -1969,7 +2034,13 @@ status_t micro_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
     arg_list.append(key);
     arg_list.append(qry);
     arg_list.append(val);
-    arg_list.append(ws);
+    std::unique_ptr<memory_storage_t> partials;
+    if (conf.split_kv) {
+        partials = ctx.get_scratchpad_grantor().get_memory_storage(
+                memory_tracking::names::key_sdpa_kv_partials);
+        if (!partials) return status::runtime_error;
+    }
+    arg_list.append(partials ? *partials : ws);
     arg_list.append(dst);
     if (pd()->with_host_scale()) {
         arg_list.append(scalar_scale);
@@ -1999,6 +2070,7 @@ status_t micro_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
     const int remainder_k = (K % kq_wg_tile_m) != 0;
 
     arg_list.append(remainder_k);
+    if (conf.split_kv) arg_list.append(uint32_t(kv_splits));
 
     CHECK(append_dropout_args(ctx, arg_list, pd()->conf, /*is_fwd*/ true));
     compute::range_t lws = {(size_t)pd()->sg_size(), (size_t)sg_per_wg, 1};
@@ -2014,10 +2086,23 @@ status_t micro_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
         gws[0] *= utils::div_up(Q, wg_tile_q);
         gws[1] *= pd()->dst_md()->dims[1];
     }
-    gws[2] *= pd()->desc()->batch();
+    gws[2] *= pd()->desc()->batch() * kv_splits;
+    CHECK(parallel_for(ctx, compute::nd_range_t(gws, lws), kernel_, arg_list));
+    if (!conf.split_kv) return status::success;
 
-    auto nd_range = compute::nd_range_t(gws, lws);
-    return parallel_for(ctx, nd_range, kernel_, arg_list);
+    compute::kernel_arg_list_t merge_args;
+    merge_args.append(*partials);
+    merge_args.append(dst);
+    merge_args.append((int)D_v);
+    merge_args.append((int)Q);
+    merge_args.append(kv_splits);
+    append_dst_offs<int64_t>(merge_args, dst_off);
+    compute::range_t merge_gws
+            = {utils::rnd_up((size_t)D_v, (size_t)pd()->sg_size()),
+                    (size_t)(pd()->desc()->num_q_heads() * Q),
+                    (size_t)pd()->desc()->batch()};
+    return parallel_for(
+            ctx, compute::nd_range_t(merge_gws), merge_, merge_args);
 }
 
 status_t micro_bwd_t::execute_backward(const exec_ctx_t &ctx) const {

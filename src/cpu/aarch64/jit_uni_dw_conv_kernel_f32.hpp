@@ -35,6 +35,23 @@ namespace impl {
 namespace cpu {
 namespace aarch64 {
 
+namespace dw_spatial {
+
+// K3/S1 spans five input rows for three outputs. K3/S2 shares those
+// same five rows between two outputs but covers more columns per row.
+constexpr int input_rows = 5;
+inline int output_rows(const jit_conv_conf_t &jcp) {
+    return jcp.stride_w == 2 ? 2 : 3;
+}
+
+inline int output_cols(const jit_conv_conf_t &jcp) {
+    return jcp.stride_w == 2 ? 4 : 3;
+}
+
+constexpr int spatial_tile_bit = 0;
+
+} // namespace dw_spatial
+
 template <cpu_isa_t isa>
 struct jit_uni_dw_conv_fwd_kernel_f32_t : public jit_generator_t {
     DECLARE_CPU_JIT_AUX_FUNCTIONS(jit_uni_dw_conv_fwd_kernel_f32_t)

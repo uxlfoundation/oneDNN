@@ -52,7 +52,7 @@ struct jit_uni_dw_conv_fwd_kernel_base_t {
             memory_desc_t &dst_md, const primitive_attr_t &attr);
 
     static void init_scratchpad(memory_tracking::registrar_t &scratchpad,
-            const jit_conv_conf_t &jcp);
+            const jit_conv_conf_t &jcp, bool pack_bias = false);
 
     jit_generator_t *ker() const { return ker_.get(); }
     void operator()(const jit_conv_args_t *p) const { (*ker_)(p); }
@@ -355,13 +355,15 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
 }
 
 inline void jit_uni_dw_conv_fwd_kernel_base_t::init_scratchpad(
-        memory_tracking::registrar_t &scratchpad, const jit_conv_conf_t &jcp) {
+        memory_tracking::registrar_t &scratchpad, const jit_conv_conf_t &jcp,
+        bool pack_bias) {
     using namespace dnnl::impl::memory_tracking::names;
     if (jcp.with_bias && jcp.bia_dt == data_type::bf16) {
         scratchpad.book<float>(key_conv_bias_bf16_convert_wsp, jcp.oc);
     } else if (jcp.with_bias && jcp.bia_dt == data_type::f16) {
         scratchpad.book<float>(key_conv_bias_f16_convert_wsp, jcp.oc);
-    } else if (jcp.with_bias && jcp.oc_without_padding != jcp.oc) {
+    } else if (jcp.with_bias
+            && (pack_bias || jcp.oc_without_padding != jcp.oc)) {
         scratchpad.book<float>(key_conv_padded_bias, jcp.oc);
     }
 }

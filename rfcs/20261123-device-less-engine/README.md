@@ -69,7 +69,15 @@ The flow maps directly onto the WebNN stages:
    cache blobs found by the cache blob IDs of their primitive descriptors.
 
 The cache blob ID of a primitive descriptor is identical on the device-less and
-the real engines, so no extra mapping is needed between steps 2 and 3.
+the real engines, so no extra mapping is needed between steps 2 and 3. Blobs
+are valid only for the same oneDNN build.
+
+A real engine created in step 3 without the engine cache blob can also create
+primitives from the stored blobs, since primitive cache blob IDs and primitive
+cache blobs identify the device only by its name and driver version. Creating
+the engine from the blob is still recommended: it skips the device probes that
+build and run test kernels, and it guarantees that primitive descriptors
+dispatch the same implementations as on the device-less engine.
 
 ### API
 

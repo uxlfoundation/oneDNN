@@ -131,6 +131,7 @@ void jit_uni_dw_convolution_fwd_t<isa>::execute_forward(
     const auto is_src_layout_nxc = jcp.src_tag == format_tag::nhwc;
     const auto is_dst_layout_nxc = jcp.dst_tag == format_tag::nhwc;
 
+    const bool can_tile = dw_spatial::can_tile(jcp);
     const int work_amount = jcp.mb * chb_work * jcp.oh;
     const auto nthr = get_exec_num_of_threads(dst_d, jcp);
 
@@ -205,16 +206,21 @@ void jit_uni_dw_convolution_fwd_t<isa>::execute_forward(
                 assert(jcp.loop_order != loop_nhwcg);
             }
 
+            // One NHWC worker owns every channel block for these output rows.
+            // Vertical borders and incomplete tiles use the single-row kernel.
+            const int tile_rows = dw_spatial::output_rows(jcp);
+            const bool spatial_tile = can_tile && nthr == 1 && chb == 0
+                    && jcp.oh - oh >= tile_rows && oh >= jcp.t_pad
+                    && jcp.ih - ih >= dw_spatial::input_rows;
+            if (spatial_tile)
+                par_conv.flags = 1U << dw_spatial::spatial_tile_bit;
             (*kernel_)(&par_conv);
 
             if (jcp.loop_order == loop_ngcw) {
                 ++iwork;
                 utils::nd_iterator_step(n, jcp.mb, chb, chb_work, oh, jcp.oh);
             } else if (jcp.loop_order == loop_nhwcg) {
-                const bool spatial_tile
-                        = par_conv.flags & (1U << dw_spatial::spatial_tile_bit);
-                const int processed_rows
-                        = spatial_tile ? dw_spatial::output_rows(jcp) : 1;
+                const int processed_rows = spatial_tile ? tile_rows : 1;
                 for (int row = 0; row < processed_rows; ++row)
                     utils::nd_iterator_jump(
                             iwork, end, n, jcp.mb, oh, jcp.oh, chb, chb_work);

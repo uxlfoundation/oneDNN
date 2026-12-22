@@ -212,6 +212,31 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_filter_unrolled(
     const auto icb_stride = src_layout_nxc
             ? ch_blk
             : (jcp.is_fused_conv ? 1 : jcp.ih) * jcp.iw * ch_blk;
+
+    // Decide during JIT generation whether adjacent outputs can share input
+    // vectors for one filter row and channel block. For eligible square NHWC
+    // filters with equal strides, cache 3x3 at stride 1 or 2 and 5x5 at stride 1.
+    //
+    // The first output spans jcp.kw columns. Each additional output extends
+    // the span by stride_w. Four interior outputs with a 3x3 stride-one filter
+    // therefore need six input vectors per filter row instead of twelve.
+    //
+    // Reserve one vector register per column after the last accumulator and
+    // emit a load at each column's first use. If the span would exceed the
+    // register file, keep first_cached_input at -1 and emit a load per tap.
+    const bool cache_stride_1 = stride_w == 1 && utils::one_of(jcp.kw, 3, 5);
+    const bool cache_stride_2 = stride_w == 2 && jcp.kw == 3;
+
+    int first_cached_input = -1;
+    if (dw_spatial::is_plain(jcp) && jcp.kh == jcp.kw
+            && stride_w == jcp.stride_h && (cache_stride_1 || cache_stride_2)) {
+        const int64_t input_columns = int64_t(ur_w - 1) * stride_w + jcp.kw;
+
+        const int first_free_reg
+                = fwd_acc_idx(ur_ch_blocks - 1, ur_w - 1, ur_w) + 1;
+        if (first_free_reg + input_columns <= cpu_isa_traits<isa>::n_vregs)
+            first_cached_input = first_free_reg;
+    }
     Label iter_exit_label;
 
     cmp(reg_kh, 0);
@@ -233,6 +258,8 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_filter_unrolled(
             add_imm(reg_tmp2_addr, aux_reg_kernel,
                     (ch * jcp.kh * jcp.kw * ch_blk) * jcp.typesize_in,
                     reg_tmp_imm);
+            // Track which loads have been emitted for this row and block.
+            uint32_t loaded_columns = 0;
             for (int kw = 0; kw < jcp.kw; kw++) {
                 int ker_off = kw * ch_blk;
                 if (isa == asimd) {
@@ -294,11 +321,23 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::apply_filter_unrolled(
                         }
                     } else {
                         ZReg zregs_ker = get_ker_reg(0);
-                        ZReg zregs_src = get_src_reg(1);
+                        int input_idx = get_src_reg(1).getIdx();
+                        bool load_input = true;
+                        if (first_cached_input >= 0) {
+                            // The fit check above bounds column below 32.
+                            const int column = ow * stride_w + kw;
+                            const uint32_t mask = 1U << column;
+                            input_idx = first_cached_input + column;
+                            load_input = !(loaded_columns & mask);
+                            loaded_columns |= mask;
+                        }
+                        ZReg zregs_src(input_idx);
                         if (jcp.src_dt == data_type::f32) {
-                            LD_MUL_VL(ld1w, zregs_src.s, P_ALL_ONE,
-                                    reg_tmp_addr, inp_off * jcp.typesize_in,
-                                    jcp.typesize_in);
+                            if (load_input) {
+                                LD_MUL_VL(ld1w, zregs_src.s, P_ALL_ONE,
+                                        reg_tmp_addr, inp_off * jcp.typesize_in,
+                                        jcp.typesize_in);
+                            }
                             ZRegS zregs_acc = ZRegS(fwd_acc_idx(ch, ow, ur_w));
                             fmla(zregs_acc, P_ALL_ONE, zregs_src.s,
                                     zregs_ker.s);
@@ -576,12 +615,149 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::ow_loop(int ur_ch_blocks) {
 }
 
 template <cpu_isa_t isa>
+void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::compute_spatial_tiles() {
+    // x1..x5 address the input rows, x6..x8 the output rows.
+    using Vmm = typename cpu_isa_traits<isa>::TReg;
+    using VmmS = typename cpu_isa_traits<isa>::TRegS;
+    const int stride = jcp.stride_w;
+    const int height = dw_spatial::output_rows(jcp);
+    const int cols = dw_spatial::output_cols(jcp);
+    constexpr int in_rows = dw_spatial::input_rows;
+    constexpr int out_base = 1 + in_rows;
+    constexpr int weight_count = 9;
+    constexpr int first_acc = weight_count;
+    const int first_src = first_acc + height * cols;
+    constexpr int vector_bytes = cpu_isa_traits<isa>::vlen;
+    // S2 needs offsets for eight neighbouring pixels, S1 needs four.
+    const XReg pixel_offsets[] = {x12, x13, x14, x15, x16, x20, x21, x22};
+    const XReg tile_bias = x10;
+    const int max_input_cols = (cols - 1) * stride + 3;
+    assert(first_src + max_input_cols <= 32);
+    assert(static_cast<size_t>(max_input_cols)
+            <= 1 + utils::array_size(pixel_offsets));
+    assert(out_base + height <= 9);
+    const size_t pixel_bytes = static_cast<size_t>(jcp.ngroups) * sizeof(float);
+    ldr(x1, ptr(abi_param1, GET_OFF(src)));
+    for (int i = 1; i < in_rows; ++i)
+        add_imm(XReg(1 + i), XReg(i), size_t(jcp.iw) * pixel_bytes, X_TMP_0);
+    ldr(XReg(out_base), ptr(abi_param1, GET_OFF(dst)));
+    for (int i = 1; i < height; ++i)
+        add_imm(XReg(out_base + i), XReg(out_base + i - 1),
+                size_t(jcp.ow) * pixel_bytes, X_TMP_0);
+    ldr(x17, ptr(abi_param1, GET_OFF(filt)));
+    for (int i = 1; i < max_input_cols; ++i)
+        mov_imm(pixel_offsets[i - 1], i * size_t(jcp.ngroups));
+
+    auto load_pixel = [&](int reg, const XReg &base, int off) {
+        if (off == 0)
+            ld1w(ZRegS(reg), P_ALL_ONE / T_z, ptr(base));
+        else
+            ld1w(ZRegS(reg), P_ALL_ONE / T_z,
+                    ptr(base, pixel_offsets[off - 1], LSL, 2));
+    };
+
+    auto emit_tile = [&](int width, int left, int right) {
+        const int input_cols = (width - 1) * stride + 3;
+        // Stream channel blocks at a fixed tile, keeping its nine weights
+        // in registers 0..8 and the output accumulators in the next registers.
+        Label channel;
+        mov_imm(x11, jcp.nb_ch);
+        mov(x19, x17);
+        if (jcp.with_bias) ldr(tile_bias, ptr(abi_param1, GET_OFF(bias)));
+        L(channel);
+        for (int i = 0; i < weight_count; ++i) {
+            LD_MUL_VL(ld1w, ZRegS(i), P_ALL_ONE, x19, vector_bytes * i,
+                    sizeof(float));
+        }
+        if (jcp.with_bias) {
+            // Every output in this tile starts with the same channel biases.
+            load_pixel(first_acc, tile_bias, 0);
+            for (int i = 1; i < height * width; ++i)
+                uni_mov(Vmm(first_acc + i), Vmm(first_acc));
+            add(tile_bias, tile_bias, vector_bytes);
+        } else {
+            for (int i = 0; i < height * width; ++i)
+                uni_dup(VmmS(first_acc + i), 0);
+        }
+        for (int iy = 0; iy < in_rows; ++iy) {
+            const XReg base(1 + iy);
+            // Adjacent output rows share their input samples. Load each
+            // overlapping input column once and feed all applicable FMAs.
+            for (int col = left; col < input_cols - right; ++col)
+                load_pixel(first_src + col, base, col - left);
+            for (int oy = 0; oy < height; ++oy) {
+                const int ky = iy - oy * stride;
+                if (ky < 0 || ky >= 3) continue;
+                for (int kx = 0; kx < 3; ++kx) {
+                    for (int ox = 0; ox < width; ++ox) {
+                        const int col = ox * stride + kx;
+                        if (col < left || col >= input_cols - right) continue;
+                        const int acc = first_acc + oy * width + ox;
+                        const int src = first_src + col;
+                        const int wei = ky * 3 + kx;
+                        fmla(ZRegS(acc), P_ALL_ONE, ZRegS(src), ZRegS(wei));
+                    }
+                }
+            }
+        }
+        for (int oy = 0; oy < height; ++oy) {
+            const XReg base(out_base + oy);
+            const int acc = first_acc + oy * width;
+            st1w(ZRegS(acc), P_ALL_ONE, ptr(base));
+            for (int ox = 1; ox < width; ++ox)
+                st1w(ZRegS(acc + ox), P_ALL_ONE,
+                        ptr(base, pixel_offsets[ox - 1], LSL, 2));
+        }
+        for (int i = 1; i < out_base + height; ++i)
+            add(XReg(i), XReg(i), vector_bytes);
+        add(x19, x19, weight_count * vector_bytes);
+        subs(x11, x11, 1);
+        b(NE, channel);
+        // The channel loop already advanced every pointer by one pixel.
+        // Account for left padding when moving to the next tile.
+        for (int i = 1; i < out_base; ++i)
+            add_imm(XReg(i), XReg(i), (width * stride - left - 1) * pixel_bytes,
+                    X_TMP_0);
+        for (int i = out_base; i < out_base + height; ++i)
+            add_imm(XReg(i), XReg(i), (width - 1) * pixel_bytes, X_TMP_0);
+    };
+
+    int remaining = jcp.ow;
+    if (jcp.l_pad) {
+        const int right = jcp.ow == cols ? jcp.r_pad : 0;
+        emit_tile(cols, jcp.l_pad, right);
+        remaining -= cols;
+    }
+    const int interior_tiles
+            = remaining == 0 ? 0 : (remaining - jcp.r_pad) / cols;
+    if (interior_tiles) {
+        Label columns;
+        mov_imm(x9, interior_tiles);
+        L(columns);
+        emit_tile(cols, 0, 0);
+        subs(x9, x9, 1);
+        b(NE, columns);
+        remaining -= interior_tiles * cols;
+    }
+    if (remaining) emit_tile(remaining, 0, jcp.r_pad);
+}
+
+template <cpu_isa_t isa>
 void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::generate() {
     const int simd_w_ = cpu_isa_traits<isa>::vlen / sizeof(float);
     this->preamble();
     //TO DO : renaming predicate register (P_ALL_ONE)
     if (isa != asimd && simd_w_ != cpu_sveLen / sizeof(float))
         set_preg(P_ALL_ONE.s, simd_w_, X_TMP_0);
+    Label finished;
+    if (dw_spatial::can_tile(jcp)) {
+        Label single_row;
+        ldr(w11, ptr(abi_param1, GET_OFF(flags)));
+        tbz(w11, dw_spatial::spatial_tile_bit, single_row);
+        compute_spatial_tiles();
+        b(finished);
+        L(single_row);
+    }
     if (jcp.is_fused_conv) {
         ldr(reg_input_buffer_ptr, ptr(abi_param1, GET_OFF(src)));
         mov(reg_iw_offset, 0);
@@ -619,6 +795,7 @@ void jit_uni_dw_conv_fwd_kernel_f32_t<isa>::generate() {
         L(exit_label);
     }
 
+    L(finished);
     this->postamble();
     if (jcp.with_eltwise) { eltwise_injector_->prepare_table(); }
 }

@@ -40,6 +40,11 @@ namespace dw_spatial {
 // K3/S1 spans five input rows for three outputs. K3/S2 shares those
 // same five rows between two outputs but covers more columns per row.
 constexpr int input_rows = 5;
+constexpr size_t cache_line_bytes = 64;
+constexpr size_t min_s2_pixel_lines = 5;
+constexpr int min_s2_output_size = 32;
+constexpr int max_s2_output_size = 48;
+
 inline int output_rows(const jit_conv_conf_t &jcp) {
     return jcp.stride_w == 2 ? 2 : 3;
 }
@@ -49,6 +54,43 @@ inline int output_cols(const jit_conv_conf_t &jcp) {
 }
 
 constexpr int spatial_tile_bit = 0;
+
+inline bool supports_nhwc_reuse(const jit_conv_conf_t &jcp) {
+    return utils::one_of(jcp.isa, sve_128, sve_256)
+            && jcp.src_tag == format_tag::nhwc
+            && jcp.dst_tag == format_tag::nhwc && jcp.src_dt == data_type::f32
+            && jcp.wei_dt == data_type::f32 && jcp.dst_dt == data_type::f32
+            && !jcp.is_fused_conv;
+}
+
+inline bool is_plain(const jit_conv_conf_t &jcp) {
+    return supports_nhwc_reuse(jcp) && !jcp.with_sum && !jcp.with_eltwise
+            && jcp.ngroups == jcp.oc_without_padding
+            && jcp.ch_block == isa_max_vlen(jcp.isa) / int(sizeof(float))
+            && jcp.ngroups % jcp.ch_block == 0 && jcp.dilate_h == 0
+            && jcp.dilate_w == 0;
+}
+
+inline bool can_tile(const jit_conv_conf_t &jcp) {
+    if (!is_plain(jcp) || jcp.kh != 3 || jcp.kw != 3 || jcp.ih < input_rows
+            || jcp.ow < output_cols(jcp) || jcp.stride_h != jcp.stride_w
+            || jcp.t_pad < 0 || jcp.t_pad > 1 || jcp.l_pad < 0 || jcp.l_pad > 1
+            || jcp.b_pad < 0 || jcp.b_pad > 1 || jcp.r_pad < 0 || jcp.r_pad > 1)
+        return false;
+    if (jcp.stride_w != 2) return jcp.stride_w == 1;
+
+    // The stride-two tile benefits from an odd number of whole cache lines
+    // between neighbouring NHWC pixels on both supported vector lengths.
+    const size_t pixel_bytes = static_cast<size_t>(jcp.ngroups) * sizeof(float);
+    const size_t pixel_lines = pixel_bytes / cache_line_bytes;
+    if (pixel_bytes % cache_line_bytes != 0 || pixel_lines % 2 == 0)
+        return false;
+    if (jcp.isa == sve_128) return true;
+
+    return jcp.t_pad == 0 && jcp.l_pad == 0 && pixel_lines >= min_s2_pixel_lines
+            && jcp.oh >= min_s2_output_size && jcp.oh <= max_s2_output_size
+            && jcp.ow >= min_s2_output_size && jcp.ow <= max_s2_output_size;
+}
 
 } // namespace dw_spatial
 
@@ -99,6 +141,7 @@ private:
     reg64_t reg_tmp2_addr = x21;
 
     inline void load_src(int ur_ch_blocks, int ur_w);
+    void compute_spatial_tiles();
     inline void compute_loop(int ur_w, int ur_ch_blocks, int pad_l, int pad_r);
     inline void ow_loop(int ur_ch_blocks);
     inline void apply_filter_unrolled(

@@ -72,9 +72,9 @@ of the Intel OpenMP runtime.
 
 @warning
 The minimum allowed host compiler versions are:
-* GNU C++ 8.0.0
-* Clang C++ 11.0.0
-* Microsoft Visual C++ Compiler 19.29 (Visual Studio 2019 version 16.10)
+* GNU C++ 11.0.0
+* Clang C++ 14.0.0
+* Microsoft Visual C++ Compiler 19.30 (Visual Studio 2022)
 
 See [GCC* Compatibility and Interoperability] section in
 oneAPI DPC++/C++ Compiler Developer Guide.

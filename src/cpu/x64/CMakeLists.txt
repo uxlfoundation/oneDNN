@@ -80,8 +80,6 @@ if (DNNL_X64_USE_ZEN)
     target_link_zendnnl(${OBJ_LIB} PRIVATE)
 
     message(STATUS "Linking ZenDNN to dnnl_cpu_x64")
-    # ZenDNN public headers require C++17. Scoped to this target only.
-    target_compile_features(${OBJ_LIB} PRIVATE cxx_std_17)
 endif()
 
 set_property(GLOBAL APPEND PROPERTY DNNL_LIB_DEPS

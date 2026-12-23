@@ -142,7 +142,23 @@ status_t kernel_t::parallel_for(impl::stream_t &stream,
                     default: assert(!"not expected");
                 }
             } else {
-                if (xpu::ocl::usm::is_usm_supported(stream.engine())) {
+                // A null storage is either an empty OpenCL memory object or
+                // `empty_storage()` for an absent argument. The latter is not
+                // an OpenCL storage and is the only one without an engine, so
+                // it must not be downcast.
+                // An empty OpenCL buffer stays bound as a null `cl_mem`:
+                // switching a cached kernel argument between `cl_mem` and a
+                // USM pointer aborts some OpenCL drivers.
+                const auto *ocl_mem_storage = mem_storage->engine()
+                        ? utils::downcast<
+                                  const xpu::ocl::memory_storage_base_t *>(
+                                  mem_storage)
+                        : nullptr;
+                const bool is_buffer = ocl_mem_storage
+                        && ocl_mem_storage->memory_kind()
+                                == xpu::ocl::memory_kind::buffer;
+                if (!is_buffer
+                        && xpu::ocl::usm::is_usm_supported(stream.engine())) {
                     CHECK(set_usm_arg(stream.engine(), kernel, i, nullptr));
                     param_bytes += pointer_size;
                 } else {

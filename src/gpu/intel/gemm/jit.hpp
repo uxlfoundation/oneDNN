@@ -110,6 +110,13 @@ struct gen_t : public primitive_t {
             auto m = desc()->m();
             auto n = desc()->n();
 
+            // Empty tensors are not supported: kernels and their blocking are
+            // not designed for such corner cases (e.g., K = 0).
+            VDISPATCH_GEMM(!memory_desc_wrapper(d->a_desc).has_zero_dim()
+                            && !memory_desc_wrapper(d->b_desc).has_zero_dim()
+                            && !memory_desc_wrapper(d->c_desc).has_zero_dim(),
+                    VERBOSE_EMPTY_TENSOR, "");
+
             // Basic implementation attr support:
             auto attr_skip_mask = smask_t::post_ops | smask_t::fpmath_mode
                     | smask_t::accumulation_mode | smask_t::rounding_mode

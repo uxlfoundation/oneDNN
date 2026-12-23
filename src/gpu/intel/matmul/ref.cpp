@@ -91,6 +91,8 @@ status_t ref_t::execute_ref(const exec_ctx_t &ctx) const {
     const dim_t M = c_d.dims()[last - 1];
     const dim_t N = c_d.dims()[last];
     const dim_t K = a_d.dims()[last];
+    // With K = 0, the default K group size stays 1 to keep divisions valid.
+    const dim_t K_group = nstl::max(K, dim_t(1));
 
     const auto &attr_scales = pd()->attr()->scales_;
     const int wei_scale_mask = attr_scales.get_mask(DNNL_ARG_WEIGHTS);
@@ -98,7 +100,7 @@ status_t ref_t::execute_ref(const exec_ctx_t &ctx) const {
     const auto wei_scale_group_k
             = !attr_scales.get(DNNL_ARG_WEIGHTS).has_default_groups()
             ? attr_scales.get_group(DNNL_ARG_WEIGHTS, 0)
-            : (wei_scale_per_k ? 1 : K);
+            : (wei_scale_per_k ? 1 : K_group);
     const auto wei_scale_group_n = attr_scales.get_group(DNNL_ARG_WEIGHTS, 1);
     const auto wei_scale_ngroups_k = K / wei_scale_group_k;
     // Identify wei_scales dimensions as user may not pass them.
@@ -135,7 +137,7 @@ status_t ref_t::execute_ref(const exec_ctx_t &ctx) const {
     const auto src_scale_group_k
             = !attr_scales.get(DNNL_ARG_SRC).has_default_groups()
             ? attr_scales.get_group(DNNL_ARG_SRC, 1)
-            : (src_scale_per_k ? 1 : K);
+            : (src_scale_per_k ? 1 : K_group);
     const auto src_scale_group_m = attr_scales.get_group(DNNL_ARG_SRC, 0);
     const auto src_scale_ngroups_k = K / src_scale_group_k;
     // Identify src_scales dimensions as user may not pass them.
@@ -296,7 +298,8 @@ status_t ref_t::execute_ref(const exec_ctx_t &ctx) const {
     const auto gs_ngroups_k = src_pr_ngroups_k;
     const auto ngroups_k
             = std::max(std::max(zp_ngroups_k, scale_ngroups_k), gs_ngroups_k);
-    const auto group_K = K / ngroups_k;
+    // With K = 0, there are no groups; the kernel divides K by group_K.
+    const auto group_K = ngroups_k > 0 ? K / ngroups_k : dim_t(1);
 
     auto tmp = ctx.get_scratchpad_grantor().get_memory_storage(
             memory_tracking::names::key_matmul_pack_space);

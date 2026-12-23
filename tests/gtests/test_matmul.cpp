@@ -19,7 +19,10 @@
 
 #include "oneapi/dnnl/dnnl.hpp"
 
+#include <functional>
+#include <string>
 #include <vector>
+#include <unordered_map>
 
 namespace dnnl {
 
@@ -521,6 +524,155 @@ static auto cases_zd = [](memory::data_type dt) {
     return ::testing::ValuesIn(cases);
 };
 INSTANTIATE_TEST_SUITE_P(ZeroDim_f32, iface, cases_zd(data_type::f32));
+
+// With K = 0 the reduction is empty, so a non-empty dst holds only the bias,
+// with post-ops applied, whatever it held before.
+static void zero_k_fill(
+        memory &m, const std::function<float(memory::dim)> &value) {
+    const memory::dim nelems
+            = (memory::dim)(m.get_desc().get_size() / sizeof(float));
+    auto ptr = map_memory<float>(m);
+    GTEST_EXPECT_NE(ptr, nullptr);
+    impl::parallel_nd(nelems, [&](memory::dim i) { ptr[i] = value(i); });
+}
+
+enum class zero_k_op_t { none, sum_linear, sum, binary };
+
+struct zero_k_params_t {
+    data_type src_dt;
+    memory::dim MB;
+    bool with_bias;
+    zero_k_op_t op;
+    bool runtime_k;
+};
+
+class matmul_zero_dim_k_test_t
+    : public ::testing::TestWithParam<zero_k_params_t> {};
+
+TEST_P(matmul_zero_dim_k_test_t, WritesDst) {
+    const auto &p = GetParam();
+    const auto src_dt = p.src_dt;
+    const auto MB = p.MB;
+    const auto with_bias = p.with_bias;
+    const auto runtime_k = p.runtime_k;
+    // These two return early when any of src, weights or dst is empty.
+    SKIP_IF_CUDA(true, "dst is not written for K = 0 for CUDA");
+    SKIP_IF_HIP(true, "dst is not written for K = 0 for HIP");
+
+    const memory::dim M = 3, N = 4, K = 0;
+    auto eng = get_test_engine();
+    auto strm = make_stream(eng);
+
+    const bool is_3d = MB > 0;
+    const auto dt = memory::data_type::f32;
+    const auto wei_dt
+            = src_dt == memory::data_type::u8 ? memory::data_type::s8 : src_dt;
+    const auto t = is_3d ? tag::abc : tag::ab;
+    auto dims = [&](memory::dim d0, memory::dim d1) {
+        return is_3d ? memory::dims {MB, d0, d1} : memory::dims {d0, d1};
+    };
+    const memory::dim pd_K = runtime_k ? DNNL_RUNTIME_DIM_VAL : K;
+    memory::desc src_md(dims(M, K), src_dt, t);
+    memory::desc wei_md(dims(K, N), wei_dt, t);
+    memory::desc dst_md(dims(M, N), dt, t);
+    memory::desc bia_md = with_bias
+            ? memory::desc(is_3d ? memory::dims {1, 1, N} : memory::dims {1, N},
+                      dt, t)
+            : memory::desc();
+
+    post_ops po;
+    memory::desc binary_md;
+    if (p.op == zero_k_op_t::sum_linear) {
+        po.append_sum(0.5f);
+        po.append_eltwise(algorithm::eltwise_linear, 2.f, -1.f);
+    } else if (p.op == zero_k_op_t::sum) {
+        po.append_sum(2.f);
+    } else if (p.op == zero_k_op_t::binary) {
+        binary_md = memory::desc({1, 1, 1}, dt, tag::abc);
+        po.append_binary(algorithm::binary_add, binary_md);
+    }
+    primitive_attr attr;
+    attr.set_post_ops(po);
+    auto pd = matmul::primitive_desc(eng,
+            memory::desc(dims(M, pd_K), src_dt, t),
+            memory::desc(dims(pd_K, N), wei_dt, t), bia_md, dst_md, attr,
+            /*allow_empty=*/runtime_k);
+    SKIP_IF(!pd, "Runtime K is unsupported for this configuration");
+
+    auto src_m = test::make_memory(src_md, eng);
+    auto wei_m = test::make_memory(wei_md, eng);
+    auto dst_m = test::make_memory(dst_md, eng);
+    // Garbage that a primitive leaving dst untouched would show.
+    zero_k_fill(dst_m, [](memory::dim) { return 3.f; });
+
+    std::unordered_map<int, memory> args = {{DNNL_ARG_SRC, src_m},
+            {DNNL_ARG_WEIGHTS, wei_m}, {DNNL_ARG_DST, dst_m}};
+    if (with_bias) {
+        auto bia_m = test::make_memory(bia_md, eng);
+        zero_k_fill(bia_m, [](memory::dim n) { return (float)(n + 1); });
+        args.insert({DNNL_ARG_BIAS, bia_m});
+    }
+    if (binary_md.get_ndims() > 0) {
+        auto bin_m = test::make_memory(binary_md, eng);
+        zero_k_fill(bin_m, [](memory::dim) { return 10.f; });
+        args.insert(
+                {DNNL_ARG_ATTR_MULTIPLE_POST_OP(0) | DNNL_ARG_SRC_1, bin_m});
+    }
+
+    matmul(pd).execute(strm, args);
+    strm.wait();
+
+    const memory::dim nelems = (is_3d ? MB : 1) * M * N;
+    auto dst = map_memory<float>(dst_m);
+    GTEST_EXPECT_NE(dst, nullptr);
+    for (memory::dim i = 0; i < nelems; ++i) {
+        const float bias = with_bias ? (float)(i % N + 1) : 0.f;
+        float expected = bias;
+        if (p.op == zero_k_op_t::sum_linear)
+            expected = 2.f * (bias + 0.5f * 3.f) - 1.f;
+        else if (p.op == zero_k_op_t::sum)
+            expected += 2.f * 3.f;
+        else if (p.op == zero_k_op_t::binary)
+            expected += 10.f;
+        ASSERT_EQ(dst[i], expected) << "at dst element " << i;
+    }
+}
+
+static std::vector<zero_k_params_t> zero_k_cases() {
+    std::vector<zero_k_params_t> cases;
+    using op = zero_k_op_t;
+    for (bool runtime : {false, true}) {
+        for (auto dt : {data_type::f32, data_type::bf16, data_type::u8}) {
+            if (!runtime && dt != data_type::f32) continue;
+            for (memory::dim mb : {0, 2}) {
+                cases.push_back({dt, mb, false, op::none, runtime});
+                cases.push_back({dt, mb, true, op::none, runtime});
+                cases.push_back({dt, mb, true, op::sum_linear, runtime});
+                if (runtime) cases.push_back({dt, mb, false, op::sum, runtime});
+            }
+        }
+    }
+    cases.push_back({data_type::f32, 2, true, op::binary, false});
+    return cases;
+}
+
+static std::string zero_k_name(
+        const ::testing::TestParamInfo<zero_k_params_t> &info) {
+    const auto &p = info.param;
+    std::string name = p.runtime_k ? "Runtime" : "Static";
+    name += p.src_dt == data_type::f32    ? "F32"
+            : p.src_dt == data_type::bf16 ? "BF16"
+                                          : "U8";
+    name += p.MB ? "Batched" : "2D";
+    name += p.with_bias ? "Bias" : "NoBias";
+    if (p.op == zero_k_op_t::sum_linear) name += "SumLinear";
+    if (p.op == zero_k_op_t::sum) name += "Sum";
+    if (p.op == zero_k_op_t::binary) name += "Binary";
+    return name;
+}
+
+INSTANTIATE_TEST_SUITE_P(ZeroK, matmul_zero_dim_k_test_t,
+        ::testing::ValuesIn(zero_k_cases()), zero_k_name);
 
 static auto cases_f = [](memory::data_type dt) {
     std::vector<matmul_test_params_t> cases;

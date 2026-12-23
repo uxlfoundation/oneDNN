@@ -17,6 +17,7 @@
 *******************************************************************************/
 
 #include "common/c_types_map.hpp"
+#include "common/compiler_workarounds.hpp"
 #include "common/math_utils.hpp"
 #include "common/nstl.hpp"
 #include "common/type_helpers.hpp"
@@ -98,7 +99,7 @@ inline bool is_owb_prefetching(const jit_conv_conf_t &jcp) {
 template <cpu_isa_t isa>
 void jit_sve_conv_fwd_kernel_t<isa>::prepare_output(int ur_w) {
 
-    auto zreg_out_s = [=](int i_ur, int i_oc) {
+    auto zreg_out_s = [= COMPAT_THIS_CAPTURE](int i_ur, int i_oc) {
         int idx = i_ur + i_oc * jcp.ur_w;
         assert(idx < ker_reg_base_idx);
         return ZRegS(idx);
@@ -135,12 +136,12 @@ void jit_sve_conv_fwd_kernel_t<isa>::store_output(int ur_w) {
     auto zreg_tmp = [=](int idx) { return ZReg(idx); };
     auto zreg_tmp_s = [=](int idx) { return ZRegS(idx); };
 
-    auto zreg_out = [=](int i_ur, int i_oc) {
+    auto zreg_out = [= COMPAT_THIS_CAPTURE](int i_ur, int i_oc) {
         int idx = i_ur + i_oc * jcp.ur_w;
         assert(idx < ker_reg_base_idx);
         return ZReg(idx);
     };
-    auto zreg_out_s = [=](int i_ur, int i_oc) {
+    auto zreg_out_s = [= COMPAT_THIS_CAPTURE](int i_ur, int i_oc) {
         int idx = i_ur + i_oc * jcp.ur_w;
         assert(idx < ker_reg_base_idx);
         return ZRegS(idx);
@@ -197,7 +198,7 @@ void jit_sve_conv_fwd_kernel_t<isa>::store_output(int ur_w) {
         _jmp(eltwise_label);
     }
 
-    auto bias_load = [=](int bias_offset, int idx) {
+    auto bias_load = [= COMPAT_THIS_CAPTURE](int bias_offset, int idx) {
         int ofs = bias_offset;
 
         if ((VL_OFS(ofs, isa) < LDRMAX) && (VL_OFS(ofs, isa) >= (-1 * LDRMAX))
@@ -239,7 +240,8 @@ void jit_sve_conv_fwd_kernel_t<isa>::store_output(int ur_w) {
                         k * jcp.ur_w, k * jcp.ur_w + ur_w);
         }
     }
-    auto out_str = [=](int j, int k, int aux_output_offset, int prev_out_ofs) {
+    auto out_str = [= COMPAT_THIS_CAPTURE](int j, int k, int aux_output_offset,
+                           int prev_out_ofs) {
         int ofs = aux_output_offset;
 
         if (str_imm_check<int, isa>(ofs)) {
@@ -330,12 +332,12 @@ void jit_sve_conv_fwd_kernel_t<isa>::compute_loop_fma_core(
         mov(aux_reg_ker, aux_reg_ker_d);
     }
 
-    auto zreg_inp_s = [=](int i_ic, int nb_x_blocking) {
+    auto zreg_inp_s = [= COMPAT_THIS_CAPTURE](int i_ic, int nb_x_blocking) {
         int idx = i_ic + nb_x_blocking * jcp.ur_w;
         assert(idx < 31);
         return ZRegS(idx);
     };
-    auto zreg_out_s = [=](int i_ur, int i_oc) {
+    auto zreg_out_s = [= COMPAT_THIS_CAPTURE](int i_ur, int i_oc) {
         int idx = i_ur + i_oc * jcp.ur_w;
         assert(idx < ker_reg_base_idx);
         return ZRegS(idx);
@@ -390,7 +392,8 @@ void jit_sve_conv_fwd_kernel_t<isa>::compute_loop_fma_core(
         return prev_ofs;
     };
 
-    auto wei_load = [=](int aux_kernel_offset, int reg_idx, int prev_ofs) {
+    auto wei_load = [= COMPAT_THIS_CAPTURE](
+                            int aux_kernel_offset, int reg_idx, int prev_ofs) {
         int ofs = aux_kernel_offset;
 
         if (ldr_imm_check<int, isa>(ofs)) {
@@ -1215,7 +1218,7 @@ void jit_sve_conv_fwd_kernel_t<isa>::init_scratchpad(
 
 template <cpu_isa_t isa>
 void jit_sve_conv_bwd_data_kernel_f32_t<isa>::prepare_output(int ur_w) {
-    auto zreg_out_s = [=](int i_ur, int i_oc) {
+    auto zreg_out_s = [= COMPAT_THIS_CAPTURE](int i_ur, int i_oc) {
         int idx = i_ur + i_oc * jcp.ur_w;
         assert(idx < ker_reg_base_idx);
         return ZRegS(idx);
@@ -1239,23 +1242,23 @@ void jit_sve_conv_bwd_data_kernel_f32_t<isa>::store_output(int ur_w) {
 
     int num_used_zreg = 32 - ker_reg_base_idx;
 
-    auto zreg_tmp = [=](int idx) {
+    auto zreg_tmp = [= COMPAT_THIS_CAPTURE](int idx) {
         int zreg_idx = (idx % num_used_zreg) + ker_reg_base_idx;
         return ZReg(zreg_idx);
     };
 
-    auto zreg_tmp_s = [=](int idx) {
+    auto zreg_tmp_s = [= COMPAT_THIS_CAPTURE](int idx) {
         int zreg_idx = (idx % num_used_zreg) + ker_reg_base_idx;
         return ZRegS(zreg_idx);
     };
 
-    auto zreg_out = [=](int i_ur, int i_oc) {
+    auto zreg_out = [= COMPAT_THIS_CAPTURE](int i_ur, int i_oc) {
         int idx = i_ur + i_oc * jcp.ur_w;
         assert(idx < ker_reg_base_idx);
         return ZReg(idx);
     };
 
-    auto zreg_out_s = [=](int i_ur, int i_oc) {
+    auto zreg_out_s = [= COMPAT_THIS_CAPTURE](int i_ur, int i_oc) {
         int idx = i_ur + i_oc * jcp.ur_w;
         assert(idx < ker_reg_base_idx);
         return ZRegS(idx);
@@ -1267,8 +1270,8 @@ void jit_sve_conv_bwd_data_kernel_f32_t<isa>::store_output(int ur_w) {
     const bool dsrc_has_tail = is_dsrc_layout_nxc() && jcp.ic_tail;
     if (dsrc_has_tail) { ldr(reg_tmp, ptr(param, GET_OFF(load_work))); }
 
-    auto out_load = [=](int aux_output_offset, int idx, int prev_ofs,
-                            const PReg &mask) {
+    auto out_load = [= COMPAT_THIS_CAPTURE](int aux_output_offset, int idx,
+                            int prev_ofs, const PReg &mask) {
         int ofs = aux_output_offset;
         if (ldr_imm_check(ofs) && (ofs % 64 == 0)) {
             add_imm(X_DEFAULT_ADDR, reg_src, ofs, X_TMP_0);
@@ -1289,8 +1292,8 @@ void jit_sve_conv_bwd_data_kernel_f32_t<isa>::store_output(int ur_w) {
         return prev_ofs;
     };
 
-    auto out_str = [=](int j, int k, int aux_output_offset, int prev_ofs,
-                           const PReg &mask) {
+    auto out_str = [= COMPAT_THIS_CAPTURE](int j, int k, int aux_output_offset,
+                           int prev_ofs, const PReg &mask) {
         int ofs = aux_output_offset;
 
         if (ldr_imm_check(ofs) && (ofs % 64 == 0)) {
@@ -1400,22 +1403,22 @@ void jit_sve_conv_bwd_data_kernel_f32_t<isa>::compute_loop_fma(
 
     int num_ker_loads = oc_block * kw;
 
-    auto zreg_ker = [=](int i_ic) {
+    auto zreg_ker = [= COMPAT_THIS_CAPTURE](int i_ic) {
         assert(i_ic < ker_pipeline_depth);
         assert((ker_reg_base_idx + i_ic) < 31);
         return ZReg(ker_reg_base_idx + i_ic);
     };
-    auto zreg_ker_s = [=](int i_ic) {
+    auto zreg_ker_s = [= COMPAT_THIS_CAPTURE](int i_ic) {
         assert(i_ic < ker_pipeline_depth);
         assert((ker_reg_base_idx + i_ic) < 31);
         return ZRegS(ker_reg_base_idx + i_ic);
     };
-    auto zreg_out_s = [=](int i_ur, int i_oc) {
+    auto zreg_out_s = [= COMPAT_THIS_CAPTURE](int i_ur, int i_oc) {
         int idx = (i_ur + i_oc * jcp.ur_w);
         assert(idx < ker_reg_base_idx);
         return ZRegS(idx);
     };
-    auto zreg_in_s = [=](int idx) {
+    auto zreg_in_s = [= COMPAT_THIS_CAPTURE](int idx) {
         int num_used_zreg = ker_reg_base_idx + ker_pipeline_depth;
         int zreg_idx = (idx % (32 - num_used_zreg)) + num_used_zreg;
         assert(zreg_idx <= 31);
@@ -1458,7 +1461,7 @@ void jit_sve_conv_bwd_data_kernel_f32_t<isa>::compute_loop_fma(
         }
         return prev_ofs;
     };
-    auto ker_load = [=](int i, int aux_kernel_offset) {
+    auto ker_load = [= COMPAT_THIS_CAPTURE](int i, int aux_kernel_offset) {
         int ofs = aux_kernel_offset;
 
         if (ldr_imm_check(ofs) && (ofs % 64 == 0)) {
@@ -1642,19 +1645,19 @@ void jit_sve_conv_bwd_data_kernel_f32_t<isa>::compute_loop_fma_core(
     const int max_filter_size = 20;
     Label oc_tail_jmp[max_filter_size];
 
-    auto kernel_offset = [=](int icb, int oc, int ki) {
+    auto kernel_offset = [= COMPAT_THIS_CAPTURE](int icb, int oc, int ki) {
         int blk_idx = icb * jcp.kh * jcp.kw * jcp.kd + ki;
         int blk_offset = blk_idx * jcp.oc_block * jcp.ic_block;
         int oc_offset = oc * jcp.oc_block;
         return typesize * (blk_offset + oc_offset);
     };
 
-    auto zreg_inp_s = [=](int i_ic, int nb_x_blocking) {
+    auto zreg_inp_s = [= COMPAT_THIS_CAPTURE](int i_ic, int nb_x_blocking) {
         int idx = (i_ic + (nb_x_blocking - 1) * jcp.ur_w + ur_w);
         assert(idx < 31);
         return ZRegS(idx);
     };
-    auto zreg_out_s = [=](int i_ur, int i_oc) {
+    auto zreg_out_s = [= COMPAT_THIS_CAPTURE](int i_ur, int i_oc) {
         int idx = (i_ur + i_oc * jcp.ur_w);
         assert(idx < ker_reg_base_idx);
         return ZRegS(idx);
@@ -1739,7 +1742,8 @@ void jit_sve_conv_bwd_data_kernel_f32_t<isa>::compute_loop_fma_core(
         return prev_ofs;
     };
 
-    auto wei_load = [=](int aux_kernel_offset, int wei_reg_ofs, int idx) {
+    auto wei_load = [= COMPAT_THIS_CAPTURE](
+                            int aux_kernel_offset, int wei_reg_ofs, int idx) {
         int ofs = aux_kernel_offset;
 
         if ((VL_OFS(ofs, isa) < LDRMAX)
@@ -2598,7 +2602,8 @@ void jit_sve_conv_bwd_weights_kernel_f32_t<isa>::compute_ic_block_step(int ur_w,
     int ic_block = jcp.ic_block;
     int oc_block = jcp.oc_block;
 
-    auto load_ker = [=](int zreg_idx, int ofs, int pre_offset_ker) {
+    auto load_ker = [= COMPAT_THIS_CAPTURE](
+                            int zreg_idx, int ofs, int pre_offset_ker) {
         if (str_imm_check<int, isa>(ofs)) {
             add_imm(X_DEFAULT_ADDR, reg_kernel, ofs, X_TMP_0);
             ld1w(ZReg(zreg_idx).s, P_ALL_ONE / T_z, ptr(X_DEFAULT_ADDR));
@@ -2851,7 +2856,8 @@ void jit_sve_conv_bwd_weights_kernel_f32_t<isa>::compute_ic_block_step(int ur_w,
         }
     }
 
-    auto store_ker = [=](int zreg_idx, int ofs, int pre_offset_ker) {
+    auto store_ker = [= COMPAT_THIS_CAPTURE](
+                             int zreg_idx, int ofs, int pre_offset_ker) {
         if (str_imm_check<int, isa>(ofs)) {
             add_imm(X_DEFAULT_ADDR, reg_kernel, ofs, X_TMP_0);
             st1w(ZReg(zreg_idx).s, P_ALL_ONE / T_z, ptr(X_DEFAULT_ADDR));
@@ -3195,7 +3201,7 @@ void jit_sve_conv_bwd_weights_kernel_f32_t<isa>::compute_oh_step_common(
     const int ic_tail = jcp.ic_tail;
     const bool generate_icb_loop = jcp.nb_ic_blocking_max > 1;
 
-    auto ic_loop = [=](int ic_block_step) {
+    auto ic_loop = [= COMPAT_THIS_CAPTURE](int ic_block_step) {
         Label ow_block_label, ic_block_inner_label;
         int ur_w_blocks = ur_w_trips;
 

@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 #include "common/c_types_map.hpp"
+#include "common/compiler_workarounds.hpp"
 #include "common/nstl.hpp"
 #include "common/type_helpers.hpp"
 #include "common/utils.hpp"
@@ -57,8 +58,8 @@ void jit_brgemm_sme_kernel_base_t::generate() {
      * @return Number of rows loaded into ZA tile (can differ from m because Tile size is limited)
      */
     auto ld1w_A_to_za0
-            = [=](const WReg &zaRegOffset, const _PReg &pA /*div T_z*/,
-                      const XReg &A_ptr, int bd) {
+            = [= COMPAT_THIS_CAPTURE](const WReg &zaRegOffset,
+                      const _PReg &pA /*div T_z*/, const XReg &A_ptr, int bd) {
         int step_offset
                 = 0; // used to increase base offset of ZA tile to access lines > 15 (for ld1w instruction)
         int loads = (bd > sme_capacity) ? sme_capacity : bd;
@@ -89,7 +90,7 @@ void jit_brgemm_sme_kernel_base_t::generate() {
      * @param ld Number of elements to load from B (load (N) dim)
      */
     auto fmopa_A_T_by_B =
-            [=](const std::vector<ZReg> &A_zregs,
+            [= COMPAT_THIS_CAPTURE](const std::vector<ZReg> &A_zregs,
                     const std::vector<ZReg> &B_zregs,
                     const _PReg &pA_T /*div T_m*/, const _PReg &pB /*div T_m*/,
                     const _PReg &pB_tail /*div T_m*/, const WReg &zaRegOffset,
@@ -217,9 +218,10 @@ void jit_brgemm_sme_kernel_base_t::generate() {
      * @param ld Number of elements to store per row (load (N) dim)
      */
     auto st1w_tiles_to_D =
-            [=](const std::vector<ZReg> &D_zregs, const PReg &pD /*==pB*/,
-                    const PReg &pD_tail /*==pB_tail*/, const WReg &zaRegOffset,
-                    const XReg &D_ptr, int bd, int ld) {
+            [= COMPAT_THIS_CAPTURE](const std::vector<ZReg> &D_zregs,
+                    const PReg &pD /*==pB*/, const PReg &pD_tail /*==pB_tail*/,
+                    const WReg &zaRegOffset, const XReg &D_ptr, int bd,
+                    int ld) {
         int step_offset
                 = 0; // used to increase base offset of ZA tile to access lines > 3 (for mova instruction)
         int cycles = (bd > sme_capacity) ? sme_capacity : bd;
@@ -283,9 +285,10 @@ void jit_brgemm_sme_kernel_base_t::generate() {
      * @param ld Number of elements to load per row (load (N) dim)
      */
     auto ld1w_D_to_tiles =
-            [=](const std::vector<ZReg> &D_zregs, const PReg &pD /*==pB*/,
-                    const PReg &pD_tail /*==pB_tail*/, const WReg &zaRegOffset,
-                    const XReg &D_ptr, int bd, int ld) {
+            [= COMPAT_THIS_CAPTURE](const std::vector<ZReg> &D_zregs,
+                    const PReg &pD /*==pB*/, const PReg &pD_tail /*==pB_tail*/,
+                    const WReg &zaRegOffset, const XReg &D_ptr, int bd,
+                    int ld) {
         int step_offset
                 = 0; // used to increase base offset of ZA tile to access lines > 3 (for mova instruction)
         int cycles = (bd > sme_capacity) ? sme_capacity : bd;
@@ -372,7 +375,8 @@ void jit_brgemm_sme_kernel_base_t::generate() {
      * @param bd Descriptor of block along broadcast (M) dim (predicate and number of elements to process in block along broadcast dim)
      * @param bd Descriptor of block along load (N) dim (predicate and number of elements to process in block along load dim)
      */
-    auto rd_loop = [=](p_block_desc_t &bd, p_block_desc_t &ld) {
+    auto rd_loop
+            = [= COMPAT_THIS_CAPTURE](p_block_desc_t &bd, p_block_desc_t &ld) {
         Label bs_loop, rdb_loop;
         add(x23, x0, GET_OFF(batch));
         if (0 == brg.beta) {

@@ -215,9 +215,9 @@ This opt-in path links oneDNN against [ZenDNN](https://github.com/amd/ZenDNN)
 to enable AMD (Zen) CPU-tuned kernels. It uses an installed ZenDNN package or
 builds ZenDNN from source. It is `OFF` by
 default; see [ONEDNN_X64_USE_ZEN](@ref opt_x64_use_zen) for the full list of
-requirements (Linux on x86_64, CMake >= 3.26, GCC >= 11.2 or Clang >= 14,
-`ONEDNN_CPU_RUNTIME=OMP`, and the minimal supported ZenDNN version; Windows
-builds are rejected at configure time).
+requirements (Linux or Windows on x86_64, CMake >= 3.26, GCC >= 11.2 or
+Clang >= 14 on Linux, MSVC >= 19.43 on Windows, `ONEDNN_CPU_RUNTIME=OMP`, and
+the minimal supported ZenDNN version).
 
 1. Set up the environment for the compiler
    ~~~sh
@@ -275,6 +275,8 @@ builds are rejected at configure time).
    cd build
    cmake .. -G "Visual Studio 17 2022"
    ~~~
+   @note To build with ZenDNN, add `-DONEDNN_X64_USE_ZEN=ON` to the command
+   above. See [ONEDNN_X64_USE_ZEN](@ref opt_x64_use_zen) for its requirements.
 
 3. Build the library
    ~~~bat

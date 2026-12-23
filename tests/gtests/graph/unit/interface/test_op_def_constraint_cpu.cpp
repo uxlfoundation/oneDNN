@@ -574,17 +574,23 @@ INSTANTIATE_TEST_SUITE_P(test_interface_op_def_constraint, quant_check_t,
 
 namespace {
 // Runs the Quantize/Dequantize constraint check on a per_channel op carrying
-// `num_vals` scales and zps. The source rank is left unknown when
-// `unknown_src_rank` is set, like a graph that defers shapes to the compile
-// API does.
+// `num_vals` scales and zps. A graph may defer its shapes to the compile API,
+// either with the rank unknown (`unknown_src_rank`) or with the rank known and
+// the individual dims unknown (`unknown_src_dims`).
 bool check_per_channel(graph::op_kind_t kind, const dims &src, int64_t axis,
-        size_t num_vals, bool unknown_src_rank = false) {
+        size_t num_vals, bool unknown_src_rank = false,
+        bool unknown_src_dims = false) {
     const bool is_quant = kind == Quantize;
     const auto src_dt = is_quant ? f32 : s8;
     const auto dst_dt = is_quant ? s8 : f32;
 
     graph::op_t op(kind);
     auto src_lt = utils::logical_tensor_init(0, src, src_dt);
+    if (unknown_src_dims) {
+        src_lt = utils::logical_tensor_init(0,
+                dims(src.size(), DNNL_GRAPH_UNKNOWN_DIM), src_dt,
+                graph::layout_type::undef);
+    }
     if (unknown_src_rank) src_lt = utils::logical_tensor_init(0, src_dt);
     op.add_input(src_lt);
     op.add_output(utils::logical_tensor_init(1, src, dst_dt));
@@ -613,8 +619,14 @@ TEST(test_interface_op_def_constraint, QuantPerChannelAxisAndScales) {
         // axis outside the [-r, r-1] range
         EXPECT_FALSE(check_per_channel(kind, src, 4, 4));
         EXPECT_FALSE(check_per_channel(kind, src, -5, 4));
-        // the source shape may be deferred to the compile API
+        // the source shape may be deferred to the compile API, either with
+        // the rank unknown or with the rank known and the dims unknown; the
+        // backend repeats both checks once the shape is concrete
         EXPECT_TRUE(check_per_channel(kind, src, 4, 1, true));
+        EXPECT_TRUE(check_per_channel(kind, src, 2, 1, false, true));
+        // the axis range is still checked against a known rank
+        EXPECT_FALSE(check_per_channel(kind, src, 4, 1, false, true));
+        EXPECT_FALSE(check_per_channel(kind, src, -5, 1, false, true));
     }
 }
 

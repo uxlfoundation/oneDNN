@@ -334,7 +334,8 @@ bool check_quant_dequant_scales_zps(const op_t *n) {
         // accepted: grouped (de)convolution weights carry one value per
         // output channel while the dimension selected by axis only covers a
         // single group. The source shape may be deferred to the compile API,
-        // in which case there is nothing to compare against.
+        // in which case there is nothing to compare against here and the
+        // backend repeats both checks once the shape is concrete.
         const int64_t r = src_lt.ndims;
         if (r > 0) {
             const int64_t axis = n->has_attr(op_attr::axis)
@@ -345,13 +346,18 @@ bool check_quant_dequant_scales_zps(const op_t *n) {
                     "policy. given axis: %d.",
                     op_t::kind2str(n->get_kind()).c_str(), static_cast<int>(-r),
                     static_cast<int>(r - 1), static_cast<int>(axis));
+            // A known rank does not imply known dims: an individual
+            // dimension can still be deferred to the compile API.
             const int64_t channels = src_lt.dims[axis < 0 ? axis + r : axis];
-            VCHECK_SHAPE_INFER(sz_scales >= channels,
-                    "%s, the number of scales and zps should cover the "
-                    "quantized dimension for per-channel policy. given scale "
-                    "size: %d, dimension size: %d.",
-                    op_t::kind2str(n->get_kind()).c_str(),
-                    static_cast<int>(sz_scales), static_cast<int>(channels));
+            if (channels != DNNL_GRAPH_UNKNOWN_DIM) {
+                VCHECK_SHAPE_INFER(sz_scales >= channels,
+                        "%s, the number of scales and zps should cover the "
+                        "quantized dimension for per-channel policy. given "
+                        "scale size: %d, dimension size: %d.",
+                        op_t::kind2str(n->get_kind()).c_str(),
+                        static_cast<int>(sz_scales),
+                        static_cast<int>(channels));
+            }
         }
     }
 

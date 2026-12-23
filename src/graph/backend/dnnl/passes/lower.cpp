@@ -425,6 +425,49 @@ static status_t squared_difference_handler(
     return status::success;
 }
 
+// Validate the per-channel axis and the number of scales/zps against the shape
+// the op is actually compiled with. graph_t::add_op runs the same check through
+// check_quant_dequant_scales_zps, but it can only do so for a shape that is
+// already known there; a graph that defers its shapes to the compile API, as
+// examples/graph/cpu_inference_int8.cpp does, reaches this point with concrete
+// dims instead. The attribute becomes a constant tensor of exactly
+// scales.size() elements just below, and the mask derived from axis makes the
+// primitive read one value per index along that dimension, so an under-sized
+// attribute is read past its end at execute.
+static status_t check_static_quant_per_channel(
+        const op_t *op, const logical_tensor_t &src_lt, size_t num_scales) {
+    if (!op->has_attr(op_attr::qtype)
+            || op->get_attr<std::string>(op_attr::qtype) != "per_channel")
+        return status::success;
+
+    const int64_t r = src_lt.ndims;
+    if (r <= 0) return status::success;
+
+    const int64_t axis = op->has_attr(op_attr::axis)
+            ? op->get_attr<int64_t>(op_attr::axis)
+            : 1;
+    VCHECK_INVALID_ARGUMENT(axis >= -r && axis < r,
+            "%s, axis should be in the [%d, %d] range for per-channel policy, "
+            "but got %d",
+            op_t::kind2str(op->get_kind()).c_str(), static_cast<int>(-r),
+            static_cast<int>(r - 1), static_cast<int>(axis));
+
+    const int64_t channels = src_lt.dims[axis < 0 ? axis + r : axis];
+    if (channels == DNNL_GRAPH_UNKNOWN_DIM) return status::success;
+
+    // More values than the dimension holds stay accepted: grouped
+    // (de)convolution weights carry one value per output channel while the
+    // dimension selected by axis only covers a single group.
+    VCHECK_INVALID_ARGUMENT(static_cast<int64_t>(num_scales) >= channels,
+            "%s, the number of scales and zps should cover the quantized "
+            "dimension for per-channel policy, but got %d for a dimension of "
+            "%d",
+            op_t::kind2str(op->get_kind()).c_str(),
+            static_cast<int>(num_scales), static_cast<int>(channels));
+
+    return status::success;
+}
+
 static status_t static_quant_handler(
         const std::shared_ptr<op_t> &op, subgraph_rewriter_t &rewriter) {
     const auto &scales = op->get_attr<std::vector<float>>(op_attr::scales);
@@ -442,6 +485,8 @@ static status_t static_quant_handler(
     VCHECK_INVALID_ARGUMENT(std::all_of(scales.begin(), scales.end(),
                                     [](float i) { return i != 0.f; }),
             "scales can't be zero");
+    CHECK(check_static_quant_per_channel(
+            op.get(), in_vals[0]->get_logical_tensor(), scales.size()));
     // int8 = f32 / scales + zps
     op_ptr mul_scales_op = std::make_shared<op_t>(op_kind::_mul_scales);
     op_ptr add_zps_op = std::make_shared<op_t>(op_kind::_add_zps);
@@ -492,6 +537,8 @@ static status_t static_dequant_handler(
             "static dequantize should only have one input and output but "
             "got %zu input and %zu output",
             in_vals.size(), out_vals.size());
+    CHECK(check_static_quant_per_channel(
+            cur_op.get(), in_vals[0]->get_logical_tensor(), scales.size()));
 
     // f32 = scales * (int8 - zps)
     op_ptr sub_zps_op = std::make_shared<op_t>(op_kind::_sub_zps);

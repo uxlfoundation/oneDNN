@@ -74,7 +74,7 @@ struct specializations_t {
 
     private:
         enum class mode_t : uint8_t { always, never, if_zero };
-        constexpr inline_mode_t(mode_t m) : mode_(m) {};
+        constexpr inline_mode_t(mode_t m) : mode_(m) {}
 
         mode_t mode_ = mode_t::always;
     };
@@ -83,7 +83,7 @@ struct specializations_t {
         constexpr eltwise_t() = default;
         constexpr eltwise_t(
                 inline_mode_t scale, inline_mode_t alpha, inline_mode_t beta)
-            : scale(scale), alpha(alpha), beta(beta) {};
+            : scale(scale), alpha(alpha), beta(beta) {}
         inline_mode_t scale;
         inline_mode_t alpha;
         inline_mode_t beta;
@@ -92,7 +92,7 @@ struct specializations_t {
     struct sum_t {
         constexpr sum_t() = default;
         constexpr sum_t(inline_mode_t scale, inline_mode_t zero_point)
-            : scale(scale), zero_point(zero_point) {};
+            : scale(scale), zero_point(zero_point) {}
         inline_mode_t scale;
         inline_mode_t zero_point;
     } sum;
@@ -100,7 +100,7 @@ struct specializations_t {
     struct binary_t {
         constexpr binary_t() = default;
         constexpr binary_t(inline_mode_t src1_desc_layout)
-            : src1_desc_layout(src1_desc_layout) {};
+            : src1_desc_layout(src1_desc_layout) {}
         inline_mode_t src1_desc_layout;
     } binary;
 };
@@ -143,7 +143,7 @@ struct ndim_normalizer_t {
 // New type to prevent misuse of relative_md_t indices with memory_desc_t indices
 struct relative_idx_t {
     constexpr relative_idx_t() = default;
-    constexpr relative_idx_t(int8_t v) : value_(v) {};
+    constexpr relative_idx_t(int8_t v) : value_(v) {}
     constexpr bool operator==(const relative_idx_t &o) const {
         return value_ == o.value_;
     }

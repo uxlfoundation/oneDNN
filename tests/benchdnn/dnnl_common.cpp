@@ -15,9 +15,11 @@
 *******************************************************************************/
 
 #include <algorithm> // for std::reverse and std::copy
+#include <cstring>
 #include <functional> // for std::bind and std::placeholders
 #include <future> // for std::promise and std::future
 #include <list>
+#include <map>
 #include <numeric>
 #include <string> // for std::string
 #include <utility> // for std::pair
@@ -243,9 +245,23 @@ private:
         std::vector<uint8_t> value_;
     };
 
+    // `std::less<std::vector<uint8_t>>` goes through C++20 `operator<=>`,
+    // which triggers a false `-Wstringop-overread` with GCC 13 at `-O3`
+    // (https://gcc.gnu.org/bugzilla/show_bug.cgi?id=126617).
+    // The cache only needs a strict weak order, so sizes are compared first.
+    struct key_less_t {
+        bool operator()(const std::vector<uint8_t> &lhs,
+                const std::vector<uint8_t> &rhs) const {
+            if (lhs.size() != rhs.size()) return lhs.size() < rhs.size();
+            if (lhs.empty()) return false;
+            return std::memcmp(lhs.data(), rhs.data(), lhs.size()) < 0;
+        }
+    };
+
     size_t capacity_;
     std::list<entry_t> cache_list_;
-    std::map<std::vector<uint8_t>, std::list<entry_t>::iterator> cache_mapper_;
+    std::map<std::vector<uint8_t>, std::list<entry_t>::iterator, key_less_t>
+            cache_mapper_;
 
     const std::vector<uint8_t> dummy_;
 };

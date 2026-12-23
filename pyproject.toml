@@ -24,6 +24,12 @@ install_types = true
 check_untyped_defs = true
 disable_error_code = ["override", "import-not-found", "import-untyped"]
 
+# scipy-stubs 1.18.1.2 crashes mypy 1.19.1 (INTERNAL ERROR in sparse/_construct.pyi)
+[[tool.mypy.overrides]]
+module = ["scipy", "scipy.*"]
+follow_imports = "skip"
+follow_imports_for_stubs = true
+
 [tool.pyright]
 include = ["*.py", "*.pyi", "*.py.in"]
 exclude = ["doc/doxyrest"]

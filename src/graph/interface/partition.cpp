@@ -131,6 +131,9 @@ status_t dnnl_graph_partition_create_with_op(
         if (bkd == nullptr) {
             assertm(false,
                     "backend is not valid since layout id maybe not correct.");
+            VERROR(graph, partition,
+                    "opaque layout id %zu does not name a registered backend",
+                    valid_layout_id);
             return status::invalid_arguments;
         }
         ret = bkd->get_partitions(g, partition_policy::fusion);

@@ -128,12 +128,16 @@ bool post_ops_ok(brgemm_matmul_conf_t &bgmmc, const primitive_attr_t &attr,
                     is_binary_po_per_mb_w_bcast, utils::one_of(ndims, 3, 4))
             && IMPLICATION(
                     is_binary_po_per_w_bcast, utils::one_of(ndims, 3, 4));
-    const bcast_set_t default_bcast_set = {broadcasting_strategy_t::per_oc,
+    const bcast_set_t default_bcast_set = {
+            broadcasting_strategy_t::per_oc,
             broadcasting_strategy_t::per_oc_spatial,
             broadcasting_strategy_t::scalar,
+            broadcasting_strategy_t::per_mb,
             broadcasting_strategy_t::per_mb_spatial,
-            broadcasting_strategy_t::per_mb_w, broadcasting_strategy_t::per_w,
-            broadcasting_strategy_t::no_broadcast};
+            broadcasting_strategy_t::per_mb_w,
+            broadcasting_strategy_t::per_w,
+            broadcasting_strategy_t::no_broadcast,
+    };
     const bcast_set_t limited_bcast_set = {broadcasting_strategy_t::scalar,
             broadcasting_strategy_t::no_broadcast};
     const bcast_set_t bcast_set = limit_bcast_strategies_set

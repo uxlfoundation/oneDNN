@@ -299,11 +299,13 @@ struct rhs_operand_t {
  * @param vmm_idx_to_oc_off_oprnd - vmm mapped to output channel offset in elements inside
  * operand intended to use in per_oc broadcast strategies.
  * @param vmm_idx_to_sp_elem_off_addr - vmm mapped to proper output spatial offset in
- * elements stored under memory address intended to use in per_mb_spatial strategies.
+ * elements stored under memory address intended to use in per_mb and
+ * per_mb_spatial strategies.
  * @param vmm_idx_to_sp_elem_off_val - vmm mapped to proper output spatial offset in
- * elements passed as raw value intended to use in per_mb_spatial strategies.
- * @param vmm_idx_to_sp_off_oprnd - vmm mapped to proper output spatial offset in 
- * elements inside operand intended to use in per_mb_spatial strategies.
+ * elements passed as raw value intended to use in per_mb and per_mb_spatial
+ * strategies.
+ * @param vmm_idx_to_sp_off_oprnd - vmm mapped to proper output spatial offset in
+ * elements inside operand intended to use in per_mb and per_mb_spatial strategies.
  * @param vmm_idx_to_mb_w_elem_off_addr - vmm mapped to proper output last dim
  * per first dim offset in elements stored under memory address intended to use
  * in per_mb_w strategies.
@@ -489,6 +491,14 @@ private:
             const dim_t *strides, const Xbyak_aarch64::XReg &tmp_reg) const;
     void calculate_oc_cspn(
             const dim_t *strides, const Xbyak_aarch64::XReg &tmp_reg) const;
+
+    void append_mb_offset(
+            const std::map<int, rhs_address_t> &vmm_idx_to_out_addr,
+            const std::map<int, Xbyak_aarch64::XReg> &vmm_idx_to_out_reg,
+            const std::map<int, size_t> &vmm_idx_to_out_elem_off_val,
+            int vmm_idx, const Xbyak_aarch64::XReg &addr_reg,
+            const Xbyak_aarch64::XReg &tmp_reg,
+            std::size_t elem_size_bytes) const;
 
     void append_mb_sp_offset(
             const std::map<int, rhs_address_t> &vmm_idx_to_out_addr,

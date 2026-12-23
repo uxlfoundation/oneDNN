@@ -32,8 +32,9 @@ where \f$ic\f$ is the number of channels.
 must cover the `src` dimension selected by `axis`, so it cannot be less than
 `src_dims[axis]`. More elements than that dimension holds are accepted to
 support grouped weights, where one value is given per output channel while
-`axis` selects a single group. The element count is only validated when the
-`src` shape is already known at the time the operation is added to the graph.
+`axis` selects a single group. The element count is validated when the
+operation is added to the graph if the `src` shape is known by then, and
+otherwise when the partition is compiled.
 
 ## Execution arguments
 

@@ -1948,6 +1948,9 @@ status_t micro_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
     set_offsets(val_mdw, val_off);
     set_offsets(dst_mdw, dst_off);
     set_offsets(msk_mdw, msk_off);
+    // The kernel steps K/V by batch index, so broadcast the batch by stride 0
+    if (key_mdw.dims()[0] == 1) key_off[1][0] = 0;
+    if (val_mdw.dims()[0] == 1) val_off[1][0] = 0;
 
     const memory_desc_wrapper scale_mdw(pd()->desc()->scale_md());
     float scalar_scale = 1.f;

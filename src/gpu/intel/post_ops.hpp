@@ -184,7 +184,7 @@ struct relative_md_t {
         static constexpr uint8_t unset_block = 0;
         static constexpr int max_dims = 4;
 
-        bool empty() const { return idxs[0].is_unset(); }
+        bool empty() const { return blocks[0] == unset_block; }
 
         std::string str() const {
             ostringstream_t oss;
@@ -249,6 +249,18 @@ struct relative_md_t {
                 rmd.broadcast_mask &= ~mask_bit;
             mask_bit = static_cast<uint16_t>(mask_bit << 1);
         }
+
+        // Normalize inner_layout
+        bool is_inner_broadcast = true;
+        for (auto &idx : rmd.inner_layout.idxs) {
+            if (idx.is_unset()) continue;
+            if (rmd.is_broadcast(to_md_idx(idx, ndims), ndims)) {
+                idx = {};
+                continue;
+            }
+            is_inner_broadcast = false;
+        }
+        if (is_inner_broadcast) rmd.inner_layout = {};
 
         idx_t min_stride_dim;
         dim_t min_stride = std::numeric_limits<dim_t>::max();

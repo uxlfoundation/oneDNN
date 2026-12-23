@@ -20,7 +20,6 @@ file(GLOB HEADERS_ROOT
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/*.hpp
     )
 file(GLOB HEADERS_SUBDIR
-    ${PROJECT_BINARY_DIR}/include/oneapi/dnnl/*.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/oneapi/dnnl/*.h
     ${CMAKE_CURRENT_SOURCE_DIR}/../include/oneapi/dnnl/*.hpp
     )
@@ -230,11 +229,16 @@ set_property(TARGET ${LIB_PACKAGE_NAME} PROPERTY OUTPUT_NAME ${DNNL_LIBRARY_NAME
 set_property(TARGET ${LIB_PACKAGE_NAME} PROPERTY VERSION "${DNNL_VERSION_MAJOR}.${DNNL_VERSION_MINOR}")
 set_property(TARGET ${LIB_PACKAGE_NAME} PROPERTY SOVERSION "${DNNL_VERSION_MAJOR}")
 
+target_compile_definitions(${LIB_PACKAGE_NAME} INTERFACE
+    "$<BUILD_INTERFACE:DNNL_NO_BUILD_HEADERS>")
+foreach(definition IN LISTS VERSION_HEADER_DEFINITIONS CONFIG_HEADER_DEFINITIONS)
+    string(REGEX REPLACE "^-D" "" definition "${definition}")
+    target_compile_definitions(${LIB_PACKAGE_NAME} INTERFACE
+        "$<BUILD_INTERFACE:${definition}>")
+endforeach()
 target_include_directories(${LIB_PACKAGE_NAME} PUBLIC
-    $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/../include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
-    )
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
 target_link_libraries(${LIB_PACKAGE_NAME} PUBLIC "$<BUILD_INTERFACE:${EXTRA_SHARED_LIBS};${EXTRA_STATIC_LIBS}>")
 target_link_libraries_install(${LIB_PACKAGE_NAME} "${EXTRA_SHARED_LIBS}")
@@ -261,6 +265,8 @@ install(TARGETS ${LIB_PACKAGE_NAME}
 foreach(header ${HEADERS_ROOT})
     install(FILES ${header} DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/")
 endforeach()
+file(GLOB BUILD_HEADERS "${PROJECT_BINARY_DIR}/include/oneapi/dnnl/*.h")
+install(FILES ${BUILD_HEADERS} DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/oneapi/dnnl/")
 foreach(header ${HEADERS_SUBDIR})
     install(FILES ${header} DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/oneapi/dnnl/")
 endforeach()

@@ -162,13 +162,16 @@ endif()
 
 enable_testing()
 
-include_directories_with_host_compiler_before(${PROJECT_SOURCE_DIR}/include)
-
-configure_file(
-    "${PROJECT_SOURCE_DIR}/include/oneapi/dnnl/dnnl_config.h.in"
-    "${PROJECT_BINARY_DIR}/include/oneapi/dnnl/dnnl_config.h"
+configure_header_with_definitions(
+    "${PROJECT_SOURCE_DIR}/include/oneapi/dnnl/dnnl_build_config.h.in"
+    "${PROJECT_BINARY_DIR}/include/oneapi/dnnl/dnnl_build_config.h"
+    CONFIG_HEADER_DEFINITIONS
 )
-include_directories_with_host_compiler_before(${PROJECT_BINARY_DIR}/include)
+
+add_definitions_with_host_compiler(-DDNNL_NO_BUILD_HEADERS
+    ${VERSION_HEADER_DEFINITIONS} ${CONFIG_HEADER_DEFINITIONS})
+
+include_directories_with_host_compiler_before(${PROJECT_SOURCE_DIR}/include)
 
 if(DNNL_INSTALL_MODE STREQUAL "BUNDLE" AND NOT DEFINED CMAKE_INSTALL_LIBDIR)
     # define CMAKE_INSTALL_LIBDIR as "lib" in the case of bundle

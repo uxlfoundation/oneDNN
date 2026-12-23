@@ -225,7 +225,7 @@ private:
     void call_brgemm_kernel(const brgemm_thread_ctx_t &btc,
             const brgemm_kernel_t *brg_ker, int batch_size, char *ptr_C,
             char *ptr_D, const char *bias_w, int g_oc, bool do_postops,
-            int comp_ker_offs, bool do_only_comp) const;
+            dim_t comp_ker_offs, bool do_only_comp) const;
 
     void maybe_conv_inp(int ithr, const char *__restrict src,
             char *__restrict inp_buffer, uint8_t *__restrict inp_buffer_mask,
@@ -242,9 +242,9 @@ private:
             int32_t *src_zp_buffer, int32_t *s8s8_comp_buffer) const;
     int get_comp_ker_idx(const int kd_b, const int kd_e, const int kh_b,
             const int kh_e, const int kw_b, const int kw_e) const;
-    int get_comp_offset(const int g, const int ocb, const int ow,
-            const int kd_b, const int kd_e, const int kh_b, const int kh_e,
-            const int kw_b, const int kw_e) const;
+    dim_t get_comp_offset(const int g, const int ocb, const int kd_b,
+            const int kd_e, const int kh_b, const int kh_e, const int kw_b,
+            const int kw_e) const;
     inline const pd_t *pd() const {
         return static_cast<const pd_t *>(primitive_t::pd().get());
     }

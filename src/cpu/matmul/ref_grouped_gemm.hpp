@@ -58,6 +58,21 @@ struct ref_grouped_t : public primitive_t {
             for (const auto *md : {src_md(), weights_md(0), dst_md()})
                 VDISPATCH_MATMUL(platform::has_data_type_support(md->data_type),
                         VERBOSE_UNSUPPORTED_DT);
+            VDISPATCH_MATMUL(ref_post_ops_t::post_ops_ok(attr()->post_ops_),
+                    VERBOSE_UNSUPPORTED_POSTOP);
+
+            // Resolve format_any for dense binary post-ops
+            const auto &po = attr()->post_ops_;
+            for (int i = 0; i < po.len(); ++i) {
+                auto &e = attr_.post_ops_.entry_[i];
+                if (e.is_binary()) {
+                    const memory_desc_wrapper src1_d(e.binary.src1_desc);
+                    if (src1_d.format_any()) {
+                        CHECK(memory_desc_init_by_strides(
+                                e.binary.src1_desc, nullptr));
+                    }
+                }
+            }
 
             return is_var_K_ ? init_var_K(engine) : init_var_M(engine);
         }
@@ -102,12 +117,6 @@ struct ref_grouped_t : public primitive_t {
             VDISPATCH_MATMUL(IMPLICATION(with_bias(),
                                      platform::has_data_type_support(bia_type)),
                     VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_MATMUL(ref_post_ops_t::post_ops_ok(attr()->post_ops_),
-                    VERBOSE_UNSUPPORTED_POSTOP);
-
-            // A dense binary src1 is [G, 1, 1], so `any` resolves to plain
-            VDISPATCH_MATMUL_SC(attr_.post_ops_.set_default_formats(dst_md(0)),
-                    VERBOSE_UNSUPPORTED_POSTOP);
 
             return status::success;
         }
@@ -123,12 +132,16 @@ struct ref_grouped_t : public primitive_t {
             // Only plain dst is supported
             VDISPATCH_MATMUL(dst_d.is_plain(), VERBOSE_UNSUPPORTED_TAG);
 
-            VDISPATCH_MATMUL(src_type == wei_type && src_type == dst_type
-                            && utils::one_of(src_type, f32, bf16, f16),
+            // Supported data types: f32/bf16/f16 for all tensors, or fp8 or
+            // fp4 src and wei with f32/bf16/f16 dst
+            const bool is_f8_src = utils::one_of(src_type, f8_e5m2, f8_e4m3);
+            const bool is_f8_wei = utils::one_of(wei_type, f8_e5m2, f8_e4m3);
+            const bool is_f4 = utils::everyone_is(f4_e2m1, src_type, wei_type);
+            VDISPATCH_MATMUL(utils::one_of(dst_type, f32, bf16, f16),
+                    VERBOSE_UNSUPPORTED_DT);
+            VDISPATCH_MATMUL((is_f8_src && is_f8_wei) || is_f4
+                            || utils::everyone_is(dst_type, src_type, wei_type),
                     VERBOSE_UNSUPPORTED_DT_CFG);
-
-            VDISPATCH_MATMUL(
-                    attr()->has_default_values(), VERBOSE_UNSUPPORTED_ATTR);
 
             return status::success;
         }

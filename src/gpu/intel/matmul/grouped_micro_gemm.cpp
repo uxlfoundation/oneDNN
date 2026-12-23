@@ -463,10 +463,18 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
     // Weights should be dense
     VDISPATCH_MATMUL(!wei_d.is_sparse_desc(), VERBOSE_UNSUPPORTED_SPARSE_CFG);
 
-    VDISPATCH_MATMUL_SC(attr_.post_ops_.set_default_formats(dst_md(0)),
-            VERBOSE_UNSUPPORTED_POSTOP);
+    // src and dst are row-major
+    VDISPATCH_MATMUL(src_d.strides()[ndims() - 1] == 1,
+            VERBOSE_UNSUPPORTED_TAG_S, "src");
+    VDISPATCH_MATMUL(dst_d.strides()[ndims() - 1] == 1,
+            VERBOSE_UNSUPPORTED_TAG_S, "dst");
 
     // Resolve format_any to plain dense
+    for (auto &e : attr_.post_ops_.entry_) {
+        if (e.is_binary()
+                && memory_desc_wrapper(e.binary.src1_desc).format_any())
+            CHECK(memory_desc_init_by_strides(e.binary.src1_desc, nullptr));
+    }
     if (wei_d.format_any())
         CHECK(memory_desc_init_by_strides(weights_md_, nullptr));
 
@@ -526,6 +534,15 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
         VDISPATCH_MATMUL(utils::one_of(src_quant().zp_dt(), u8, s8),
                 VERBOSE_UNSUPPORTED_ZP_CFG ": src zero points dt(%s)",
                 dnnl_dt2str(src_quant().zp_dt()));
+    }
+
+    if (src_quant().with_scale()) {
+        const int src_scale_mask = src_quant().scale_mask();
+        // Only per-row or K-grouped scales supported for src
+        VDISPATCH_MATMUL(utils::one_of(src_scale_mask, src_qmask_GM(),
+                                 src_qmask_GM() | src_qmask_K()),
+                VERBOSE_UNSUPPORTED_SCALES_CFG ": src scales mask(%d)",
+                src_scale_mask);
     }
 
     if (src_quant().with_scale() && src_quant().with_zp()) {

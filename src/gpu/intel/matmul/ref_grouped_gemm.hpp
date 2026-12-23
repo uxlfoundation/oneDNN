@@ -61,13 +61,16 @@ struct ref_grouped_t : public primitive_t {
             is_var_K_ = wei_d.is_grouped_desc();
             VDISPATCH_MATMUL(set_default_formats(), VERBOSE_UNSUPPORTED_TAG);
 
+            if (attr_.post_ops_.len() > 0) CHECK(setup_post_ops(engine));
+
             return is_var_K_ ? init_var_K(engine) : init_var_M(engine);
         }
 
         // Re-interpretted binary src1 as 3D view, while attr_.post_ops_
         // keeps the original grouped md
         post_ops_t generic_po_;
-        // Re-interpretted grouped dst md as 3D view
+        // Re-interpretted grouped dst md as 3D view, or the dense dst md for
+        // variable K
         memory_desc_t group_po_dst_md_ = types::zero_md();
 
     private:
@@ -111,8 +114,6 @@ struct ref_grouped_t : public primitive_t {
                                      utils::one_of(src_type, f32, bf16, f16)),
                     VERBOSE_UNSUPPORTED_DT_CFG);
 
-            if (attr_.post_ops_.len() > 0) CHECK(setup_post_ops(engine));
-
             return status::success;
         }
 
@@ -120,16 +121,25 @@ struct ref_grouped_t : public primitive_t {
         // groups and the column, so a grouped src1 {G, *, N} is viewed as a
         // dense [1, total_M, N]. Dense src1 are used as is
         status_t setup_post_ops(const impl::engine_t *engine) {
-            // A dense src1 is [G, 1, 1], so `any` resolves to plain
-            VDISPATCH_MATMUL_SC(attr_.post_ops_.set_default_formats(dst_md()),
-                    VERBOSE_UNSUPPORTED_POSTOP);
+            // Resolve format_any for dense binary post-ops
+            for (auto &e : attr_.post_ops_.entry_) {
+                if (e.is_binary()
+                        && memory_desc_wrapper(e.binary.src1_desc).format_any())
+                    CHECK(memory_desc_init_by_strides(
+                            e.binary.src1_desc, nullptr));
+            }
             generic_po_ = attr_.post_ops_;
 
-            // 3D view of grouped dst [G, DNNL_RUNTIME_DIM_VAL, N]
-            const dims_t po_dst_dims
-                    = {src_md()->dims[0], DNNL_RUNTIME_DIM_VAL, N()};
-            CHECK(memory_desc_init_by_strides(group_po_dst_md_, 3, po_dst_dims,
-                    dst_md()->data_type, nullptr));
+            // 3D view of grouped dst [G, DNNL_RUNTIME_DIM_VAL, N], or the
+            // dense dst for variable K
+            if (is_var_K_) {
+                group_po_dst_md_ = *dst_md();
+            } else {
+                const dims_t po_dst_dims
+                        = {src_md()->dims[0], DNNL_RUNTIME_DIM_VAL, N()};
+                CHECK(memory_desc_init_by_strides(group_po_dst_md_, 3,
+                        po_dst_dims, dst_md()->data_type, nullptr));
+            }
 
             for (int i = 0; i < generic_po_.len(); ++i) {
                 auto &e = generic_po_.entry_[i];
@@ -154,14 +164,19 @@ struct ref_grouped_t : public primitive_t {
             // Only plain dst is supported
             VDISPATCH_MATMUL(dst_d.is_plain(), VERBOSE_UNSUPPORTED_TAG);
 
-            VDISPATCH_MATMUL(src_md()->data_type == weights_md(0)->data_type
-                            && src_md()->data_type == dst_md()->data_type
-                            && utils::one_of(
-                                    src_md()->data_type, f32, bf16, f16),
+            // Supported data types: f32/bf16/f16 for all tensors, or fp8 or
+            // fp4 src and wei with f32/bf16/f16 dst
+            const auto src_type = src_md(0)->data_type;
+            const auto wei_type = weights_md(0)->data_type;
+            const auto dst_type = dst_md(0)->data_type;
+            const bool is_f8_src = utils::one_of(src_type, f8_e5m2, f8_e4m3);
+            const bool is_f8_wei = utils::one_of(wei_type, f8_e5m2, f8_e4m3);
+            const bool is_f4 = utils::everyone_is(f4_e2m1, src_type, wei_type);
+            VDISPATCH_MATMUL(utils::one_of(dst_type, f32, bf16, f16),
+                    VERBOSE_UNSUPPORTED_DT);
+            VDISPATCH_MATMUL((is_f8_src && is_f8_wei) || is_f4
+                            || utils::everyone_is(dst_type, src_type, wei_type),
                     VERBOSE_UNSUPPORTED_DT_CFG);
-
-            VDISPATCH_MATMUL(
-                    attr()->has_default_values(), VERBOSE_UNSUPPORTED_ATTR);
 
             return status::success;
         }

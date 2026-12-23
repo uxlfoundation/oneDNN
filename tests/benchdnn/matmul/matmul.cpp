@@ -61,6 +61,10 @@ namespace matmul {
 //  variable K:
 //   --grouped=1:G:size_0+...+size_{G-1} GxMxtotal_K:Gxtotal_KxN
 //   src {G, M, *}, wei {G, *, N}, dst is dense 3D [G, M, N]
+//
+// For a grouped operand, `--stag`, `--wtag`, or `--dtag` set to `ab`, `abc`, or
+// `abx` (`ba`, `acb`, or `aby`) make the last (middle) dim contiguous, `any`
+// gives the default layout with the variable dim outermost
 static dnnl_status_t create_grouped_md(
         benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> &md, const prb_t *prb,
         data_kind_t kind, dnnl_data_type_t dt) {
@@ -87,13 +91,27 @@ static dnnl_status_t create_grouped_md(
         dims_2d[0] = prb->m;
         dims_2d[1] = prb->n;
     }
+    const std::string &user_tag = arg == DNNL_ARG_SRC ? prb->stag
+            : arg == DNNL_ARG_WEIGHTS                 ? prb->wtag
+                                                      : prb->dtag;
+    const std::string tag = normalize_tag(user_tag, prb->ndims);
 
     dnnl_dims_t dims = {group_count, dims_2d[0], dims_2d[1]};
+    dims_t strides;
 #if DNNL_EXPERIMENTAL_GROUPED_MEMORY
     dims[1 + variable_dim_idx] = DNNL_VARIABLE_DIM_VAL;
+    if (tag == "ab" || tag == "abc") {
+        strides = {DNNL_VARIABLE_DIM_VAL, dims_2d[1], 1};
+    } else if (tag == "ba" || tag == "acb") {
+        strides = {DNNL_VARIABLE_DIM_VAL, 1, dims_2d[0]};
+    } else if (tag != tag::any) {
+        BENCHDNN_PRINT(
+                0, "Error: unsupported grouped operand tag: %s\n", tag.c_str());
+        return dnnl_invalid_arguments;
+    }
 #endif
     return dnn_mem_t::init_grouped_md(
-            md, 3, dims, dt, dims_2d[variable_dim_idx]);
+            md, 3, dims, dt, dims_2d[variable_dim_idx], strides);
 }
 
 dims_t get_runtime_dims(const dims_t &dims, const dims_mask_t &mask) {
@@ -842,6 +860,25 @@ void prb_t::skip_invalid(res_t *res) const {
                     "[INVALID][%s:%d]: Runtime masks for batch dimensions must "
                     "be consistent.\n",
                     __FILE__, __LINE__);
+            res->state = SKIPPED;
+            res->reason = reason_t::invalid;
+            return;
+        }
+    }
+
+    // var_K K-grouped scales are a grid over total_K, so every group size
+    // must be a multiple of the scales K group
+    if (prb->sparse_options.is_var_K()) {
+        const int64_t gK = prb->scales_k_group();
+        const auto &sizes = prb->sparse_options.get_group_sizes(DNNL_ARG_SRC);
+        bool sizes_ok = true;
+        for (const auto size : sizes)
+            sizes_ok = sizes_ok && size % gK == 0;
+        if (!sizes_ok) {
+            BENCHDNN_PRINT(2,
+                    "[INVALID][%s:%d]: var_K group sizes must be multiples of "
+                    "the scales K group (%lld).\n",
+                    __FILE__, __LINE__, (long long)gK);
             res->state = SKIPPED;
             res->reason = reason_t::invalid;
             return;

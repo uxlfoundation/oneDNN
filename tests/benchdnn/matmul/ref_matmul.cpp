@@ -45,9 +45,10 @@ struct chunk_params_t {
     int64_t N = 0, K = 0;
     int64_t dst_M_group = 1, dst_N_group = 1;
 
-    // Source and weights strides are invariant across chunks
+    // Source, weights and destination strides are invariant across chunks
     int64_t src_m_stride = 0, src_k_stride = 0;
     int64_t wei_k_stride = 0, wei_n_stride = 0;
+    int64_t dst_m_stride = 0, dst_n_stride = 0;
 
     // Feature flags
     bool has_src_scale = false, has_wei_scale = false, has_dst_scale = false;
@@ -185,12 +186,16 @@ static chunk_params_t make_chunk_params(const prb_t *prb, const args_t &args) {
 
     const auto &src_strides = p.src_m->strides();
     const auto &wei_strides = p.wei_m->strides();
+    const auto &dst_strides = p.dst_m->strides();
     const int src_ndims = p.src_m->ndims();
     const int wei_ndims = p.wei_m->ndims();
+    const int dst_ndims = p.dst_m->ndims();
     p.src_m_stride = src_strides[src_ndims - 2];
     p.src_k_stride = src_strides[src_ndims - 1];
     p.wei_k_stride = wei_strides[wei_ndims - 2];
     p.wei_n_stride = wei_strides[wei_ndims - 1];
+    p.dst_m_stride = dst_strides[dst_ndims - 2];
+    p.dst_n_stride = dst_strides[dst_ndims - 1];
 
     return p;
 }
@@ -207,7 +212,7 @@ static chunk_params_t make_chunk_params(const prb_t *prb, const args_t &args) {
 //   wei(k, n)    = wei_base + k * wei_k_stride + n * wei_n_stride
 //   dst_ab(m, n) = (dst_attr_row_base + m) * N + n (for post-ops, dropout,
 //                  dst scales and zps, logical row-major dst)
-//   dst(m, n)    = (dst_row_base + m) * N + n
+//   dst(m, n)    = (dst_row_base + m) * dst_m_stride + n * dst_n_stride
 //   bia(m, n)    = bia_base + m * bia_m_stride + n * bia_n_stride
 static void compute_ref_matmul_chunk(const chunk_params_t &p, int64_t M,
         int64_t Kg, int64_t mc, int64_t nc, int64_t src_base,
@@ -284,7 +289,8 @@ static void compute_ref_matmul_chunk(const chunk_params_t &p, int64_t M,
         }
 
         const auto dst_off = (dst_attr_row_base + m) * N + n;
-        const auto dst_phys_off = (dst_row_base + m) * N + n;
+        const auto dst_phys_off
+                = (dst_row_base + m) * p.dst_m_stride + n * p.dst_n_stride;
         if (p.bia_dt != dnnl_data_type_undef) {
             const auto bia_idx = bia_base + m * bia_m_stride + n * bia_n_stride;
             dst += p.bia_m->get_f32_elem(bia_idx);
@@ -312,7 +318,8 @@ static void compute_ref_matmul_chunk(const chunk_params_t &p, int64_t M,
                 m < MIN2((mc + 1) * p.dst_M_group, M); ++m)
         for (int64_t n = nc * p.dst_N_group;
                 n < MIN2((nc + 1) * p.dst_N_group, N); ++n) {
-            const auto dst_phys_off = (dst_row_base + m) * N + n;
+            const auto dst_phys_off
+                    = (dst_row_base + m) * p.dst_m_stride + n * p.dst_n_stride;
             const float dst = fabsf(p.dst_m->get_f32_elem(dst_phys_off));
             // The following check and explicit set of scale to NAN is done on
             // purpose to highlight the test case to adjust it as there's no
@@ -362,7 +369,8 @@ static void compute_ref_matmul_chunk(const chunk_params_t &p, int64_t M,
     {
         int dst_zp = 0;
         const auto dst_off = (dst_attr_row_base + m) * N + n;
-        const auto dst_phys_off = (dst_row_base + m) * N + n;
+        const auto dst_phys_off
+                = (dst_row_base + m) * p.dst_m_stride + n * p.dst_n_stride;
 
         if (p.has_dst_zp) {
             const auto dst_zp_idx = p.dst_m->get_idx(dst_off, p.dst_zp_mask);
@@ -450,7 +458,7 @@ void compute_ref_grouped_matmul(const prb_t *prb, const args_t &args) {
         // Per-group base offsets:
         //   src(m, k) = src_base + m * src_m_stride + k * src_k_stride
         //   wei(k, n) = wei_base + k * wei_k_stride + n * wei_n_stride
-        //   dst(m, n) = (dst_row_base + m) * N + n
+        //   dst(m, n) = (dst_row_base + m) * dst_m_stride + n * dst_n_stride
         //   bia(m, n) = bia_base + m * bia_m_stride + n * bia_n_stride
         //
         // Note, that var_M offsets groups along rows,

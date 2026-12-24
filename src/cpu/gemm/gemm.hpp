@@ -72,6 +72,12 @@ dnnl_status_t gemm_bf16bf16f32(const char *transa, const char *transb,
         const bfloat16_t *A, const dim_t *lda, const bfloat16_t *B,
         const dim_t *ldb, const float *beta, float *C, const dim_t *ldc);
 
+// Report the kernel each GEMM entry point dispatches to on this machine, so
+// GEMM-backed primitives do not mismatch their implementation name and work.
+const char *sgemm_impl_name();
+const char *gemm_bf16_impl_name();
+const char *gemm_s8_impl_name();
+
 #if defined(USE_CBLAS)
 #define GEMM_IMPL_STR "x64:gemm:blas"
 #elif DNNL_X64

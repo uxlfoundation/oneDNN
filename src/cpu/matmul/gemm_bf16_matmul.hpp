@@ -24,6 +24,7 @@
 #include "common/primitive.hpp"
 #include "common/type_helpers.hpp"
 
+#include "cpu/gemm/gemm.hpp"
 #include "cpu/gemm_inner_product_utils.hpp"
 
 #include "cpu/matmul/cpu_matmul_pd.hpp"
@@ -38,7 +39,7 @@ struct gemm_bf16_matmul_t : public primitive_t {
     struct pd_t : public cpu_matmul_pd_t {
         using cpu_matmul_pd_t::cpu_matmul_pd_t;
 
-        DECLARE_COMMON_PD_T("gemm:jit:bf16", gemm_bf16_matmul_t);
+        DECLARE_COMMON_PD_T(gemm_bf16_impl_name(), gemm_bf16_matmul_t);
 
         status_t init(const engine_t *engine);
         const gemm_based::params_t &params() const { return params_; }

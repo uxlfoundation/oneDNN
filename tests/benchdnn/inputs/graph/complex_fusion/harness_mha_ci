@@ -114,3 +114,5 @@
 --reset --in-shapes=1:1x4x1x36+2:1x4x512x36*abdc+3:1x4x512x36+5:1x1x1x512 --case=complex_fusion/mha/sdpa-plain-simplified-f16-f32.json
 # 8-bit values with an odd head size
 --reset --tensor-property=18:host_scalar+21:host_scalar --in-shapes=18:scalar+21:scalar+24:2x16x128x63 --case=complex_fusion/mha/sdpa-dynamic-fp8-bf16.json
+# 8-bit query with padded strides
+--reset --in-shapes=4:1x16x384x64*786432x64x2048x1 --case=complex_fusion/mha/MHA-bert_large-inf-int8-bs1.json

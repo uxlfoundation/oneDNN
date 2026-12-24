@@ -393,7 +393,7 @@ bool deserialized_op_t::has_NXC_format() const {
                 "BiasAddBackward", "Convolution", "ConvolutionBackwardData",
                 "ConvolutionBackwardWeights", "ConvTranspose",
                 "ConvTransposeBackwardData", "ConvTransposeBackwardWeights",
-                "Interpolate", "InterpolateBackward", "MaxPool",
+                "GroupNorm", "Interpolate", "InterpolateBackward", "MaxPool",
                 "MaxPoolBackward", "PReLU", "PReLUBackward"};
         return op_has_dflt_nxc_attr.find(kind_) != op_has_dflt_nxc_attr.end();
     }

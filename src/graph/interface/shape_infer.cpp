@@ -2541,8 +2541,8 @@ status_t infer_dnnl_sdpa_bwd_output_shape(op_t *n,
         auto dmask = ltw(outputs[4]);
         dims inferred_dmask_shape = query.vdims();
         size_t ndims = query.ndims();
-        // [batch_size, num_heads_q, seq_len_q, seq_len_kv]
-        inferred_dmask_shape[ndims - 1] = value.vdims()[ndims - 1];
+        // shape of dmask: [batch_size, num_heads_q, seq_len_q, seq_len_kv]
+        inferred_dmask_shape[ndims - 1] = value.vdims()[ndims - 2];
 
         if (dmask.ndims() != -1) {
             VCHECK_INVALID_SHAPE(validate(inferred_dmask_shape, dmask.vdims()),

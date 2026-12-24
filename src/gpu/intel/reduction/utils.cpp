@@ -16,6 +16,8 @@
 
 #include "utils.hpp"
 
+#include "common/reduction_pd.hpp"
+
 namespace dnnl {
 namespace impl {
 namespace gpu {
@@ -109,6 +111,11 @@ status_t generate_phases(const memory_desc_t *src, const memory_desc_t *dst,
     memory_desc_wrapper src_mdw(src);
     memory_desc_wrapper dst_mdw(dst);
 
+    // Subproblems treat src as a contiguous buffer, so gaps from padded
+    // strides aren't supported.
+    VDISPATCH_REDUCTION_IC(
+            src_mdw.is_dense(true), VERBOSE_UNSUPPORTED_MEM_STRIDE);
+
     block_layout_t src_blocks(src_mdw);
     block_layout_t dst_blocks(dst_mdw);
 
@@ -136,14 +143,13 @@ status_t generate_phases(const memory_desc_t *src, const memory_desc_t *dst,
     }
     exp_dst_blocks = exp_dst_blocks.normalized();
 
-    // Make sure dst matches the expected format
-    if (dst_blocks.size() != exp_dst_blocks.size()) {
-        return status::unimplemented;
-    }
+    // Make sure dst matches the expected format. Expected blocks get dense
+    // strides, so a non-dense dst is rejected as well.
+    VDISPATCH_REDUCTION_IC(dst_blocks.size() == exp_dst_blocks.size(),
+            VERBOSE_INCONSISTENT_MDS, "src", "dst");
     for (size_t i = 0; i < dst_blocks.size(); i++) {
-        const block_t dst_block = dst_blocks[i];
-        const block_t exp_dst_block = exp_dst_blocks[i];
-        if (dst_block != exp_dst_block) { return status::unimplemented; }
+        VDISPATCH_REDUCTION_IC(dst_blocks[i] == exp_dst_blocks[i],
+                VERBOSE_INCONSISTENT_MDS, "src", "dst");
     }
 
     std::vector<block_t> reduction_blocks;
@@ -166,7 +172,8 @@ status_t generate_phases(const memory_desc_t *src, const memory_desc_t *dst,
                 src_blocks, first_reduction_dim, src_blocks.size()));
     }
 
-    if (reduction_blocks.empty()) return status::unimplemented;
+    VDISPATCH_REDUCTION_IC(!reduction_blocks.empty(),
+            VERBOSE_UNSUPPORTED_FEATURE, "no blocks to reduce");
 
     // Sequentially create subproblems after a partial reduction
     const dim_t nelems = src_mdw.nelems(true);

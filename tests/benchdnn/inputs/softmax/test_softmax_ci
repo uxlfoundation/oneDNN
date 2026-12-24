@@ -41,3 +41,9 @@
 
 # Regression
 --batch=harness_softmax_regression
+
+# Non-dense memory
+--reset --sdt=f32 --ddt=f32 --dtag=abx --strides=256x32x4x1: 2x8x4x4
+--reset --sdt=f32 --ddt=f32 --dtag=abx --strides=256x32x4x1: --axis=3 2x8x4x4
+--reset --sdt=f32 --ddt=f32 --strides=256x32x4x1:256x32x4x1 2x8x4x4
+--reset --sdt=f32 --ddt=f32 --strides=256x32x4x1:256x32x4x1 --axis=3 2x8x4x4

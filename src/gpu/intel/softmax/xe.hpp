@@ -66,6 +66,8 @@ struct xe_fwd_t : public primitive_t {
             VDISPATCH_SOFTMAX(axis() == src_d.ndims() - 1, VERBOSE_BAD_AXIS);
             VDISPATCH_SOFTMAX((src_d.is_plain() || is_blocked || is_nhwc),
                     VERBOSE_UNSUPPORTED_TAG);
+            VDISPATCH_SOFTMAX(src_d.is_dense(true) && dst_d.is_dense(true),
+                    VERBOSE_UNSUPPORTED_MEM_STRIDE);
             VDISPATCH_SOFTMAX(
                     utils::one_of(src_dt, f64, f32, f16, bf16, u8, s8),
                     VERBOSE_UNSUPPORTED_DT);

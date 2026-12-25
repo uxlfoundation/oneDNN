@@ -5110,6 +5110,17 @@ status_t fuse_sdpa_bwd(std::shared_ptr<subgraph_t> &sg) {
         } else {
             continue;
         }
+        // Both dropout ops should be either present or absent.
+        if (bool(dropout_fwd) != bool(dropout_bwd))
+            return status::unimplemented;
+        // Both dropout ops should have the same seed/offset/prob inputs.
+        if (dropout_fwd) {
+            for (size_t idx = 1; idx <= 3; ++idx) {
+                if (dropout_fwd->get_input_value(idx)
+                        != dropout_bwd->get_input_value(idx))
+                    return status::unimplemented;
+            }
+        }
 
         // get permute before matmul_vt_do
         op_ptr permute_v = nullptr;

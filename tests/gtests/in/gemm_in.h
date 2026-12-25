@@ -41,6 +41,11 @@ INST_TEST_CASE(TestGEMM,
         test_params_t {'n', 'n', 2, 2, 10000, 1.0, 2.0, 10000, 2, 2},
         test_params_t {'t', 't', 2, 2, 10000, 1.0, 2.0, 2, 10000, 2},
 
+        // Both sides of the size limit for the KleidiAI GEMM on AArch64
+        test_params_t {'n', 'n', 16, 16, 32, 1.0, 1.5, 32, 16, 16},
+        test_params_t {'n', 'n', 17, 16, 32, 1.0, 0.0, 32, 19, 17},
+        test_params_t {'n', 'n', 17, 16, 32, 1.0, 1.5, 32, 19, 17},
+
         make_test_params_with_offset(
                 {1, 2, 3}, 'n', 'n', 100, 100, 2, 1.0f, 2.0f, 100, 100, 100),
         make_test_params_with_offset(

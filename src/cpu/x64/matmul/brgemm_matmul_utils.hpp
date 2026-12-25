@@ -240,6 +240,12 @@ struct brgemm_matmul_conf_t {
     // were changed.
     bool adjust_a_strides = false;
 
+    // Number of trailing batch dimensions folded into M. Such dimensions are
+    // broadcast in B, so their rows share the same B matrix. All the batch
+    // related members (batch, batch_ndims, bcast_*_desc) describe the
+    // remaining batch dimensions.
+    int n_folded_batch_dims = 0;
+
     dim_t wsp_tile_per_thr_bytes;
     int brgemm_batch_element_per_thr_sz;
     bool is_amx;
@@ -665,7 +671,19 @@ int get_vnni_granularity_from_tag(format_tag_t matrix_b_tag);
 
 void mem_advice_init(brgemm_matmul_conf_t &bgmmc);
 
-bool is_batch_layout_trivial(const memory_desc_wrapper &mdw);
+// Checks the first `batch_ndims` (the innermost one is `batch_ndims - 1`) batch
+// dimensions of `mdw`. A negative value means all the batch dimensions.
+bool is_batch_layout_trivial(
+        const memory_desc_wrapper &mdw, const int batch_ndims = -1);
+
+// Returns true if A should be treated as non-transposed (plain).
+// `matmul_helper_t::transA()` reports transposed for every M == 1 src, as the
+// K stride is 1 for both the plain and the transposed layouts then. For a
+// canonical src the plain interpretation is the natural one, and the AMX
+// blocking heuristics require it, so it's accepted if the M stride is a valid
+// row stride.
+bool is_src_plain(const memory_desc_wrapper &src_d,
+        const dnnl::impl::cpu::matmul::matmul_helper_t &helper);
 
 // Returns true if logical dimension `inner_dim` is nested immediately inside
 // `outer_dim` in memory, i.e. no other dimension is physically interleaved

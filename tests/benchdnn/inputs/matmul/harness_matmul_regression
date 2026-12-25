@@ -112,3 +112,11 @@
 # weights zero points varying over batch were applied from the first batch only
 # TODO: CPU is unimplemented. Enable once support is added.
 # --reset --dt=f16:u8:f32 --attr-zero-points=wei:per_tensor:s32:64x1 2x16x64:2x64x32_n"wei_zp_batch_vector"
+
+# Trailing batch dimensions broadcast in weights are folded into M.
+--reset --impl=brg --dt=bf16,f16,f32,u8:s8:s32 --stag=abcde --wtag=abcde,any --dtag=abcde 3x5x4x1x256:3x5x1x256x96_n"fold_bcast_batch_m1" 3x5x4x7x256:3x5x1x256x96_n"fold_bcast_batch_mN" 2x3x4x70x128:2x3x1x128x64_n"fold_bcast_batch_mN_big"
+--reset --impl=brg --dt=bf16 --stag=abcdef --wtag=abcdef --dtag=abcdef 2x3x4x5x2x64:2x3x1x1x64x33_n"fold_bcast_batch_two_dims" 2x3x4x5x2x64:1x3x4x1x64x33_n"fold_bcast_batch_other_bcast"
+--reset --impl=brg --dt=bf16,f32 --stag=abcd --wtag=abcd,any,abdc --dtag=abcd 6x4x1x64:6x1x64x32_n"fold_bcast_batch_4d"
+--reset --impl=brg --dt=bf16 --stag=abcde --wtag=abcde --dtag=abcde --bia-dt=f32 --bia_mask=16 --attr-post-ops=,sum+relu,add:f32:common 3x5x4x7x256:3x5x1x256x96_n"fold_bcast_batch_postops"
+# Runtime batch dimensions must not be folded: the fold hid the runtime batch from the check that rejects it.
+--reset --dt=bf16 --stag=abcde --wtag=abcde --dtag=abcde --runtime_dims_masks=1:1 2x3x4x8x64:2x3x1x64x32_n"fold_bcast_batch_runtime_dim0"

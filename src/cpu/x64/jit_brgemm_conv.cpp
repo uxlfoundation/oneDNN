@@ -77,8 +77,8 @@ void brgemm_convolution_fwd_base_t::pd_t::init_batch(dim_t icc,
         const dim_t *const __restrict kw_bottom_vpads, dim_t kd_b, dim_t kd_e,
         dim_t kh_b, dim_t kh_e, dim_t kw_b, dim_t kw_e, dim_t &k_l,
         brgemm_batch_element_t *brg_batch) const {
-    const char *ptrA {nullptr};
-    const char *ptrB {nullptr};
+    dim_t first_A_offset = 0;
+    dim_t first_B_offset = 0;
     const auto &jcp = jcp_;
 
     assert(IMPLICATION(jcp.is_relo(), kw_b == 0));
@@ -100,42 +100,46 @@ void brgemm_convolution_fwd_base_t::pd_t::init_batch(dim_t icc,
         const auto src_base_shift = jcp.exec_type == exec_trans
                 ? (jcp.copy_block_only ? 0 : (i_icb * pbuf_d_sz))
                 : ic_off;
-        const auto src_base_ic = src_base + src_base_shift * src_dsz;
-        const auto wei_base_ic = wei_base + wei_ic * wei_ic_offset;
+        const dim_t src_offset_ic
+                = src_base_shift * static_cast<dim_t>(src_dsz);
+        const dim_t wei_offset_ic = wei_ic * wei_ic_offset;
         const auto need_A_B = (jcp.use_uker && jcp.brg_type == brgemm_offs)
                 || jcp.brg_type == brgemm_static_offs;
 
         auto k = 0;
         for (dim_t kd = kd_b; kd < kd_e; kd++) {
             const auto id = iid_b + kd * DD;
-            const auto src_base_kd = src_base_ic + id * src_d_offset;
+            const auto src_offset_kd = src_offset_ic + id * src_d_offset;
             const auto wei_kd = maybe_invert(kd, KD);
-            const auto wei_base_kd = wei_base_ic + wei_kd * wei_kd_offset;
+            const auto wei_offset_kd = wei_offset_ic + wei_kd * wei_kd_offset;
             for (dim_t kh = kh_b; kh < kh_e; kh++) {
                 const auto ih = iih_b + kh * DH;
-                const auto src_base_kh = src_base_kd + ih * adj_src_h_offset;
+                const auto src_offset_kh
+                        = src_offset_kd + ih * adj_src_h_offset;
                 const auto wei_kh = maybe_invert(kh, KH);
-                const auto wei_base_kh = wei_base_kd + wei_kh * wei_kh_offset;
+                const auto wei_offset_kh
+                        = wei_offset_kd + wei_kh * wei_kh_offset;
 
                 for (dim_t kw = kw_b; kw < kw_e; kw++) {
                     const auto iw = iiw_b + kw * DW;
                     const auto b_idx = n_icb_off + k;
-                    const auto A_addr = src_base_kh + iw * src_iw_offset;
+                    const dim_t A_offset = src_offset_kh + iw * src_iw_offset;
                     // general wei layout is gOdhwI<block_o><block_i>
                     const auto wei_kw = maybe_invert(kw, KW);
-                    const auto B_addr = wei_base_kh + wei_kw * wei_kw_offset;
+                    const dim_t B_offset
+                            = wei_offset_kh + wei_kw * wei_kw_offset;
                     if (b_idx == 0 && need_A_B) {
-                        ptrA = A_addr;
-                        ptrB = B_addr;
+                        first_A_offset = A_offset;
+                        first_B_offset = B_offset;
                     }
 
                     if (jcp.brg_type == brgemm_addr) {
-                        brg_batch[b_idx].ptr.A = A_addr;
-                        brg_batch[b_idx].ptr.B = B_addr;
+                        brg_batch[b_idx].ptr.A = src_base + A_offset;
+                        brg_batch[b_idx].ptr.B = wei_base + B_offset;
                     } else if (jcp.brg_type == brgemm_offs
                             || jcp.brg_type == brgemm_static_offs) {
-                        brg_batch[b_idx].offset.A = (dim_t)A_addr - (dim_t)ptrA;
-                        brg_batch[b_idx].offset.B = (dim_t)B_addr - (dim_t)ptrB;
+                        brg_batch[b_idx].offset.A = A_offset - first_A_offset;
+                        brg_batch[b_idx].offset.B = B_offset - first_B_offset;
                     }
                     if (jcp.max_vpad != 0) {
                         brg_batch[b_idx].vvpad.top = kw_top_vpads[kw];

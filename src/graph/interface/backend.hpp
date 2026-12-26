@@ -165,11 +165,16 @@ public:
     // backend according to the backend specific layout id.
     // In this function, we will first decode the layout id to a backend id
     // and a native layout id. Then we will use the backend id to get the
-    // backend from the backend registry
+    // backend from the backend registry. The layout id is user provided, so
+    // the decoded backend id does not have to name a registered backend; look
+    // it up without inserting a new entry and let the caller handle a null
+    // return.
     const backend_t *get_registered_backend(size_t layout_id) {
         invoke_backend_registration();
         size_t backend_id = extract_backend_id(layout_id);
-        return backends_[backend_id];
+        std::lock_guard<std::mutex> lock(m_);
+        auto it = backends_.find(backend_id);
+        return it == backends_.end() ? nullptr : it->second;
     }
 
     static std::pair<size_t, size_t> decode_layout_id(size_t layout_id);

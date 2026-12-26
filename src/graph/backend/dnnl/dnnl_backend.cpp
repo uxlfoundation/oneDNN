@@ -16,6 +16,8 @@
 
 #include <utility>
 
+#include "common/verbose.hpp"
+
 #include "graph/utils/any.hpp"
 #include "graph/utils/utils.hpp"
 
@@ -79,6 +81,14 @@ pass::pass_registry_t dnnl_backend_t::pass_registry_
 
 size_t dnnl_backend_t::get_mem_size(const logical_tensor_t &lt) const {
     auto md = make_dnnl_memory_desc(lt);
+    // make_dnnl_memory_desc() returns an empty descriptor for an opaque layout
+    // id this backend never handed out, and such an id describes no memory.
+    if (md.is_zero() && logical_tensor_wrapper_t(lt).is_opaque()) {
+        VERROR(graph, dnnl_backend,
+                "opaque layout id %zu was not handed out by this backend",
+                static_cast<size_t>(logical_tensor_wrapper_t(lt).layout_id()));
+        return static_cast<size_t>(-1);
+    }
     return md.get_size();
 }
 

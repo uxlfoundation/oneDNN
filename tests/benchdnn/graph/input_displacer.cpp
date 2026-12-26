@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <algorithm>
 #include <numeric>
 #include <random>
 
@@ -81,6 +82,36 @@ void handle_special_dt_set(
             || res->state == DEFERRED)
         return nullptr;
     return ref_prim;
+}
+
+// Describes the filled `mem_replace` buffer with `mem` dims and the `dt` data
+// type. `mem` strides may have gaps the filled buffer doesn't have, so they are
+// left to a reorder. With equal dims, the filled layout is kept as is.
+// Otherwise, the op relates the dims (groups, transposition, unit dims) and the
+// filled buffer is dense in the order of `mem` dims.
+int adjust_replace_md(
+        dnn_mem_t &mem_replace, const dnn_mem_t &mem, dnnl_data_type_t dt) {
+    const int ndims = mem.ndims();
+    const bool dims_are_equal = mem_replace.ndims() == ndims
+            && std::equal(mem.dims(), mem.dims() + ndims, mem_replace.dims());
+
+    benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> new_md;
+    if (dims_are_equal) {
+        const dims_t strides(
+                mem_replace.strides(), mem_replace.strides() + ndims);
+        DNN_SAFE(dnn_mem_t::init_md(
+                         new_md, ndims, mem.dims(), dt, tag::undef, strides),
+                WARN);
+    } else {
+        const dims_t dims(mem.dims(), mem.dims() + ndims);
+        const dims_t strides(mem.strides(), mem.strides() + ndims);
+        const auto dense_tag = strides2memory_tag(dims, strides, false);
+        DNN_SAFE(dnn_mem_t::init_md(new_md, ndims, mem.dims(), dt, dense_tag),
+                WARN);
+    }
+    dnnl_memory_desc_destroy(mem_replace.md_);
+    mem_replace.md_ = new_md.release();
+    return OK;
 }
 
 } // namespace
@@ -706,8 +737,7 @@ int partition_data_displacer_t::displace_input_data(size_t lt_id,
         const bool mds_are_fp8
                 = is_fp8_dt(mem_replace.dt()) && mem_replace.dt() == mem.dt();
         if (mds_are_int8 || mds_are_fp8) {
-            dnnl_memory_desc_destroy(mem_replace.md_);
-            dnnl_memory_desc_clone(&mem_replace.md_, mem.md_);
+            SAFE(adjust_replace_md(mem_replace, mem, mem.dt()), WARN);
             SAFE(mem.reorder(mem_replace, res), WARN);
             break;
         }
@@ -718,43 +748,23 @@ int partition_data_displacer_t::displace_input_data(size_t lt_id,
             int64_t groups = 0;
             main_op.get_attr_s64(groups, "groups");
             if (groups > 1) {
-                dnnl_memory_desc_destroy(mem_replace.md_);
-                dnnl_memory_desc_clone(&mem_replace.md_, mem.md_);
+                SAFE(adjust_replace_md(mem_replace, mem, mem.dt()), WARN);
                 SAFE(mem.reorder(mem_replace, res), WARN);
                 break;
             }
         }
 
-        // Case when there're extra unit dims in replaced memory. Memory buffers
-        // are identical but different ndims are restricted in reorder API.
-        // `mem_replace.md_` requires manual adjustment before reordering.
+        // Case when there're extra unit dims in replaced memory, or non-dense
+        // strides in `mem.md_` leading to "holes" in the data. Different ndims
+        // are restricted in reorder API, and `mem_replace` was filled as
+        // regular dense-strided memory letting a reorder to handle dense to
+        // strided data conversion.
         const bool is_reshaped_dims = mem_replace.nelems() == mem.nelems()
                 && mem_replace.ndims() != mem.ndims();
-        if (is_reshaped_dims) {
-            dnnl_memory_desc_t new_replace_md {};
-            DNN_SAFE_V(dnnl_memory_desc_create_with_strides(&new_replace_md,
-                    mem.ndims(), mem.dims(), mem_replace.dt(), mem.strides()));
-            dnnl_memory_desc_destroy(mem_replace.md_);
-            dnnl_memory_desc_clone(&mem_replace.md_, new_replace_md);
-            dnnl_memory_desc_destroy(new_replace_md);
-            SAFE(mem.reorder(mem_replace, res), WARN);
-            break;
-        }
-
-        // Case when there're non-dense strides in `mem.md_` leading to "holes"
-        // in the data. To avoid dealing with all kinds of strides,
-        // `mem_replace` was filled as regular dense-strided memory letting a
-        // reorder to handle dense to srided data conversion.
         const bool has_non_dense_strides
                 = !mem.is_dense() && mem_replace.is_dense();
-        if (has_non_dense_strides) {
-            dnnl_memory_desc_t new_replace_md {};
-            DNN_SAFE_V(dnnl_memory_desc_create_with_strides(&new_replace_md,
-                    mem.ndims(), mem.dims(), mem_replace.dt(),
-                    mem_replace.strides()));
-            dnnl_memory_desc_destroy(mem_replace.md_);
-            dnnl_memory_desc_clone(&mem_replace.md_, new_replace_md);
-            dnnl_memory_desc_destroy(new_replace_md);
+        if (is_reshaped_dims || has_non_dense_strides) {
+            SAFE(adjust_replace_md(mem_replace, mem, mem_replace.dt()), WARN);
             SAFE(mem.reorder(mem_replace, res), WARN);
             break;
         }
@@ -769,10 +779,13 @@ int partition_data_displacer_t::displace_input_data(size_t lt_id,
 int partition_data_displacer_t::gen_compressed_sdpa_filling(
         const ::graph::deserialized_op_t &main_op, int arg, dnn_mem_t &mem,
         const ::std::string &dt, res_t *res) {
-    if (!(arg & DNNL_ARG_WEIGHTS)) return FAIL;
+    const bool is_src = arg == DNNL_ARG_SRC;
+    if (!is_src && arg != DNNL_ARG_WEIGHTS) return FAIL;
+    // Matmul supports x4 data types for weights only.
+    if (is_src && (dt == "s4" || dt == "u4")) return FAIL;
     // clone a deserialized op object and modify to specified data type
     ::graph::deserialized_op_t op = main_op;
-    bool s8_mem_for_u8_wei = dt == "u8";
+    bool s8_mem_for_u8_wei = !is_src && dt == "u8";
     op.in_lts_[0].data_type_ = dt;
     op.in_lts_[1].data_type_ = dt;
 

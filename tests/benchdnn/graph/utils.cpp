@@ -560,6 +560,15 @@ std::string get_default_tag(size_t length) {
     return mtag;
 }
 
+bool has_valid_strides(const dnnl::graph::logical_tensor::dims &shape,
+        const dnnl::graph::logical_tensor::dims &strides) {
+    if (strides.size() != shape.size()) return false;
+    for (size_t i = 0; i < strides.size(); ++i) {
+        if (strides[i] < 0 || (strides[i] == 0 && shape[i] != 1)) return false;
+    }
+    return true;
+}
+
 // refer to the implementation of md2fmt_tag_str() in verbose.cpp.
 std::string strides2memory_tag(const dnnl::graph::logical_tensor::dims &dims,
         const dnnl::graph::logical_tensor::dims &strides, bool use_x_tag) {
@@ -569,13 +578,17 @@ std::string strides2memory_tag(const dnnl::graph::logical_tensor::dims &dims,
     const std::string template_tag = "abcdefghijk";
     std::string memory_tag;
 
-    // validate strides
-    bool valid_strides = ndims == strides.size();
-    for (size_t i = 0; i < strides.size(); ++i) {
-        if (strides[i] <= 0) valid_strides = false;
-    }
+    if (has_valid_strides(dims, strides)) {
+        // A zero stride doesn't place a unit dim anywhere. Putting it right
+        // outside its next dim keeps the natural order of dims.
+        dnnl::graph::logical_tensor::dims order_strides(strides);
+        for (size_t i = ndims; i-- > 0;) {
+            if (order_strides[i] != 0) continue;
+            order_strides[i] = i + 1 < ndims
+                    ? order_strides[i + 1] * std::max<int64_t>(dims[i + 1], 1)
+                    : 1;
+        }
 
-    if (valid_strides) {
         struct sort_key_t {
             uint64_t stride_order;
             int64_t outer_block;
@@ -586,7 +599,7 @@ std::string strides2memory_tag(const dnnl::graph::logical_tensor::dims &dims,
         std::vector<sort_key_t> sort_keys(ndims);
         for (size_t i = 0; i < ndims; ++i) {
             sort_key_t key;
-            key.stride_order = strides[i];
+            key.stride_order = order_strides[i];
             key.outer_block = dims[i];
             key.idx = i;
             key.dim_char = template_tag.at(i);
@@ -637,10 +650,7 @@ bool is_contiguous_memory(const dnnl::graph::logical_tensor::dims &strides,
         const std::string &tag) {
 
     // for invalid strides, a tensor is always treated as a dense memory.
-    bool valid_stride = strides.size() == shape.size()
-            && std::all_of(strides.begin(), strides.end(),
-                    [](const int64_t &x) { return x > 0; });
-    if (!valid_stride) return true;
+    if (!has_valid_strides(shape, strides)) return true;
 
     std::string template_tag = "abcdefghijk";
     const size_t ndims = shape.size();
@@ -652,6 +662,8 @@ bool is_contiguous_memory(const dnnl::graph::logical_tensor::dims &strides,
     for (size_t i = 0; i < ndims; ++i) {
         int adim = real_tag[ndims - 1 - i] - static_cast<int>('a');
         if (adim < 0 || adim >= static_cast<int>(strides.size())) return false;
+        // A zero stride of a unit dim is never applied.
+        if (strides[adim] == 0) continue;
         if (strides[adim] != s) return false;
         s *= (shape[adim] == 0 ? 1 : shape[adim]);
     }
@@ -696,6 +708,7 @@ dnnl::graph::logical_tensor::dims memory_tag2strides(
 }
 
 void change_format_to_ncx(dims_t &dims) {
+    if (dims.empty()) return;
     // change format from nxc to ncx
     const auto ndims = static_cast<int>(dims.size());
     dims.insert(dims.begin() + 1, dims[ndims - 1]);

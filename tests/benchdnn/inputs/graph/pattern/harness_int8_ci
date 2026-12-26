@@ -32,3 +32,6 @@
 
 # Concat
 --reset --in-shapes=0:2x2x4x4+1:2x2x4x4+2:2x2x4x4 --dt=0:s8+1:s8+2:s8+8368:s8 --op-attrs=3:axis:1+2065:scales:0.03937008+4113:scales:0.03937008+6161:scales:0.03937008+8208:scales:0.03937008 --case=pattern/int8/int8_concat_fusion_3.json
+
+# Grouped convolution weights with padded strides
+--reset --in-shapes=1:2048x64x3x3*1024x16x4x1 --case=pattern/int8/int8_conv_bias_relu_fusion_2.json

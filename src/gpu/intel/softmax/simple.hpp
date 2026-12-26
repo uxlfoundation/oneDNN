@@ -184,7 +184,8 @@ struct simple_fwd_t : public primitive_t {
         def_memory_desc_info(kernel_ctx, src_md_info, "SRC");
         kernel_ctx.set_data_type(dst_mdw.data_type());
         kernel_ctx.require_stateless_addressing(pd()->has_large_buffers());
-        set_offsets(kernel_ctx, pd()->dst_md(), "DATA");
+        set_offsets(kernel_ctx, pd()->dst_md(), "DST_DATA");
+        set_offsets(kernel_ctx, pd()->src_md(), "SRC_DATA");
 
         const int ndims = pd()->dst_md()->ndims;
         const dim_t OC = pd()->dst_md()->dims[1];

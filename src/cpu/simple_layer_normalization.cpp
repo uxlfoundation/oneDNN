@@ -44,6 +44,8 @@ status_t simple_layer_normalization_fwd_t::pd_t::init(const engine_t *engine) {
     const memory_desc_wrapper src_d(src_md());
 
     VDISPATCH_LNORM(is_fwd(), VERBOSE_BAD_PROPKIND);
+    VDISPATCH_LNORM(impl::is_dense_format_kind({src_md(), dst_md()}),
+            VERBOSE_UNSUPPORTED_SPARSE_CFG);
     VDISPATCH_LNORM(!has_zero_dim_memory(), VERBOSE_EMPTY_TENSOR, "src");
     VDISPATCH_LNORM(utils::one_of(src_md()->data_type, f32, bf16, f16, s8, u8),
             VERBOSE_UNSUPPORTED_DT);
@@ -64,11 +66,14 @@ status_t simple_layer_normalization_fwd_t::pd_t::init(const engine_t *engine) {
     VDISPATCH_LNORM(set_default_formats_common(), VERBOSE_UNSUPPORTED_TAG);
     VDISPATCH_LNORM(src_d.is_blocking_desc(), VERBOSE_BLOCKING_FAIL,
             "blocking descriptor fail");
+    VDISPATCH_LNORM(src_d.is_plain(), VERBOSE_UNSUPPORTED_TAG_S, "src");
     // plain format, last logical dim is last physical
-    VDISPATCH_LNORM(src_d.blocking_desc().strides[ndims() - 1] == 1,
+    VDISPATCH_LNORM(
+            norm_axis() == 1 || src_d.blocking_desc().strides[ndims() - 1] == 1,
             VERBOSE_BLOCKING_FAIL, "bad stride value");
-    VDISPATCH_LNORM(impl::is_dense_format_kind({src_md(), dst_md()}),
-            VERBOSE_UNSUPPORTED_SPARSE_CFG);
+    VDISPATCH_LNORM(src_d.is_dense(true), VERBOSE_UNSUPPORTED_MEM_STRIDE);
+    VDISPATCH_LNORM(has_same_layout(src_d, dst_md()), VERBOSE_INCONSISTENT_MDS,
+            "src", "dst");
 
     CHECK(fill_compatible_stats_md(*src_md(), reordered_stat_md_));
 
@@ -258,6 +263,9 @@ status_t simple_layer_normalization_bwd_t::pd_t::init(const engine_t *engine) {
     const memory_desc_wrapper src_d(src_md());
 
     VDISPATCH_LNORM(!is_fwd(), VERBOSE_BAD_PROPKIND);
+    VDISPATCH_LNORM(impl::is_dense_format_kind(
+                            {src_md(), diff_src_md(), dst_md(), diff_dst_md()}),
+            VERBOSE_UNSUPPORTED_SPARSE_CFG);
     VDISPATCH_LNORM(!has_zero_dim_memory(), VERBOSE_EMPTY_TENSOR, "src");
     VDISPATCH_LNORM(utils::one_of(src_md()->data_type, f32, bf16, f16),
             VERBOSE_UNSUPPORTED_DT);
@@ -278,12 +286,16 @@ status_t simple_layer_normalization_bwd_t::pd_t::init(const engine_t *engine) {
     VDISPATCH_LNORM(set_default_formats_common(), VERBOSE_UNSUPPORTED_TAG);
     VDISPATCH_LNORM(src_d.is_blocking_desc(), VERBOSE_BLOCKING_FAIL,
             "blocking descriptor fail");
+    VDISPATCH_LNORM(src_d.is_plain(), VERBOSE_UNSUPPORTED_TAG_S, "src");
     // plain format, last logical dim is last physical
-    VDISPATCH_LNORM(src_d.blocking_desc().strides[ndims() - 1] == 1,
+    VDISPATCH_LNORM(
+            norm_axis() == 1 || src_d.blocking_desc().strides[ndims() - 1] == 1,
             VERBOSE_BLOCKING_FAIL, "bad stride value");
-    VDISPATCH_LNORM(impl::is_dense_format_kind(
-                            {src_md(), diff_src_md(), dst_md(), diff_dst_md()}),
-            VERBOSE_UNSUPPORTED_SPARSE_CFG);
+    VDISPATCH_LNORM(src_d.is_dense(true), VERBOSE_UNSUPPORTED_MEM_STRIDE);
+    VDISPATCH_LNORM(has_same_layout(src_d, diff_dst_md()),
+            VERBOSE_INCONSISTENT_MDS, "src", "diff_dst");
+    VDISPATCH_LNORM(has_same_layout(src_d, diff_src_md()),
+            VERBOSE_INCONSISTENT_MDS, "src", "diff_src");
 
     CHECK(fill_compatible_stats_md(*src_md(), reordered_stat_md_));
 

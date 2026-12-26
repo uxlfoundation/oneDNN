@@ -17,3 +17,6 @@
 
 --sdt=u8 --ddt=u8,s32,f32
 --batch=option_set_all_algs_int8_ci
+
+# Non-dense src
+--reset --sdt=f32 --ddt=f32 --dtag=abx --strides=256x32x4x1: 2x8x4x4:2x1x4x4

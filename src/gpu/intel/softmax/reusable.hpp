@@ -164,6 +164,9 @@ struct reusable_fwd_t : public primitive_t {
             // allow plain formats only
             bool plain_case = src_mdw.is_plain() && dst_mdw.is_plain();
             VDISPATCH_SOFTMAX(plain_case, VERBOSE_UNSUPPORTED_TAG);
+            // Buffers are built from dims, so padded strides aren't supported.
+            VDISPATCH_SOFTMAX(src_mdw.is_dense(true) && dst_mdw.is_dense(true),
+                    VERBOSE_UNSUPPORTED_MEM_STRIDE);
 
             conf.require_stateless_addressing = has_large_buffers();
 

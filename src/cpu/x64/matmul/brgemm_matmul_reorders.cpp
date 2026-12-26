@@ -14,6 +14,8 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <cstring>
+
 #include "common/dnnl_thread.hpp"
 
 #include "common/reorder_pd.hpp"
@@ -511,6 +513,155 @@ status_t brgemm_matmul_copy_reorder_t::execute_body(
 
 #undef get_blk_off
     }
+    return status::success;
+}
+
+DEFINE_PD_CREATE(brgemm_matmul_int4_reorder_t::pd_t)
+
+status_t brgemm_matmul_int4_reorder_t::pd_t::init(const engine_t *engine,
+        const engine_t *src_engine, const engine_t *dst_engine) {
+    VDISPATCH_REORDER(impl::is_dense_format_kind({src_md(), dst_md()}),
+            VERBOSE_UNSUPPORTED_SPARSE_CFG);
+
+    CHECK(cpu_reorder_pd_t::init(engine, src_engine, dst_engine));
+
+    const memory_desc_wrapper id(src_md_), od(dst_md_);
+    const int ndims = id.ndims();
+    VDISPATCH_REORDER(
+            utils::one_of(ndims, 2, 3), VERBOSE_BAD_NDIMS, "src", ndims);
+    VDISPATCH_REORDER(
+            utils::one_of(id.data_type(), data_type::s4, data_type::u4)
+                    && id.data_type() == od.data_type(),
+            VERBOSE_UNSUPPORTED_DT);
+    VDISPATCH_REORDER(attr()->has_default_values(), VERBOSE_UNSUPPORTED_ATTR);
+    VDISPATCH_REORDER(od.extra().flags == memory_extra_flags::none,
+            VERBOSE_UNSUPPORTED_MD_FLAG, "dst");
+    VDISPATCH_REORDER(id.extra().flags == memory_extra_flags::none,
+            VERBOSE_UNSUPPORTED_MD_FLAG, "src");
+    VDISPATCH_REORDER(!id.has_runtime_dims_or_strides()
+                    && !od.has_runtime_dims_or_strides(),
+            VERBOSE_RUNTIMEDIM_UNSUPPORTED);
+
+    const auto otag = ndims == 3
+            ? od.matches_one_of_tag(
+                      aCB16b64c4b, aCB16b48c4b, aCB16b32c4b, aCB16b16c4b)
+            : od.matches_one_of_tag(
+                      BA16a64b4a, BA16a48b4a, BA16a32b4a, BA16a16b4a);
+    VDISPATCH_REORDER(
+            otag != format_tag::undef, VERBOSE_UNSUPPORTED_TAG_S, "dst");
+    n_blk_ = utils::one_of(otag, aCB16b64c4b, BA16a64b4a)  ? 64
+            : utils::one_of(otag, aCB16b48c4b, BA16a48b4a) ? 48
+            : utils::one_of(otag, aCB16b32c4b, BA16a32b4a) ? 32
+                                                           : 16;
+    // Tail blocks are written whole; a submemory view may not own them.
+    VDISPATCH_REORDER(od.padded_dims()[ndims - 2] % k_blk == 0
+                    && od.padded_dims()[ndims - 1] % n_blk_ == 0,
+            VERBOSE_UNSUPPORTED_PAD_FEATURE, "dst");
+
+    const auto itag = ndims == 3 ? id.matches_one_of_tag(abc, acb)
+                                 : id.matches_one_of_tag(ab, ba);
+    VDISPATCH_REORDER(
+            itag != format_tag::undef, VERBOSE_UNSUPPORTED_TAG_S, "src");
+    src_n_major_ = utils::one_of(itag, ab, abc);
+
+    // The full blocks are copied by bytes, so each block must start at a
+    // byte boundary in src and in dst.
+    bool byte_aligned = id.offset0() % 2 == 0 && od.offset0() % 2 == 0;
+    for (int d = 0; d < ndims; d++)
+        byte_aligned = byte_aligned
+                && (id.strides()[d] == 1 || id.strides()[d] % 2 == 0)
+                && od.blocking_desc().strides[d] % 2 == 0;
+    VDISPATCH_REORDER(byte_aligned, VERBOSE_UNSUPPORTED_MEM_STRIDE);
+
+    return status::success;
+}
+
+status_t brgemm_matmul_int4_reorder_t::execute(const exec_ctx_t &ctx) const {
+    const auto src = CTX_IN_MEM(const uint8_t *, DNNL_ARG_FROM);
+    auto dst = CTX_OUT_MEM(uint8_t *, DNNL_ARG_TO);
+    const memory_desc_wrapper id(pd()->src_md()), od(pd()->dst_md());
+
+    const int ndims = id.ndims();
+    const bool is_3d = ndims == 3;
+    const dim_t batch = is_3d ? id.dims()[0] : 1;
+    const dim_t K = id.dims()[ndims - 2];
+    const dim_t N = id.dims()[ndims - 1];
+    const dim_t s_k = id.strides()[ndims - 2];
+    const dim_t s_n = id.strides()[ndims - 1];
+
+    // Inside a block the element (k, n) is at
+    // (k / vnni * n_blk + n) * vnni + k % vnni, two elements per byte, the
+    // even one in the low nibble.
+    constexpr int k_blk = pd_t::k_blk, vnni = 4, vnni_bytes = vnni / 2;
+    const int n_blk = pd()->n_blk_;
+    const dim_t KB = utils::div_up(K, k_blk);
+    const dim_t NB = utils::div_up(N, n_blk);
+
+    // Offsets are in elements; dst takes block indices. The lambdas capture
+    // by value: an asynchronous threadpool may run them after return.
+    const auto src_off = [=](dim_t b, dim_t k, dim_t n) {
+        return is_3d ? id.blk_off(b, k, n) : id.blk_off(k, n);
+    };
+    const auto dst_off = [=](dim_t b, dim_t kb, dim_t nb) {
+        return is_3d ? od.blk_off(b, kb, nb) : od.blk_off(kb, nb);
+    };
+    const auto src_nibble = [=](dim_t off) -> uint8_t {
+        return (src[off / 2] >> (4 * (off % 2))) & 0xF;
+    };
+
+    const bool src_n_major = pd()->src_n_major_;
+    const auto reorder_block = [=](dim_t b, dim_t kb, dim_t nb) {
+        const dim_t k = kb * k_blk, n = nb * n_blk;
+        const dim_t s0 = src_off(b, k, n);
+        uint8_t *d = dst + dst_off(b, kb, nb) / 2;
+        const auto d_byte = [=](int kk, int i) {
+            return (kk / vnni * n_blk + i) * vnni_bytes + kk % vnni / 2;
+        };
+
+        if (k + k_blk <= K && n + n_blk <= N) {
+            const uint8_t *s = src + s0 / 2;
+            if (src_n_major) {
+                // Join the nibbles of two src rows into one byte per column,
+                // 16 columns (8 bytes of a row) at a time.
+                for (int kk = 0; kk < k_blk; kk += 2)
+                    for (int i0 = 0; i0 < n_blk; i0 += 16) {
+                        uint64_t r0, r1;
+                        std::memcpy(&r0, s + (kk * s_k + i0) / 2, sizeof(r0));
+                        std::memcpy(
+                                &r1, s + ((kk + 1) * s_k + i0) / 2, sizeof(r1));
+                        for (int i = 0; i < 16; i++)
+                            d[d_byte(kk, i0 + i)] = static_cast<uint8_t>(
+                                    ((r0 >> (4 * i)) & 0xF)
+                                    | (((r1 >> (4 * i)) & 0xF) << 4));
+                    }
+            } else {
+                // The vnni K values of a column are already 2 bytes in a row.
+                for (int i = 0; i < n_blk; i++)
+                    for (int kk = 0; kk < k_blk; kk += vnni)
+                        std::memcpy(d + d_byte(kk, i), s + (i * s_n + kk) / 2,
+                                vnni_bytes);
+            }
+            return;
+        }
+
+        // Tail block: elements out of K or N are zero padding.
+        const auto get = [&](int kk, int i) -> uint8_t {
+            if (k + kk >= K || n + i >= N) return 0;
+            return src_nibble(s0 + kk * s_k + i * s_n);
+        };
+        for (int i = 0; i < n_blk; i++)
+            for (int kk = 0; kk < k_blk; kk += 2)
+                d[d_byte(kk, i)] = static_cast<uint8_t>(
+                        get(kk, i) | (get(kk + 1, i) << 4));
+    };
+
+    // Keep the contiguous src dimension in the inner loop.
+    if (src_n_major)
+        parallel_nd(batch, KB, NB, reorder_block);
+    else
+        parallel_nd(batch, NB, KB,
+                [=](dim_t b, dim_t nb, dim_t kb) { reorder_block(b, kb, nb); });
+
     return status::success;
 }
 

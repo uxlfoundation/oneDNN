@@ -32,6 +32,9 @@
 #include "cpu/gemm/f32/ref_gemm_f32.hpp"
 #include "cpu/gemm/s8x8s32/ref_gemm_s8x8s32.hpp"
 #include "cpu/gemm/s8x8s32/simple_gemm_s8s8s32.hpp"
+#if DNNL_AARCH64 && DNNL_AARCH64_USE_KAI
+#include "cpu/aarch64/kai_sgemm.hpp"
+#endif
 
 #if DNNL_X64
 #include "cpu/x64/cpu_isa_traits.hpp"
@@ -156,6 +159,14 @@ dnnl_status_t extended_sgemm(const char *transa, const char *transb,
     if (mayiuse(v))
         return rvv_gemm_f32(transa, transb, M, N, K, alpha, A, lda, B, ldb,
                 beta, C, ldc, bias);
+#endif
+
+#if DNNL_AARCH64 && DNNL_AARCH64_USE_KAI
+    {
+        auto status = aarch64::kai_sgemm(transa, transb, *M, *N, *K, *alpha, A,
+                *lda, B, *ldb, *beta, C, *ldc, bias);
+        if (status != status::unimplemented) return status;
+    }
 #endif
 
     return ref_gemm<float>(

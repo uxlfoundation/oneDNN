@@ -98,7 +98,7 @@ ZeInfo::View ZeInfo::kernel(const std::string &name) {
         auto kernelName = kernel.get<std::string>("name");
         if (kernelName && *kernelName == name) return kernel;
     }
-    throw std::runtime_error(".ze_info has no kernel " + name);
+    unexpected(".ze_info has no kernel " + name);
 }
 
 const std::string *ZeInfo::find(const std::string &path) const {
@@ -116,7 +116,7 @@ void ZeInfo::assign(const std::string &path, const std::string &raw) {
     if (it != index.end()) {
         auto &line = lines[it->second];
         if (containers.count(path) || lists.count(path))
-            throw std::runtime_error(".ze_info " + path + " is not a value");
+            unexpected(".ze_info " + path + " is not a value");
         if (line.raw == raw) return;
         line.text = line.text.substr(0, line.valueStart) + raw;
         line.raw = raw;
@@ -129,7 +129,7 @@ void ZeInfo::assign(const std::string &path, const std::string &raw) {
     auto key = path.substr(dot + 1);
     auto container = containers.find(parent);
     if (container == containers.end() || key.empty())
-        throw std::runtime_error(".ze_info has no "
+        unexpected(".ze_info has no "
                 + (parent.empty() ? std::string("document") : parent)
                 + " to add " + key + " to");
 

@@ -93,7 +93,7 @@ public:
 #ifdef GPU_ABORT_ON_ERROR
         std::abort();
 #else
-        throw std::runtime_error(out_.str());
+        throw unexpected_exception(out_.str());
 #endif
     }
 

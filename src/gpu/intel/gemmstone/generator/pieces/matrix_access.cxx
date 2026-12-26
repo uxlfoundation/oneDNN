@@ -135,7 +135,7 @@ void Generator<hw>::loadMatrixBlock(const Register &dest, const RegisterBlock &b
             load(mod, dest, spec, astrategy.base, getAddress(addr, block, astrategy));
             break;
         }
-        default: stub();
+        default: unexpected("Unexpected access type in LSC load dispatch.");
     } else if (block.descAssigned)
         send(mod, static_cast<SharedFunction>(block.sfid), dest, addr, null, block.sfid, a0[0]);
     else switch (block.implAccessType(atype, astrategy)) {
@@ -245,7 +245,7 @@ void Generator<hw>::storeMatrixBlock(const GRF &src, const RegisterBlock &block,
             store(mod, spec, astrategy.base, getAddress(addr, block, astrategy), src);
             break;
         }
-        default: stub();
+        default: unexpected("Unexpected access type in LSC store dispatch.");
     } else switch (block.implAccessType(atype, astrategy)) {
         case AccessType::ChannelScattered: {
             static const ChannelMask cmasks[4] = {ChannelMask::r, ChannelMask::rg, ChannelMask::rgb, ChannelMask::rgba};
@@ -732,7 +732,7 @@ static DataSpecLSC getDataSpecLSC(AccessType access, const RegisterBlock &block)
             if (block.ebytes == 8) return D64(block.count) | T;
             if (block.ebytes == 4) return D32(block.count) | T;
             hw_unsupported();
-        default: stub();
+        default: unexpected("Unexpected access type for LSC data specification.");
     }
 }
 

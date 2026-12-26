@@ -75,7 +75,7 @@ static hw_t get_default_hardware(ngen::ProductFamily family) {
                             | hw::attr_t::atomic_fp64);
         default: break;
     }
-    throw std::runtime_error("Unknown GPU product.");
+    unexpected("Unknown GPU product.");
 }
 
 hw_t::hw_t(const ngen::ProductFamily &family)
@@ -91,8 +91,7 @@ bool hw_t::operator==(const hw_t &other) const {
 }
 
 const ngen::Product &hw_t::product() const {
-    if (!product_)
-        throw std::runtime_error("Product information not available.");
+    if (!product_) unexpected("Product information not available.");
     return *product_;
 }
 

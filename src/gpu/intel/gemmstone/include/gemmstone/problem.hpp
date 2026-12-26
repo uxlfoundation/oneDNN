@@ -68,7 +68,7 @@ inline MatrixLayout charLayout(char c) {
         case 'T': return MatrixLayout::T;
         case '?': return MatrixLayout::N; // Either N/T; used for fused GEMM.
         default:
-            throw std::runtime_error("Unknown matrix layout requested.");
+            unexpected("Unknown matrix layout requested.");
     }
 }
 
@@ -126,7 +126,7 @@ public:
     template <typename U> bool operator!=(U value_) const   { return !operator==(value_); }
 
     operator int() const {
-        if (!fixed()) throw std::runtime_error("Scalar is not fixed.");
+        if (!fixed()) unexpected("Scalar is not fixed.");
         return value;
     }
     operator double() const { return int(*this); }

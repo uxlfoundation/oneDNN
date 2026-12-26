@@ -302,7 +302,8 @@ void Generator<hw>::divMod(const Subregister &qot, const Subregister &rem,
                            const Subregister &num, const Subregister &denom,
                            const GEMMStrategy &strategy, CommonState &state, bool large)
 {
-    if (qot.getType() != DataType::ud || rem.getType() != DataType::ud) stub();
+    if (qot.getType() != DataType::ud || rem.getType() != DataType::ud)
+        unexpected("Quotient and remainder must be unsigned dword registers.");
 
     auto numFP = state.ra.alloc_sub<float>();
     auto denomFP = state.ra.alloc_sub<float>();

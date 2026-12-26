@@ -90,7 +90,7 @@ int typeSize(StructuredType::Type type) {
         case StructuredType::hf8:
         case StructuredType::f8_e8m0:
         case StructuredType::f4_e2m1: return 1;
-        default: throw std::runtime_error("Unknown type");
+        default: unexpected("Unknown type");
     }
 }
 
@@ -99,7 +99,7 @@ int typeSize(StructuredType stype) {
         case StructuredType::GlobalPointer: return 8;
         case StructuredType::LocalPointer: return 4;
         case StructuredType::Scalar: return typeSize(stype.type);
-        default: throw std::runtime_error("Unexpected format");
+        default: unexpected("Unexpected format");
     }
 }
 
@@ -122,7 +122,7 @@ const char *typeName(
             case StructuredType::hf8: return "hf8";
             case StructuredType::f8_e8m0: return "e8m0";
             case StructuredType::f4_e2m1: return "e2m1";
-            default: throw std::runtime_error("Unknown type");
+            default: unexpected("Unknown type");
         }
     else
         switch (type) {
@@ -182,8 +182,8 @@ std::string typeName(StructuredType stype, HostLanguage language,
 
             return name;
         }
-        default: throw std::runtime_error("Unknown format");
     }
+    unexpected("Unknown format");
 }
 
 template <typename ProtocolT, typename ActualT>
@@ -197,14 +197,14 @@ std::vector<const ActualT *> matchProtocol(
         for (auto &item : list) {
             if (item.name == plist[i].name) {
                 if (result[i])
-                    throw std::runtime_error(
+                    unexpected(
                             "Microkernel has a duplicate argument/setting: "
                             + item.name);
                 result[i] = &item;
             }
         }
         if (!result[i])
-            throw std::runtime_error(
+            unexpected(
                     std::string("Microkernel missing a required "
                                 "argument/setting for its protocol: ")
                     + plist[i].name);
@@ -237,7 +237,7 @@ std::string generateShim(const Package &package, HostLanguage language,
             stypes[i].type = args[i]->actualType;
         else if (args[i]->actualType != StructuredType::any
                 && stypes[i].type != args[i]->actualType)
-            throw std::runtime_error(
+            unexpected(
                     "Microkernel argument type does not match its protocol");
     }
 
@@ -257,7 +257,7 @@ std::string generateShim(const Package &package, HostLanguage language,
     };
 
     if (options.subgroupSize == 0 && isSIMT(language))
-        throw std::runtime_error("Subgroup size must be specified.");
+        unexpected("Subgroup size must be specified.");
 
     /* OpenCL C: Round up tensor structures and generate type definitions for them */
     if (language == HostLanguage::OpenCL_C) {
@@ -417,7 +417,7 @@ std::string generateShim(const Package &package, HostLanguage language,
                 auto &range = args[i]->location[rangeIdx];
                 uint32_t noffset = rangeOffset + blockBytes;
                 if (range.blen < noffset)
-                    throw std::runtime_error(
+                    unexpected(
                             "Tensor block not contiguous in registers");
 
                 varg.location.boffset = range.boffset + rangeOffset;
@@ -438,11 +438,11 @@ std::string generateShim(const Package &package, HostLanguage language,
                 bool bdone = (iblock + 1 >= args[i]->sizes.blocks());
                 bool rdone = (rangeIdx >= int(args[i]->location.size()));
                 if (rdone && !bdone)
-                    throw std::runtime_error(
+                    unexpected(
                             "Not enough registers allocated for declared "
                             "tensor size");
                 else if (bdone && !rdone)
-                    throw std::runtime_error(
+                    unexpected(
                             "Too many registers allocated for declared tensor "
                             "size");
             }
@@ -450,15 +450,15 @@ std::string generateShim(const Package &package, HostLanguage language,
             /* Scalars are uniform, but IGC accepts only "=rw" (per-lane)
                output constraints. */
             if (pargs[i].out())
-                throw std::runtime_error(
+                unexpected(
                         "Microkernel scalar output arguments are not "
                         "supported");
             if (args[i]->location.size() != 1)
-                throw std::runtime_error(
+                unexpected(
                         "Microkernel scalar argument is not contiguous in "
                         "registers");
             if (int(args[i]->location[0].blen) != typeSize(pargs[i].stype))
-                throw std::runtime_error(
+                unexpected(
                         "Microkernel argument does not have expected size");
             varg.location = args[i]->location[0];
             varg.uniform = true;
@@ -485,7 +485,7 @@ std::string generateShim(const Package &package, HostLanguage language,
 
         /* Check that arg can be covered by a vISA variable */
         if (goffset != 0 && int(goffset + range.blen) > gwidth)
-            throw std::runtime_error(
+            unexpected(
                     "Microkernel tensor argument misaligned in registers");
 
         if (vargs[i].copy) {
@@ -522,8 +522,8 @@ std::string generateShim(const Package &package, HostLanguage language,
             case Argument: return '%' + std::to_string(i);
             case Copy: return copyNames[i];
             case Null: return std::string("V0");
-            default: throw std::runtime_error("Invalid argument class");
         }
+        unexpected("Invalid argument class");
     };
 
     auto copyArg = [&](int i, CopyArgType from, CopyArgType to) {
@@ -576,7 +576,7 @@ std::string generateShim(const Package &package, HostLanguage language,
     std::vector<clobber_t> clobbers;
 
     if (package.clobbers.empty())
-        throw std::runtime_error(
+        unexpected(
                 "Microkernel does not define any clobber regions");
 
     auto vargIter = vargClobbers.begin();
@@ -712,7 +712,7 @@ std::string generateShim(const Package &package, HostLanguage language,
     if (package.barrierCount > 1) {
         // Named barriers -- TBD.
         // .kernel_attr NBarrierCnt=<...>
-        throw std::runtime_error("Named barriers not yet implemented");
+        unexpected("Named barriers not yet implemented");
     }
 
     /* Mark end of patch region */

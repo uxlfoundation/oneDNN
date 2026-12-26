@@ -23,6 +23,7 @@
 #include <string>
 
 #include "gemmstone/microkernel/protocol.hpp"
+#include "internal/utils.hpp"
 
 GEMMSTONE_NAMESPACE_START
 namespace microkernel {
@@ -114,7 +115,7 @@ struct Package {
         for (auto &setting : settings)
             if (setting.name == name) return setting.value;
 
-        throw std::runtime_error(
+        unexpected(
                 std::string("Microkernel package does not provide requested setting: ")
                                  + name);
     }

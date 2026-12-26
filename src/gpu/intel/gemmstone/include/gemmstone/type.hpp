@@ -180,7 +180,7 @@ public:
         // the actual reference table is smaller and no type should
         // normally reference outside it
         if (index >= 64) {
-            stub("Invalid ngen reference encoding in type ID");
+            unexpected("Invalid ngen reference encoding in type ID.");
         }
         return table[index];
     }

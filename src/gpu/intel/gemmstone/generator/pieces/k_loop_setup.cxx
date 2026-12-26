@@ -607,23 +607,22 @@ void Generator<hw>::gemmCalcKSLMA(const GEMMProblem &problem, const GEMMStrategy
             kgran = strategy.unrollKSLM;
             kdiv = 1;
             krep = strategy.wg[LoopN];
-            break;
+            return gemmCalcKSLM(state.kSLMA, state.lidN, kgran, kdiv, krep, problem, strategy, state, kBase);
         case CoopSplit::Linear:
             kgran = std::max<int>(state.Ai.crosspack, state.Ai.tileC);
             kdiv = strategy.unrollKSLM / kgran;
             krep = strategy.wg[LoopN] / kdiv;
             if (krep > 0)
-                break;
+                return gemmCalcKSLM(state.kSLMA, state.lidN, kgran, kdiv, krep, problem, strategy, state, kBase);
             /* fall through: only split in k dimension */
         case CoopSplit::K:
         case CoopSplit::FullK:
             kgran = state.ka_slm;
             kdiv = strategy.wg[LoopN];
             krep = 1;
-            break;
-        default: stub();
+            return gemmCalcKSLM(state.kSLMA, state.lidN, kgran, kdiv, krep, problem, strategy, state, kBase);
     }
-    gemmCalcKSLM(state.kSLMA, state.lidN, kgran, kdiv, krep, problem, strategy, state, kBase);
+    unexpected("Invalid cooperative split mode for K SLM mapping.");
 }
 
 template <HW hw>
@@ -635,23 +634,22 @@ void Generator<hw>::gemmCalcKSLMB(const GEMMProblem &problem, const GEMMStrategy
             kgran = strategy.unrollKSLM;
             kdiv = 1;
             krep = strategy.wg[LoopM];
-            break;
+            return gemmCalcKSLM(state.kSLMB, state.lidM, kgran, kdiv, krep, problem, strategy, state, kBase);
         case CoopSplit::Linear:
             kgran = std::max<int>(state.Bi.crosspack, state.Bi.tileR);
             kdiv = strategy.unrollKSLM / kgran;
             krep = strategy.wg[LoopM] / kdiv;
             if (krep > 0)
-                break;
+                return gemmCalcKSLM(state.kSLMB, state.lidM, kgran, kdiv, krep, problem, strategy, state, kBase);
             /* fall through: only split in k dimension */
         case CoopSplit::K:
         case CoopSplit::FullK:
             kgran = state.kb_slm;
             kdiv = strategy.wg[LoopM];
             krep = 1;
-            break;
-        default: stub();
+            return gemmCalcKSLM(state.kSLMB, state.lidM, kgran, kdiv, krep, problem, strategy, state, kBase);
     }
-    gemmCalcKSLM(state.kSLMB, state.lidM, kgran, kdiv, krep, problem, strategy, state, kBase);
+    unexpected("Invalid cooperative split mode for K SLM mapping.");
 }
 
 // Calculate barrier count for a k loop.

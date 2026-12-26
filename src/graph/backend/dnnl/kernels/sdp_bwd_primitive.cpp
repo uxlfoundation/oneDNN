@@ -86,7 +86,6 @@ status_t sdp_bwd_primitive_kernel_t::compile_impl(
     pipeline.reset_visualize_arg(true, false);
     BACKEND_DNNL_ADD_PASS(pipeline, infer_shape);
     BACKEND_DNNL_ADD_PASS(pipeline, fuse_sdpa_bwd);
-    BACKEND_DNNL_ADD_PASS(pipeline, insert_permute_for_sdpa_bwd);
     BACKEND_DNNL_ADD_PASS(pipeline, insert_reshape_for_sdpa_bwd);
     BACKEND_DNNL_ADD_PASS(pipeline, layout_propagation);
 

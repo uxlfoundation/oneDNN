@@ -494,35 +494,6 @@ status_t insert_permute_for_matmul(std::shared_ptr<subgraph_t> &sg) {
     return infer_shape(sg);
 }
 
-status_t insert_permute_for_sdpa_bwd(std::shared_ptr<subgraph_t> &sg) {
-    subgraph_rewriter_t rewriter(sg);
-
-    for (auto &cur_op : sg->get_ops()) {
-        if (cur_op->get_kind() != op_kind::_sdpa_bwd) continue;
-
-        for (size_t i = 0; i <= 2; ++i) {
-            // check if Q,K,V has permute op in front of sdpa_bwd, if yes,
-            // inserting permute for corresponding dQ, dK, dV to keep the
-            // consistency of data layout
-            if (!cur_op->get_input_value(i)->has_producer()
-                    || cur_op->get_input_value(i)->get_producer().get_kind()
-                            != op_kind::_permute)
-                continue;
-            op_t &input_permute_op = cur_op->get_input_value(i)->get_producer();
-            auto perm = input_permute_op.get_attr<std::vector<int64_t>>(
-                    op_attr::permutation);
-            op_ptr output_permute_op
-                    = std::make_shared<op_t>(op_kind::_permute);
-            output_permute_op->set_attr<std::vector<int64_t>>(
-                    op_attr::permutation, perm);
-            rewriter.insert_op_after(output_permute_op, cur_op, i);
-        }
-    }
-
-    rewriter.run();
-    return infer_shape(sg);
-}
-
 status_t insert_reshape_for_ndx2d_matmul(std::shared_ptr<subgraph_t> &sg) {
     using ltw = logical_tensor_wrapper_t;
     subgraph_rewriter_t rewriter(sg);

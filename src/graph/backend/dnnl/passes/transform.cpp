@@ -5111,13 +5111,17 @@ status_t fuse_sdpa_bwd(std::shared_ptr<subgraph_t> &sg) {
             continue;
         }
 
-        // get permute before matmul_vt_do
+        auto vt_val = matmul_vt_do->get_input_value(1);
+        const auto vt = vt_val->get_logical_tensor();
+        if (vt.ndims < 2) return status::unimplemented;
+        const auto v_perm = get_last_two_dims_permutation(vt.ndims);
         op_ptr permute_v = nullptr;
-        if (matmul_vt_do->get_input_value(1)->has_producer()) {
-            permute_v = matmul_vt_do->get_input_value(1)
-                                ->get_producer()
-                                .shared_from_this();
-            if (permute_v->get_kind() != op_kind::_permute) continue;
+        if (vt_val->has_producer()) {
+            permute_v = vt_val->get_producer().shared_from_this();
+            if (permute_v->get_kind() != op_kind::_permute
+                    || permute_v->get_attr<dims>(op_attr::permutation)
+                            != v_perm)
+                return status::unimplemented;
         }
 
         // correction side (input 1): ReduceSum → o_do = Mul(O, dO)
@@ -5134,7 +5138,6 @@ status_t fuse_sdpa_bwd(std::shared_ptr<subgraph_t> &sg) {
 
         value_ptr O_val = o_do_op->get_input_value(0); // forward output O
         value_ptr dO_val = o_do_op->get_input_value(1); // diff_dst dO
-        value_ptr V_val = permute_v->get_input_value(0); // value tensor V
 
         // Step 4 – walk forward from softmax_bwd to find:
         //   [scale_post], [End/dMask], [tc_bwd], matmul_dq, permute + matmul_dk
@@ -5175,23 +5178,23 @@ status_t fuse_sdpa_bwd(std::shared_ptr<subgraph_t> &sg) {
 
         if (!matmul_dq || !matmul_dk) continue;
 
-        // Detect and handle the permute of K that feeds matmul_dq input 1
-        // (matmul_dq computes dS * permute(K), where permute transposes K)
-        op_ptr permute_k = nullptr;
-        {
-            auto dq_in1 = matmul_dq->get_input_value(1);
-            if (dq_in1->has_producer()) {
-                auto prod = dq_in1->get_producer().shared_from_this();
-                if (prod->get_kind() == op_kind::_permute) permute_k = prod;
-            }
-        }
+        auto Qv = matmul_qk->get_input_value(0);
+        auto Kv = matmul_qk->get_input_value(1);
+        auto dk_q = matmul_dk->get_input_value(1);
+        auto dq_k = matmul_dq->get_input_value(1);
+        const auto ndims = Kv->get_logical_tensor().ndims;
+        if (ndims != 4 && ndims != 5) return status::unimplemented;
+        const auto swap_axes = get_last_two_dims_permutation(ndims);
 
-        // Optional transpose_dk before matmul_dk
+        // Optional transpose_dk after matmul_dk
         op_ptr transpose_dk = nullptr;
         {
             auto next = sole_consumer(matmul_dk);
-            if (next && next->get_kind() == op_kind::_transpose)
+            if (next && next->get_kind() == op_kind::_transpose) {
+                if (next->get_attr<dims>(op_attr::order) != swap_axes)
+                    return status::unimplemented;
                 transpose_dk = next;
+            }
         }
 
         // Optional reduce after matmul_dk (e.g., GQA dK accumulation)
@@ -5240,20 +5243,31 @@ status_t fuse_sdpa_bwd(std::shared_ptr<subgraph_t> &sg) {
 
         // Connect inputs
         // 0: Q
-        auto Qv = matmul_qk->get_input_value(0);
         Qv->remove_consumer(*matmul_qk, 0);
-        Qv->remove_consumer(*matmul_dk, 1);
+        dk_q->remove_consumer(*matmul_dk, 1);
         bwd_op->connect_input(0, Qv);
 
         // 1: K (original transposed key from matmul_qk)
-        auto Kv = matmul_qk->get_input_value(1);
         Kv->remove_consumer(*matmul_qk, 1);
-        if (permute_k) { Kv->remove_consumer(*permute_k, 0); }
+        dq_k->remove_consumer(*matmul_dq, 1);
         bwd_op->connect_input(1, Kv);
 
         // 2: V
-        V_val->remove_consumer(*permute_v, 0);
-        bwd_op->connect_input(2, V_val);
+        vt_val->remove_consumer(*matmul_vt_do, 1);
+        if (permute_v) {
+            auto V_val = permute_v->get_input_value(0);
+            V_val->remove_consumer(*permute_v, 0);
+            bwd_op->connect_input(2, V_val);
+        } else {
+            bwd_op->connect_input(2, vt_val);
+            auto permute = std::make_shared<op_t>(op_kind::_permute);
+            permute->set_attr<std::vector<int64_t>>(
+                    op_attr::permutation, v_perm);
+            rewriter.insert_op_before(permute, bwd_op, 2);
+            auto v_dims = logical_tensor_wrapper_t(vt).vdims();
+            std::iter_swap(v_dims.end() - 1, v_dims.end() - 2);
+            permute->get_output_value(0)->set_dims(v_dims);
+        }
 
         // 3: O (forward output / dst)
         O_val->remove_consumer(*o_do_op, 0);
@@ -5265,6 +5279,8 @@ status_t fuse_sdpa_bwd(std::shared_ptr<subgraph_t> &sg) {
 
         // 5: dO (diff_dst); shared across matmul_dv, matmul_v_do, o_do
         dO_val->remove_consumer(*o_do_op, 1);
+        matmul_dv->get_input_value(1)->remove_consumer(*matmul_dv, 1);
+        matmul_vt_do->get_input_value(0)->remove_consumer(*matmul_vt_do, 0);
         bwd_op->connect_input(5, dO_val);
 
         size_t in_idx = 6;
@@ -5309,6 +5325,11 @@ status_t fuse_sdpa_bwd(std::shared_ptr<subgraph_t> &sg) {
                                 : matmul_dk->get_output_value(0);
         dK_val->set_producer(*bwd_op);
         bwd_op->connect_output(1, dK_val);
+        if (!transpose_dk) {
+            auto permute = std::make_shared<op_t>(op_kind::_permute);
+            permute->set_attr<dims>(op_attr::permutation, swap_axes);
+            rewriter.insert_op_after(permute, bwd_op, 1);
+        }
 
         // 2: dV (possibly through optional reduce)
         auto dV_val = reduce_dv ? reduce_dv->get_output_value(0)
@@ -5330,20 +5351,27 @@ status_t fuse_sdpa_bwd(std::shared_ptr<subgraph_t> &sg) {
         }
 
         // Remove all pattern ops
-        std::vector<op_ptr> to_remove
-                = {matmul_qk, sub_op, exp_op, matmul_dv, matmul_vt_do, o_do_op,
-                        correction_op, dp_corrected_op, softmax_bwd, matmul_dq,
-                        matmul_dk, permute_p, permute_ds, permute_v};
+        std::vector<op_ptr> to_remove = {matmul_qk, sub_op, exp_op, matmul_dv,
+                matmul_vt_do, o_do_op, correction_op, dp_corrected_op,
+                softmax_bwd, matmul_dq, matmul_dk, permute_p, permute_ds};
         for (auto *opt : {&scale_pre, &mask_op, &dropout_fwd, &tc_fwd,
                      &dropout_bwd, &scale_post, &end_op, &tc_bwd, &reduce_dv,
-                     &reduce_dk, &permute_k, &transpose_dk})
+                     &reduce_dk, &permute_v, &transpose_dk})
             if (*opt) to_remove.push_back(*opt);
+
+        for (const auto &val : {dk_q, dq_k}) {
+            if (!val->has_producer() || !val->get_consumers().empty()) continue;
+            auto &permute = val->get_producer();
+            if (permute.get_kind() != op_kind::_permute) continue;
+            permute.get_input_value(0)->remove_consumer(permute, 0);
+            rewriter.to_remove(permute.shared_from_this());
+        }
 
         for (auto &op : to_remove)
             rewriter.to_remove(op);
         rewriter.to_insert(bwd_op);
         rewriter.run();
-        return status::success;
+        return infer_shape(sg);
     }
 
     return status::success;

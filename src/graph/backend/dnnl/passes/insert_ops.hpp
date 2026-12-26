@@ -68,9 +68,6 @@ status_t insert_reshape_for_sdpa(std::shared_ptr<subgraph_t> &sg);
 /// 2) reshape diff_query/diff_key/diff_value from 4D to 5D
 status_t insert_reshape_for_sdpa_bwd(std::shared_ptr<subgraph_t> &sg);
 
-/// Insert permute for dQ,dK,dV based on whether Q,K,V are permuted or not.
-status_t insert_permute_for_sdpa_bwd(std::shared_ptr<subgraph_t> &sg);
-
 // Insert an unsqueeze-squeeze pair for matmul
 //
 // The usage of unsqueeze op:

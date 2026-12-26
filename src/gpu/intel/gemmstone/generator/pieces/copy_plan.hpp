@@ -71,6 +71,9 @@ struct CopyOperand
 
     int byteStride() const { return stride * getBytes(type); }
 
+    CopyOperand &advance(ngen::HW hw, int elems = 1);
+    CopyOperand sub(ngen::HW hw, int offset, int stride = 1) const;
+
     ngen::RegData ngen() const;
     ngen::Immediate ngenImmediate() const;
     ngen::FlagRegister ngenFlag() const;
@@ -136,7 +139,7 @@ struct CopyInstruction
     bool atomic = false, sat = false;
     CopyRange range;
 
-    void invalidate()       { simd = 0; }
+    void invalidate()       { simd = 0; range = {}; }
     bool isInvalid()  const { return (simd == 0); }
 
     operator bool() const { return !isInvalid(); }
@@ -163,7 +166,7 @@ struct CopyTemporary
 
     int bytes = 0, offset = 0;
     bool flag = false;
-    uint16_t phaseMin = 0xFFFF;
+    uint16_t phaseMin = 0xFFFF, phaseMax = 0;
     int assignment = -1;
     CopyRange range;
 
@@ -176,6 +179,7 @@ protected:
     void usedBy(const CopyInstruction &i) {
         range |= i.range;
         phaseMin = std::min(phaseMin, i.phase);
+        phaseMax = std::max(phaseMax, i.phase);
     }
 
 private:
@@ -230,6 +234,8 @@ public:
     CopyInstruction &appendDestructiveMov(int simd, const CopyOperand &dst, const CopyOperand &src0, bool overwriteStride = false);
     CopyInstruction &appendDestructiveMov(int simd, ngen::InstructionModifier mod, const CopyOperand &dst, const CopyOperand &src0, bool overwriteStride = false);
 
+    CopyOperand newTemp(ngen::DataType type, int elems, int stride, int offset = 0);
+
     void transform();
     void materializeTemps(const GRFAllocator &grfAllocator, const FlagAllocator &flagAllocator);
 
@@ -259,7 +265,6 @@ protected:
         PhaseOnly, Register, SourceOrder
     };
 
-    CopyOperand newTemp(ngen::DataType type, int elems, int stride, int offset = 0);
     CopyOperand newFlag(int bits = 16);
 
     CopyOperand getResource(CopyResource::Kind kind);
@@ -278,7 +283,7 @@ protected:
     void repositionDst(CopyInstruction &i, int stride, int offset);
 
     void checkNoSubbytes();
-    bool trySwapRanges(const CopyRange &range, int start);
+    bool tryMoveRange(CopyRange range, int start);
 
     void distributePhases();
     void split2DRegions();

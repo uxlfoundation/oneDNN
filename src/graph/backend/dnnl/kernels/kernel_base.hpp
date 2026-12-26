@@ -49,6 +49,9 @@ class dnnl_partition_impl_t;
 struct kernel_base_t {
     virtual ~kernel_base_t() = default;
 
+    // Kernels use the throwing C++ API internally, while compilation reports
+    // errors through the status, so that a dispatcher can try the next kernel
+    // in its chain.
     status_t compile(const dnnl_partition_impl_t *part, engine_t *aengine,
             const std::vector<logical_tensor_t> &inputs,
             const std::vector<logical_tensor_t> &outputs);

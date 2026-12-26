@@ -58,13 +58,15 @@ status_t sdp_decomp_kernel_t<quantized, dt>::compile_impl(
 
     p_engine_ = make_dnnl_engine(*eng);
 
-    // get subgraph from the deep copied partition
-    subgraph_ = std::make_shared<subgraph_t>(
-            part->get_ops(), p_engine_, part->get_attr(), false, true);
+    // Passes rewrite ops in place and may fail midway, so they run on a copy
+    // to hand the next kernel in the dispatch chain an intact partition.
+    subgraph_
+            = std::make_shared<subgraph_t>(graph_t::deep_copy(part->get_ops()),
+                    p_engine_, part->get_attr(), false, true);
     BACKEND_DNNL_CHECK(set_given_inputs_outputs(subgraph_, inputs, outputs));
 
     // Check if it's supported by decomposition kernel
-    if (!sdp_cfg_.initial_check(subgraph_, inputs, outputs))
+    if (!sdp_cfg_.initial_check(subgraph_, inputs, outputs, quantized))
         return status::unimplemented;
 
     subgraph_visualizer_t vis(part->id(), [this](const value_t *val) {
@@ -106,24 +108,25 @@ status_t sdp_decomp_kernel_t<quantized, dt>::compile_impl(
     // Run the added passes
     BACKEND_DNNL_CHECK(pipeline.run(subgraph_));
 
-    // fill information for inputs logical tensors
-    for (size_t i = 0; i < inputs.size(); i++) {
-        auto &in = const_cast<logical_tensor_t &>(inputs[i]);
-        in = subgraph_->ins_[i];
-    }
-
-    // fill information for outputs logical tensors
-    for (size_t i = 0; i < outputs.size(); i++) {
-        auto &out = const_cast<logical_tensor_t &>(outputs[i]);
-        out = subgraph_->outs_[i];
-    }
-
     resource_ctor_
             = [this]() { return std::make_shared<sdp_args_set_t>(this); };
 
     // Initialize and construct kernel params
-    return sdp_cfg_.construct_params<quantized, dt>(
-            subgraph_, sdp_registry_, p_engine_, inputs);
+    const status_t st = sdp_cfg_.construct_params<quantized, dt>(
+            subgraph_, sdp_registry_, p_engine_, subgraph_->ins_);
+    CHECK(st);
+
+    // The given logical tensors are shared with the next kernel in the
+    // dispatch chain, so they are updated only once compilation succeeds.
+    for (size_t i = 0; i < inputs.size(); i++) {
+        auto &in = const_cast<logical_tensor_t &>(inputs[i]);
+        in = subgraph_->ins_[i];
+    }
+    for (size_t i = 0; i < outputs.size(); i++) {
+        auto &out = const_cast<logical_tensor_t &>(outputs[i]);
+        out = subgraph_->outs_[i];
+    }
+    return status::success;
 #endif
 }
 

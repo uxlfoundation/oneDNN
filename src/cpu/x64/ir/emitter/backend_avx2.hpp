@@ -102,10 +102,10 @@ struct avx2_backend_t {
         else { JIT_ASSERT(!"vstore_scalar: dtype not implemented"); }
     }
 
-    // Load one element and replicate it across `dst`. An s32, s8, or u8
-    // element is converted to f32.
+    // Broadcast one element, converting it to f32 if needed.
     void vload_bcast(int d, int base, dim_t disp, data_type_t mem_dt,
-            data_type_t reg_dt) {
+            data_type_t reg_dt, int group, int n) {
+        JIT_ASSERT(group == 1 && n == 1);
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
         if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vbroadcastss(Xbyak::Ymm(d), addr);
@@ -137,10 +137,12 @@ struct avx2_backend_t {
         else { JIT_ASSERT(!"vmul: dtype not implemented"); }
     }
 
-    // dst += a * b. The multiplicand dtype `src_dt` selects the instruction.
+    // dst += a * b. The operand types select the instruction.
     // f32 inputs use `vfmadd231ps`. The accumulator (dst) is always f32.
-    void vdot(int d, int a, int b, data_type_t src_dt) {
-        if (src_dt == data_type::f32)
+    void vdot(int d, int a, int b, data_type_t dst_dt, data_type_t a_dt,
+            data_type_t b_dt) {
+        using namespace data_type;
+        if (dst_dt == f32 && a_dt == f32 && b_dt == f32)
             gen().vfmadd231ps(Xbyak::Ymm(d), Xbyak::Ymm(a), Xbyak::Ymm(b));
         else {
             // Only f32 is supported on AVX2 today.
@@ -200,17 +202,15 @@ struct avx2_backend_t {
         gen().vmovups(Xbyak::Ymm(d), gen().ptr[gen().rip + lbl]);
     }
 
-    // Load the elements selected by `mask` and zero the rest of `dst`. There is
-    // no hinted form, as for `vload`.
+    // Each mask lane selects one f32 element.
+    // Inactive lanes read as zero.
     void vload_masked(int d, int base, dim_t disp, int mask, data_type_t mem_dt,
-            data_type_t reg_dt, mem_hint_t /*hint*/) {
+            data_type_t reg_dt, int group, mem_hint_t /*hint*/) {
+        JIT_ASSERT(group == 1);
         const auto addr = gen().ptr[Xbyak::Reg64(base) + (int)disp];
-
         if (mem_dt == data_type::f32 && reg_dt == data_type::f32) {
             gen().vmaskmovps(Xbyak::Ymm(d), Xbyak::Ymm(mask), addr);
         } else {
-            // vmaskmovps applies only to f32. Other precisions need a different
-            // mechanism here.
             JIT_ASSERT(!"vload_masked: dtype not implemented");
         }
     }

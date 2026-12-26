@@ -123,7 +123,7 @@ struct tmul_compute_path_t : public compute_path_t {
                             ir.vload(row_regs[r], buf_ptr_, off, dt_acc);
                         } else {
                             ir.vload_masked(row_regs[r], buf_ptr_, off,
-                                    ld_tail_mask, dt_acc);
+                                    ld_tail_mask, dt_acc, 1);
                         }
                     }
 

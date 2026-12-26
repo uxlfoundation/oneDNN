@@ -78,8 +78,8 @@ struct out_block_t {
 // How the product is computed. The caller chooses it when it creates the
 // descriptor, and the kernel never changes it.
 //
-//   vector - broadcasts one A element and multiply-adds it with B vectors into
-//            vector accumulators
+//   vector - broadcasts a K group of A and accumulates dot products with
+//            B vectors into vector accumulators
 //   tmul   - multiplies tiles of A and B into tile accumulators
 enum class compute_path_kind_t { vector, tmul };
 
@@ -133,6 +133,7 @@ struct blocking_conf_t {
 //   dt_a/dt_b                 - element data type of A and B in memory
 //   dt_acc                    - accumulation data type
 //   lda/ldb                   - leading dimensions of A and B, in elements
+//   wary_a_k_tail_read        - never read past K in any row of A
 //   vnni_granularity          - K elements of a column that B stores
 //                               together, 1 for a plain B
 //   batch_kind                - how a batch element gives the address of its
@@ -159,6 +160,7 @@ struct compute_path_conf_t {
     data_type_t dt_b = data_type::undef;
     data_type_t dt_acc = data_type::undef;
     dim_t lda = 0, ldb = 0;
+    bool wary_a_k_tail_read = true;
     int vnni_granularity = 1;
     brgemm_batch_kind_t batch_kind = brgemm_addr;
     ir::tile_shape_t a_tile[2] = {}, b_tile[2] = {}, c_tile[2][2] = {};
@@ -377,6 +379,7 @@ struct conf_t {
         return dt_sz_a() * (bd * compute_path.lda + rd);
     }
 
+    // B holds vnni_granularity elements per column even at a K tail.
     dim_t b_off(dim_t rd, dim_t ld) const {
         return dt_sz_b()
                 * (rd * compute_path.ldb + ld * compute_path.vnni_granularity);
@@ -407,8 +410,8 @@ struct conf_t {
     dim_t wei_scale_off(dim_t ld) const { return dt_sz_wei_scales() * ld; }
 
     // Load-dimension element the vector `ld` of the block starts at, counted
-    // from where the B and C pointers stand. B and C differ only in the
-    // element size they scale it by.
+    // from where the B and C pointers stand. b_off() accounts for B packing;
+    // c_off() addresses one accumulator element per column.
     dim_t ld_pos(const out_block_t &blk, int ld) const {
         return blk.ld_start + (dim_t)ld * blocking.ld_block;
     }

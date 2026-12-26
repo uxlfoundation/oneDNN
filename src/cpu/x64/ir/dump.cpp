@@ -308,8 +308,12 @@ std::string op_str(const ir_t &ir, const op_t &op, cpu_isa_t isa,
         case op_kind_t::tzero: return k + r(op.dst);
         case op_kind_t::vload:
         case op_kind_t::vload_scalar:
-        case op_kind_t::vload_bcast:
             return k + r(op.dst) + ", " + mem(op.dst) + hint_str(op.hint);
+        case op_kind_t::vload_bcast:
+            return k + r(op.dst) + ", " + mem(op.dst)
+                    + (op.group == 1 ? ""
+                                     : ", group=" + std::to_string(op.group)
+                                            + ", n=" + std::to_string(op.imm));
         case op_kind_t::vstore:
         case op_kind_t::vstore_scalar: return k + mem(op.s0) + ", " + r(op.s0);
         case op_kind_t::vdot:
@@ -322,6 +326,8 @@ std::string op_str(const ir_t &ir, const op_t &op, cpu_isa_t isa,
             return k + postops_str(ir, op, isa, alloc, temps);
         case op_kind_t::vload_masked:
             return k + r(op.dst) + ", " + mem(op.dst) + ", " + r(op.s1)
+                    + (op.group == 1 ? ""
+                                     : ", group=" + std::to_string(op.group))
                     + hint_str(op.hint);
         case op_kind_t::tload:
             return k + r(op.dst) + ", " + mem(op.dst) + ", " + r(op.s1)

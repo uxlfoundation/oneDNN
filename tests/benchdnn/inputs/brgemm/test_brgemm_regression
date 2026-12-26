@@ -45,3 +45,7 @@
 --reset --dt=f32
 --attr-post-ops=add:f32:1
 64x64:64x64
+
+# GEMV with strided output. The plain case exercises the LDC path, while the
+# sum post-op checks LDD.
+--reset --ld=4:1:2 --attr-post-ops=,sum 33x4:4x1

@@ -61,7 +61,7 @@ const std::map<pk_impl_key_t, std::vector<impl_list_item_t>> &impl_list_map() {
             /* int */
             CPU_INSTANCE_X64(jit_uni_i8i8_pooling_fwd_t<avx512_core>)
             CPU_INSTANCE_X64(jit_uni_i8i8_pooling_fwd_t<avx2>)
-            CPU_INSTANCE_AARCH64(jit_uni_i8i8_pooling_fwd_t<sve_512>)
+            CPU_INSTANCE_AARCH64(jit_uni_i8i8_pooling_fwd_t<sve>)
             CPU_INSTANCE(ref_pooling_fwd_t)
             nullptr,
         }},

@@ -26,3 +26,15 @@
 --dt=s8,u8,s32
 --attr-post-ops=linear:1e9:0
 --batch=shapes_basic
+
+# Integer pooling with channel strides at and above 4096 bytes
+--reset
+--dir=FWD_I --tag=axb
+--dt=s8 --alg=max mb1ic4096_ih2iw2_oh1ow1_kh2kw2_sh1sw1_ph0pw0
+--dt=s32 --alg=avg_np mb1ic1025_ih2iw2_oh1ow1_kh2kw2_sh1sw1_ph0pw0
+
+# Max pooling with channel tails, one-column overlap and a single output row
+--alg=max
+--dt=s8 mb1ic17_ih3iw18_oh1ow16_kh3kw3_sh1sw1_ph0pw0
+--dt=u8 mb1ic17_ih3iw33_oh1ow17_kh3kw3_sh1sw2_ph0pw1
+--dt=s8 mb1ic2048_ih5iw20_oh1ow16_kh5kw5_sh1sw1_ph0pw0

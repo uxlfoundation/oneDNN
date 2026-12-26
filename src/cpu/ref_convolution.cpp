@@ -195,11 +195,14 @@ status_t ref_convolution_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
             [= COMPAT_THIS_CAPTURE](
                     dim_t g, dim_t mb, dim_t oc, dim_t od, dim_t oh, dim_t ow) {
         float acc = 0;
-        if (src_d.is_plain() && weights_d.is_plain() && src_ic_stride == 1
-                && weights_kw_stride == 1)
-            acc += ker_plain(g, mb, oc, od, oh, ow);
-        else
-            acc += ker(g, mb, oc, od, oh, ow);
+        // Neither input needs an offset when the reduction is empty.
+        if (IC != 0) {
+            if (src_d.is_plain() && weights_d.is_plain() && src_ic_stride == 1
+                    && weights_kw_stride == 1)
+                acc += ker_plain(g, mb, oc, od, oh, ow);
+            else
+                acc += ker(g, mb, oc, od, oh, ow);
+        }
 
         float d = acc;
         if (bias) {

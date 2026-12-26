@@ -41,7 +41,7 @@ int eltwise_injector_f32_t<ngen_generator_t>::min_scratch_regs() {
             case eltwise_elu_use_dst_for_bwd: return 1;
             case eltwise_exp:
             case eltwise_exp_use_dst_for_bwd: return 0;
-            case eltwise_gelu_erf: return 5;
+            case eltwise_gelu_erf: return gelu_erf_const_regs() + 4;
             case eltwise_hardsigmoid: return 0;
             case eltwise_hardswish: return 1;
             case eltwise_log: return 0;
@@ -90,7 +90,7 @@ int eltwise_injector_f32_t<ngen_generator_t>::preferred_scratch_regs() {
         switch (alg_) {
             case eltwise_elu:
             case eltwise_elu_use_dst_for_bwd: return 8;
-            case eltwise_gelu_erf: return 9;
+            case eltwise_gelu_erf: return gelu_erf_const_regs() + 8;
             case eltwise_hardswish: return 8;
             case eltwise_mish: return 8;
             case eltwise_relu:
@@ -131,7 +131,7 @@ int eltwise_injector_f32_t<ngen_generator_t>::max_batch_size() {
             case eltwise_swish: return ss;
             case eltwise_tanh:
             case eltwise_mish: return ss / min_scratch_regs();
-            case eltwise_gelu_erf: return (ss - 1) / (min_scratch_regs() - 1);
+            case eltwise_gelu_erf: return (ss - gelu_erf_const_regs()) / 4;
             case eltwise_gelu_tanh: return ss & ~1;
             default: break;
         }
@@ -155,7 +155,7 @@ int eltwise_injector_f32_t<ngen_generator_t>::phase_count(alg_kind_t alg) {
             case eltwise_elu_use_dst_for_bwd: return 5;
             case eltwise_exp:
             case eltwise_exp_use_dst_for_bwd: return 2;
-            case eltwise_gelu_erf: return 14;
+            case eltwise_gelu_erf: return 19;
             case eltwise_hardsigmoid: return 4;
             case eltwise_hardswish: return 5;
             case eltwise_log: return 2;
@@ -841,31 +841,39 @@ void eltwise_injector_f32_t<ngen_generator_t>::exp_compute_fwd(
 template <typename ngen_generator_t>
 void eltwise_injector_f32_t<ngen_generator_t>::gelu_erf_compute_fwd(
         int simd, const ngen::GRF &r, int phase, int off, int batch) {
-    auto a = scratch_[0];
+    // gelu(x) = x - g(x) for x > 0 and g(x) otherwise, where
+    //   g(x) = 0.5 * x * erfc(|x| / sqrt(2)) = x * t * 2^(P(s) - x^2 / (2 ln 2)),
+    //   t = 1 / (1 + q * |x|), s = 1 - t.
+    // P is a degree-9 minimax fit with relative error ~2e-8 for |x| <= 14.
+    // Unlike Abramowitz-Stegun 7.1.26, its error is far below f32 precision
+    // so the result is not biased, which matters when errors accumulate in a
+    // subsequent reduction (e.g. the next GEMM).
+    auto coef = [&](int idx) { return gelu_erf_const(idx); };
     auto t = scratch_[off].f();
-    auto u = scratch_[off + batch].f();
-    auto q = scratch_[off + 2 * batch].f();
+    auto s = scratch_[off + batch].f();
+    auto p = scratch_[off + 2 * batch].f();
     auto e = scratch_[off + 3 * batch].f();
-    const float log2e = 1.442695f; // log_2(e)
     switch (phase) {
-        case 0: h->mad(simd, t, a.f(6), abs(r), a.f(0)); break;
-        // t = 1 / (1 + p * |r| / sqrt(2))
+        case 0: h->mad(simd, t, coef(11), abs(r), coef(10)); break;
         case 1: h->inv(simd, t, t); break;
-        case 2: h->mul(simd, e, r, r); break;
-        case 3: h->mul(simd, e, e, -log2e * 0.5f); break;
-        // e = e^(-0.5 * r^2)
-        case 4: h->exp(simd, e, e); break;
+        case 2: h->add(simd, s, -t, 1.f); break;
+        case 3: h->mul(simd, e, r, r); break;
         // Horner's method
-        case 5: h->mad(simd, q, a.f(4), t, a.f(5)); break;
-        case 6: h->mad(simd, q, a.f(3), t, q); break;
-        case 7: h->mad(simd, q, a.f(2), t, q); break;
-        case 8: h->mad(simd, q, a.f(1), t, q); break;
-        case 9: h->mul(simd, q, t, q); break;
-        // Final result: q = polynomial * e^(-0.5 * r^2)
-        case 10: h->mul(simd, q, e, q); break;
-        case 11: h->mul(simd, u, q, r); break;
-        case 12: h->add(simd, t, r, -u); break;
-        case 13: h->csel(simd | le | f0[0], r, u, t, r); break;
+        case 4: h->mad(simd, p, coef(8), s, coef(9)); break;
+        case 5: h->mad(simd, p, coef(7), s, p); break;
+        case 6: h->mad(simd, p, coef(6), s, p); break;
+        case 7: h->mad(simd, p, coef(5), s, p); break;
+        case 8: h->mad(simd, p, coef(4), s, p); break;
+        case 9: h->mad(simd, p, coef(3), s, p); break;
+        case 10: h->mad(simd, p, coef(2), s, p); break;
+        case 11: h->mad(simd, p, coef(1), s, p); break;
+        case 12: h->mad(simd, p, coef(0), s, p); break;
+        case 13: h->mad(simd, e, p, e, coef(12)); break;
+        case 14: h->exp(simd, e, e); break;
+        case 15: h->mul(simd, p, t, e); break;
+        case 16: h->mul(simd, s, p, r); break;
+        case 17: h->add(simd, t, r, -s); break;
+        case 18: h->csel(simd | le | f0[0], r, s, t, r); break;
         default: assert(!"invalid phase");
     }
 }
@@ -979,21 +987,18 @@ void eltwise_injector_f32_t<ngen_generator_t>::compute(const int *grfs,
     auto phases = phase_count(alg_);
 
     if (is_fwd_ && alg_ == eltwise_gelu_erf) {
-        const float reciproc_sqrt_2 = 0.707106769084930419921875f; // 1/sqrt(2)
-        const float p = 0.3275911f;
-        const float a1 = 0.127414796f;
-        const float a2 = -0.142248368f;
-        const float a3 = 0.710706871f;
-        const float a4 = -0.726576013f;
-        const float a5 = 0.530702714f;
-        auto coeffs = scratch_[0];
-        h->mov(1, coeffs.f(0), p * reciproc_sqrt_2);
-        h->mov(1, coeffs.f(1), a1);
-        h->mov(1, coeffs.f(2), a2);
-        h->mov(1, coeffs.f(3), a3);
-        h->mov(1, coeffs.f(4), a4);
-        h->mov(1, coeffs.f(5), a5);
-        h->mov(1, coeffs.f(6), 1.0f);
+        // See gelu_erf_compute_fwd() for details.
+        static const float consts[gelu_erf_nconsts] = {
+                -1.000000000e+00f, // P(s) coefficients, c0..c9
+                -2.240836143e+00f, -2.780878544e-01f, 4.479247034e-01f,
+                3.058862090e-01f, -1.116095856e-01f, 4.870553315e-02f,
+                -7.053373456e-01f, 7.786818743e-01f, -2.493489534e-01f,
+                0.3125f, // q
+                1.0f,
+                -7.213475108e-01f, // -1 / (2 ln 2)
+        };
+        for (int i = 0; i < gelu_erf_nconsts; i++)
+            h->mov(1, gelu_erf_const(i), consts[i]);
     }
 
     for (int idx0 = 0; idx0 < ngrf; idx0 += bmax) {
@@ -1021,8 +1026,8 @@ void eltwise_injector_f32_t<ngen_generator_t>::compute(const int *grfs,
                             exp_compute_fwd(simd, base, phase);
                             break;
                         case eltwise_gelu_erf:
-                            gelu_erf_compute_fwd(
-                                    simd, base, phase, ii + 1, batch);
+                            gelu_erf_compute_fwd(simd, base, phase,
+                                    ii + gelu_erf_const_regs(), batch);
                             break;
                         case eltwise_hardsigmoid:
                             hardsigmoid_compute_fwd(simd, base, phase, ii);

@@ -195,7 +195,7 @@ private:
         void retain() { counter_.fetch_add(1, std::memory_order_relaxed); }
 
         void release() {
-            if (counter_.fetch_sub(1, std::memory_order_relaxed) == 1) {
+            if (counter_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
                 delete this;
             }
         }

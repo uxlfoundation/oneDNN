@@ -17,6 +17,7 @@
 *******************************************************************************/
 
 #include "common/c_types_map.hpp"
+#include "common/compiler_workarounds.hpp"
 #include "common/memory.hpp"
 #include "common/memory_tracking.hpp"
 #include "common/nstl.hpp"
@@ -299,11 +300,11 @@ void jit_sve_512_x8s8s32x_fwd_kernel_t::compute_ker_dw(int ur_w, int pad_l,
     if (sve_len_ != 64)
         assert(!"invalid group blocking for depthwise convolution");
 
-    auto input_spatial_index = [=](int oi, int ki) {
+    auto input_spatial_index = [= COMPAT_THIS_CAPTURE](int oi, int ki) {
         return (ki * (jcp.dilate_w + 1) + oi * jcp.stride_w - pad_l);
     };
 
-    auto input_offset2 = [=](int ii, int ci) {
+    auto input_offset2 = [= COMPAT_THIS_CAPTURE](int ii, int ci) {
         if (jcp.is_fused_conv)
             return jcp.typesize_in
                     * (ii * jcp.dw_conv_buffer_oc + ci * jcp.ch_block);
@@ -311,15 +312,16 @@ void jit_sve_512_x8s8s32x_fwd_kernel_t::compute_ker_dw(int ur_w, int pad_l,
             return jcp.typesize_in * (ii * jcp.ngroups + ci * jcp.ch_block);
     };
 
-    auto input_offset3 = [=](int oi, int ci, int ki) {
+    auto input_offset3 = [= COMPAT_THIS_CAPTURE](int oi, int ci, int ki) {
         return jcp.typesize_in * input_offset2(input_spatial_index(oi, ki), ci);
     };
 
-    auto kernel_offset = [=](int ci, int ki) {
+    auto kernel_offset = [= COMPAT_THIS_CAPTURE](int ci, int ki) {
         return jcp.typesize_in * ((ci * jcp.kh * jcp.kw + ki) * jcp.ch_block);
     };
 
-    auto compute = [=](ZReg vreg_acc, ZReg vreg_wei, ZReg vreg_src) {
+    auto compute = [= COMPAT_THIS_CAPTURE](
+                           ZReg vreg_acc, ZReg vreg_wei, ZReg vreg_src) {
         sdot(vreg_acc.s, vreg_src.b, vreg_wei.b);
     };
 
@@ -501,19 +503,20 @@ void jit_sve_512_x8s8s32x_fwd_kernel_t::compute_ker(int ur_w, int pad_l,
 
     int nb_oc_block = jcp.nb_oc_blocking;
 
-    auto input_offset = [=](int oi, int ic, int ki) {
+    auto input_offset = [= COMPAT_THIS_CAPTURE](int oi, int ic, int ki) {
         return jcp.typesize_in
                 * ((ki * (jcp.dilate_w + 1) + oi * stride_w - pad_l)
                                 * jcp.ic_without_padding * jcp.ngroups
                         + 4 * ic);
     };
-    auto kernel_offset = [=](int ii, int ic, int ki) {
+    auto kernel_offset = [= COMPAT_THIS_CAPTURE](int ii, int ic, int ki) {
         return jcp.typesize_in
                 * ((ii * jcp.nb_ic * jcp.kd * jcp.kh * jcp.kw + ki)
                                 * ch_block_all
                         + 4 * ic * oc_block);
     };
-    auto compute = [=](ZReg vreg_acc, ZReg vreg_wei, ZReg vreg_src) {
+    auto compute = [= COMPAT_THIS_CAPTURE](
+                           ZReg vreg_acc, ZReg vreg_wei, ZReg vreg_src) {
         sdot(ZRegS(vreg_acc.getIdx()), ZRegB(vreg_src.getIdx()),
                 ZRegB(vreg_wei.getIdx()));
     };

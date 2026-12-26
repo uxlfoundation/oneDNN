@@ -240,13 +240,15 @@ struct Catalog {
     const Entry *entries;
 };
 
-#if __cplusplus >= 202002L && __cpp_lib_to_array >= 201907L
+#if __cplusplus >= 202002L && defined(__cpp_lib_to_array) \
+        && __cpp_lib_to_array >= 201907L
 template <std::size_t N>
 constexpr std::array<Entry, N> toArray(Entry (&&a)[N]) {
     return std::to_array(std::move(a));
 }
 #else
-#if __cplusplus >= 201402L && __cpp_lib_integer_sequence >= 201304L
+#if __cplusplus >= 201402L && defined(__cpp_lib_integer_sequence) \
+        && __cpp_lib_integer_sequence >= 201304L
 template <std::size_t... I> using IndexSequence = std::index_sequence<I...>;
 template <std::size_t N> using MakeIndexSequence = std::make_index_sequence<N>;
 #else

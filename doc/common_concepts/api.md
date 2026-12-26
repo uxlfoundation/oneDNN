@@ -18,6 +18,10 @@ The differences are shown in the table below.
 | Purpose                  | Provide simple API and stable ABI to the library | Improve usability                              |
 | Target audience          | Experienced users, FFI                           | Most of the users and framework developers     |
 
+The library itself is built as C++20. Starting from oneDNN v4.0, the **C++ API**
+headers may use features up to C++20, and the oldest supported standard will be
+documented here.
+
 ## Input validation notes
 
 oneDNN performs limited input validation to minimize the performance

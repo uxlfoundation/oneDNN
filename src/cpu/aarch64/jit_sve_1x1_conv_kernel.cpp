@@ -19,6 +19,7 @@
 #include <float.h>
 
 #include "common/c_types_map.hpp"
+#include "common/compiler_workarounds.hpp"
 #include "common/memory_tracking.hpp"
 #include "common/nstl.hpp"
 #include "common/utils.hpp"
@@ -200,11 +201,11 @@ void jit_sve_1x1_conv_kernel_t<isa>::reduce_loop(
         return ZReg(vreg_accum_idx(load_loop_blk, i_load, i_ur));
     };
 
-    auto bias_offset = [=](int i_load) {
+    auto bias_offset = [= COMPAT_THIS_CAPTURE](int i_load) {
         return jcp.typesize_out * jcp.oc_block * i_load;
     };
 
-    auto bcast_offset = [=](int i_reduce, int i_ur) {
+    auto bcast_offset = [= COMPAT_THIS_CAPTURE](int i_reduce, int i_ur) {
         assert(i_ur < jcp.ur);
         assert(i_reduce <= jcp.reduce_loop_unroll);
         int offt;
@@ -223,7 +224,7 @@ void jit_sve_1x1_conv_kernel_t<isa>::reduce_loop(
         return jcp.typesize_in * offt;
     };
 
-    auto load_offset = [=](int i_reduce, int i_load) {
+    auto load_offset = [= COMPAT_THIS_CAPTURE](int i_reduce, int i_load) {
         int offt;
         int u0 = i_reduce % jcp.reduce_loop_unroll;
         int u1 = i_reduce / jcp.reduce_loop_unroll;
@@ -236,8 +237,8 @@ void jit_sve_1x1_conv_kernel_t<isa>::reduce_loop(
         return u1 * jcp.reduce_loop_load_step + jcp.typesize_in * offt;
     };
 
-    auto output_offset = [=](const bool is_out_layout_nxc, const int i_load,
-                                 const int i_ur) {
+    auto output_offset = [= COMPAT_THIS_CAPTURE](const bool is_out_layout_nxc,
+                                 const int i_load, const int i_ur) {
         int32_t offset;
         if (one_of(jcp.prop_kind, forward_training, forward_inference,
                     backward_data)) {
@@ -254,7 +255,7 @@ void jit_sve_1x1_conv_kernel_t<isa>::reduce_loop(
         return offset;
     };
 
-    auto init = [=]() {
+    auto init = [= COMPAT_THIS_CAPTURE]() {
         Label init_done;
         Label init_zero;
 
@@ -290,7 +291,7 @@ void jit_sve_1x1_conv_kernel_t<isa>::reduce_loop(
         L(init_done);
     };
 
-    auto store = [=]() {
+    auto store = [= COMPAT_THIS_CAPTURE]() {
         Label store_noadd;
         if (!jcp.with_sum) {
             tst(reg_reduce_pos_flag, FLAG_REDUCE_FIRST);
@@ -330,7 +331,7 @@ void jit_sve_1x1_conv_kernel_t<isa>::reduce_loop(
             L(store_nopostops);
         }
 
-        auto store_output = [=](bool output_is_aligned) {
+        auto store_output = [= COMPAT_THIS_CAPTURE](bool output_is_aligned) {
             const auto mask_flag = load_dim_tail;
             auto output_addr = reg_tmp_addr;
             mov(output_addr, aux_reg_output_data);
@@ -370,7 +371,7 @@ void jit_sve_1x1_conv_kernel_t<isa>::reduce_loop(
         L(end_store);
     };
 
-    auto fma_block = [=](bool last_block) {
+    auto fma_block = [= COMPAT_THIS_CAPTURE](bool last_block) {
         const int i_reduce_end = reduce_dim_tail && last_block
                 ? reduce_dim_tail
                 : jcp.reduce_loop_unroll;
@@ -508,7 +509,7 @@ void jit_sve_1x1_conv_kernel_t<isa>::generate() {
         ldr(zreg_tmp1, ptr(sp, -1, MUL_VL));
     }
 
-    auto load_loop_body = [=](int load_loop_blk) {
+    auto load_loop_body = [= COMPAT_THIS_CAPTURE](int load_loop_blk) {
         if (load_dim_tail) {
             eor(k_load_dim_mask.b, P_ALL_ONE / T_z, k_load_dim_mask.b,
                     k_load_dim_mask.b);

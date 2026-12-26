@@ -43,11 +43,9 @@ if(DPCPP_HOST_COMPILER_KIND MATCHES "^(GNU|CLANG)$")
     sdl_unix_src_ccxx_flags(DPCPP_SRC_COMPILER_OPTS)
     sdl_unix_example_ccxx_flags(DPCPP_EXAMPLE_COMPILER_OPTS)
 
-    # SYCL uses C++17 features in headers hence C++17 support should be enabled
-    # for host compiler.
     # The main compiler driver doesn't automatically specify C++ standard for
     # custom host compilers.
-    append(DPCPP_HOST_COMPILER_OPTS "-std=c++17")
+    append(DPCPP_HOST_COMPILER_OPTS "-std=c++20")
 
     # Unconditionally enable OpenMP during compilation to use `#pragma omp simd`
     append(DPCPP_HOST_COMPILER_OPTS "-fopenmp")
@@ -96,9 +94,9 @@ elseif(DPCPP_HOST_COMPILER_KIND STREQUAL "MSVC")
     platform_msvc_nowarn_ccxx_flags(DPCPP_CXX_NOWARN_FLAGS)
     sdl_msvc_common_ccxx_flags(DPCPP_HOST_COMPILER_OPTS)
 
-    # SYCL uses C++17 features in headers hence C++17 support should be enabled
-    # for host compiler.
-    append(DPCPP_HOST_COMPILER_OPTS "/std:c++17")
+    # The main compiler driver doesn't automatically specify C++ standard for
+    # custom host compilers.
+    append(DPCPP_HOST_COMPILER_OPTS "/std:c++20")
 
     # Unconditionally enable OpenMP during compilation to use `#pragma omp simd`.
     # Objects compiled with `/openmp` link against the MSVC OpenMP runtime

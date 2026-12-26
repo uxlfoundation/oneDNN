@@ -215,6 +215,12 @@ if(MSVC)
     endif()
 
     if(${CMAKE_CXX_COMPILER_ID} STREQUAL MSVC)
+        # CMake before 3.20.4 maps C++20 to /std:c++latest for MSVC, which
+        # enables features beyond C++20.
+        if(CMAKE_VERSION VERSION_LESS "3.20.4")
+            set(CMAKE_CXX20_STANDARD_COMPILE_OPTION "-std:c++20")
+            set(CMAKE_CXX20_EXTENSION_COMPILE_OPTION "-std:c++20")
+        endif()
         append(CMAKE_CCXX_FLAGS "/MP")
         platform_msvc_common_ccxx_flags(CMAKE_CCXX_FLAGS)
         platform_msvc_nowarn_ccxx_flags(CMAKE_CCXX_NOWARN_FLAGS)

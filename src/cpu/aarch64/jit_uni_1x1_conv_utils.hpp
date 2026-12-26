@@ -19,6 +19,7 @@
 #ifndef CPU_AARCH64_JIT_UNI_1X1_CONV_UTILS_HPP
 #define CPU_AARCH64_JIT_UNI_1X1_CONV_UTILS_HPP
 
+#include "common/compiler_workarounds.hpp"
 #include "common/convolution_pd.hpp"
 #include "common/dnnl_thread.hpp"
 #include "common/memory_tracking.hpp"
@@ -179,7 +180,7 @@ struct rtus_driver_t : public jit_generator_t {
 
         assert(ic_ > 0);
 
-        auto Vmm = [=](int idx, size_t typesize) {
+        auto Vmm = [= COMPAT_THIS_CAPTURE](int idx, size_t typesize) {
             ZReg res = ZReg(idx);
             if (is_nspc_) {
                 switch (isa) {
@@ -295,8 +296,9 @@ struct rtus_driver_t : public jit_generator_t {
             whilelt(tail_mask.s, X_TMP_0, reg_icb_remainder);
         }
 
-        auto load_reg = [=](const ZReg &vreg, const XReg &reg,
-                                const int64_t offset, bool tail = false) {
+        auto load_reg
+                = [= COMPAT_THIS_CAPTURE](const ZReg &vreg, const XReg &reg,
+                          const int64_t offset, bool tail = false) {
             if (is_superset(isa, sve_128)) {
                 add_imm(X_DEFAULT_ADDR, reg, offset, X_TMP_0);
                 switch (typesize_) {
@@ -325,8 +327,9 @@ struct rtus_driver_t : public jit_generator_t {
             }
         };
 
-        auto store_reg = [=](const XReg &reg, const ZReg &vreg,
-                                 const int64_t offset, bool tail = false) {
+        auto store_reg
+                = [= COMPAT_THIS_CAPTURE](const XReg &reg, const ZReg &vreg,
+                          const int64_t offset, bool tail = false) {
             if (is_superset(isa, sve_128)) {
                 add_imm(X_DEFAULT_ADDR, reg, offset, X_TMP_0);
                 switch (typesize_) {

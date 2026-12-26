@@ -18,6 +18,7 @@
 #include <memory>
 
 #include "common/c_types_map.hpp"
+#include "common/compiler_workarounds.hpp"
 #include "common/nstl.hpp"
 #include "common/type_helpers.hpp"
 #include "common/utils.hpp"
@@ -2264,7 +2265,7 @@ void jit_brgemm_kernel_t::ldb_loop(int bd_block2, bool is_bdb_tail,
     const int b_panel_ld_block2
             = use_mmla && is_reg_tail ? brg.ld_block2 : ld_block2;
 
-    auto ld_loop_body = [=](int vpad) {
+    auto ld_loop_body = [= COMPAT_THIS_CAPTURE](int vpad) {
         set_A_B_matrices();
 
         int bd_block = (is_bdb_tail) ? brg.bdb_tail : brg.bd_block;
@@ -2501,9 +2502,9 @@ void jit_brgemm_kernel_t::ldb_loop(int bd_block2, bool is_bdb_tail,
 }
 
 void jit_brgemm_kernel_t::bdb_loop() {
-    auto do_ldb_loop = [=](int bd_block2, bool is_bdb_tail, bool check_top_vpad,
-                               bool check_bottom_vpad, int rows_for_rd_tail,
-                               bool skip_accumulation) {
+    auto do_ldb_loop = [= COMPAT_THIS_CAPTURE](int bd_block2, bool is_bdb_tail,
+                               bool check_top_vpad, bool check_bottom_vpad,
+                               int rows_for_rd_tail, bool skip_accumulation) {
         auto call_ldb_loop = [&](int ld_block2, int ldb_loop_length,
                                      bool is_ld_reg_tail, bool is_ld_tail) {
             ldb_loop(bd_block2, is_bdb_tail, ld_block2, ldb_loop_length,
@@ -2545,9 +2546,10 @@ void jit_brgemm_kernel_t::bdb_loop() {
         }
     };
 
-    auto bdb_loop_body = [=](int bd_block2, bool is_bdb_tail,
-                                 bool check_top_vpad, bool check_bottom_vpad,
-                                 int rows_for_rd_tail, bool skip_accumulation) {
+    auto bdb_loop_body
+            = [= COMPAT_THIS_CAPTURE](int bd_block2, bool is_bdb_tail,
+                      bool check_top_vpad, bool check_bottom_vpad,
+                      int rows_for_rd_tail, bool skip_accumulation) {
         do_ldb_loop(bd_block2, is_bdb_tail, check_top_vpad, check_bottom_vpad,
                 rows_for_rd_tail, skip_accumulation);
 
@@ -2593,7 +2595,7 @@ void jit_brgemm_kernel_t::bdb_loop() {
                 ? true
                 : false;
 
-    auto bdb_loop_sve512 = [=](bool skip_accumulation) {
+    auto bdb_loop_sve512 = [= COMPAT_THIS_CAPTURE](bool skip_accumulation) {
         Label bdb_loop_end_label, no_vpad_label;
         if (vpad_exist) {
             // max_top_vp is restricted by bd_block due to
@@ -2683,7 +2685,7 @@ void jit_brgemm_kernel_t::bdb_loop() {
         L(bdb_loop_end_label);
     };
 
-    auto bdb_loop_general = [=](bool skip_accumulation) {
+    auto bdb_loop_general = [= COMPAT_THIS_CAPTURE](bool skip_accumulation) {
         if (brg.type == brgemm_addr && brg.brgattr.max_bs == 1 && !vpad_exist
                 && !skip_accumulation) {
             ldr(reg_aux1_A, ptr(reg_addr_batch, GET_OFF_BATCH_ELEMENT(ptr.A)));

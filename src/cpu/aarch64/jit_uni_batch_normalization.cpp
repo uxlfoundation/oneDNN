@@ -21,6 +21,7 @@
 #include <functional>
 
 #include "common/c_types_map.hpp"
+#include "common/compiler_workarounds.hpp"
 #include "common/dnnl_thread.hpp"
 #include "common/math_utils.hpp"
 #include "common/memory_tracking.hpp"
@@ -721,10 +722,10 @@ struct jit_bnorm_t : public jit_generator_t {
             add(X_TMP_0, reg_rbuf1, reg_coff);
             uni_ldr(TReg(0), X_TMP_0);
             spat_loop(spat_size, unroll_blocks, unroll_regs,
-                    [=](size_t base_reg) {
+                    [= COMPAT_THIS_CAPTURE](size_t base_reg) {
                 TReg v = TReg(base_reg * 2);
                 if (base_reg) uni_clear(v);
-            }, [=](size_t base_reg, size_t i) {
+            }, [= COMPAT_THIS_CAPTURE](size_t base_reg, size_t i) {
                 TRegS v0 = TRegS(base_reg * 2 + 0);
                 TReg v1 = TReg(base_reg * 2 + 1);
                 size_t offt = i * vlen_spat_data_;
@@ -732,7 +733,7 @@ struct jit_bnorm_t : public jit_generator_t {
                 if (offt) add_imm(X_TMP_0, X_TMP_0, offt, X_TMP_1);
                 uni_load_spat_data(v1, X_TMP_0);
                 fadd(v0, v0, v1.s);
-            }, [=](size_t base_reg) {
+            }, [= COMPAT_THIS_CAPTURE](size_t base_reg) {
                 TRegS b = TRegS(0);
                 TRegS v = TRegS(base_reg * 2);
                 if (base_reg) fadd(b, b, v);
@@ -749,7 +750,8 @@ struct jit_bnorm_t : public jit_generator_t {
     void mean_variance_nspc(
             const int num_ch_blks, int num_spat_pts, bool compute_mean) {
 
-        auto mean_compute = [=](int num_ch_blks, int num_spat_pts) {
+        auto mean_compute
+                = [= COMPAT_THIS_CAPTURE](int num_ch_blks, int num_spat_pts) {
             const TReg vsrc = t_tmp0;
             for (int spat_pt = 0; spat_pt < num_spat_pts; ++spat_pt) {
                 add(X_TMP_0, reg_src, reg_soff_nspc);
@@ -763,7 +765,8 @@ struct jit_bnorm_t : public jit_generator_t {
             }
         };
 
-        auto variance_compute = [=](int num_ch_blks, int num_spat_pts) {
+        auto variance_compute
+                = [= COMPAT_THIS_CAPTURE](int num_ch_blks, int num_spat_pts) {
             const TRegS vsrc = t_tmp0.s;
             for (int spat_pt = 0; spat_pt < num_spat_pts; ++spat_pt) {
                 add(X_TMP_0, reg_src, reg_soff_nspc);
@@ -824,7 +827,7 @@ struct jit_bnorm_t : public jit_generator_t {
     }
 
     void forward_channels_nspc_compute(const int num_ch_blks) {
-        auto compute = [=](bool stream_store_allowed) {
+        auto compute = [= COMPAT_THIS_CAPTURE](bool stream_store_allowed) {
             // Overwritten during mean and variance computation
             uni_clear(vzero);
 
@@ -971,10 +974,10 @@ struct jit_bnorm_t : public jit_generator_t {
             add(X_TMP_0, reg_rbuf1, reg_coff);
             uni_ldr(TReg(0), X_TMP_0);
             spat_loop(spat_size, unroll_blocks, unroll_regs,
-                    [=](size_t base_reg) {
+                    [= COMPAT_THIS_CAPTURE](size_t base_reg) {
                 TReg v = TReg(3 * base_reg);
                 if (base_reg > 0) uni_clear(v);
-            }, [=](size_t base_reg, size_t i) {
+            }, [= COMPAT_THIS_CAPTURE](size_t base_reg, size_t i) {
                 TRegS v = TRegS(3 * base_reg);
                 TRegS vtmp0 = TRegS(3 * base_reg + 1);
                 TRegS vtmp1 = TRegS(3 * base_reg + 2);
@@ -984,7 +987,7 @@ struct jit_bnorm_t : public jit_generator_t {
                 uni_load_spat_data(TReg(IDX(vtmp0)), X_TMP_0);
                 fsub(vtmp1, vmean.s, vtmp0);
                 uni_fmla(v, vtmp1, vtmp1);
-            }, [=](size_t base_reg) {
+            }, [= COMPAT_THIS_CAPTURE](size_t base_reg) {
                 TRegS b = TRegS(0);
                 TRegS v = TRegS(base_reg * 3);
                 if (base_reg) fadd(b, b, v);
@@ -1171,8 +1174,9 @@ struct jit_bnorm_t : public jit_generator_t {
             const auto spat_loop_init_fin
                     = [](size_t base_reg) { UNUSED(base_reg); };
 
-            const auto spat_loop_body = [=](size_t base_reg, size_t i,
-                                                bool stream_store_allowed) {
+            const auto spat_loop_body
+                    = [= COMPAT_THIS_CAPTURE](size_t base_reg, size_t i,
+                              bool stream_store_allowed) {
                 const TRegS v = TRegS(base_reg);
                 const size_t offt = i * vlen_spat_data_;
                 add(X_DEFAULT_ADDR, reg_src, reg_soff);
@@ -1210,7 +1214,8 @@ struct jit_bnorm_t : public jit_generator_t {
                 }
             };
 
-            const auto compute = [=](bool stream_store_allowed) {
+            const auto compute
+                    = [= COMPAT_THIS_CAPTURE](bool stream_store_allowed) {
                 using namespace std::placeholders;
                 spat_loop(spat_size, unroll_blocks, unroll_regs,
                         spat_loop_init_fin,
@@ -1337,14 +1342,15 @@ struct jit_bnorm_t : public jit_generator_t {
             uni_ldr(TReg(0), X_TMP_0);
             add(X_TMP_0, reg_rbuf2, reg_coff);
             uni_ldr(TReg(1), X_TMP_0);
-            spat_loop(spat_size, 1, 1, [=](size_t base_reg) {
+            spat_loop(
+                    spat_size, 1, 1, [= COMPAT_THIS_CAPTURE](size_t base_reg) {
                 if (base_reg > 0) {
                     for (int i = 0; i < 2; i++) {
                         TReg v(base_reg * 5 + i);
                         uni_clear(v);
                     }
                 }
-            }, [=](size_t base_reg, size_t i) {
+            }, [= COMPAT_THIS_CAPTURE](size_t base_reg, size_t i) {
                 TReg o0 = TReg(base_reg * 5 + 0);
                 TReg o1 = TReg(base_reg * 5 + 1);
                 TReg t1 = TReg(base_reg * 5 + 2);
@@ -1369,7 +1375,7 @@ struct jit_bnorm_t : public jit_generator_t {
                     uni_fmls(o0.s, t3.s, t2.s);
                 }
                 fadd(o1.s, o1.s, t2.s);
-            }, [=](size_t base_reg) {
+            }, [= COMPAT_THIS_CAPTURE](size_t base_reg) {
                 TReg b0 = TReg(0);
                 TReg b1 = TReg(1);
                 if (base_reg) {
@@ -1544,8 +1550,9 @@ struct jit_bnorm_t : public jit_generator_t {
 
             const auto spat_loop_init_fin
                     = [=](size_t base_reg) { UNUSED(base_reg); };
-            const auto spat_loop_body = [=](size_t base_reg, size_t i,
-                                                bool stream_store_allowed) {
+            const auto spat_loop_body
+                    = [= COMPAT_THIS_CAPTURE](size_t base_reg, size_t i,
+                              bool stream_store_allowed) {
                 const TRegS v(base_reg * 2 + 0);
                 const TRegS t(base_reg * 2 + 1);
                 const TRegS t1(base_reg * 2 + 2);
@@ -1576,7 +1583,8 @@ struct jit_bnorm_t : public jit_generator_t {
                 uni_str(TReg(v.getIdx()), X_DEFAULT_ADDR);
             };
 
-            const auto compute = [=](bool stream_store_allowed) {
+            const auto compute
+                    = [= COMPAT_THIS_CAPTURE](bool stream_store_allowed) {
                 using namespace std::placeholders;
                 spat_loop(spat_size, unroll_blocks, unroll_regs,
                         spat_loop_init_fin,
@@ -1605,7 +1613,7 @@ struct jit_bnorm_t : public jit_generator_t {
     }
 
     void backward_diff_channels_nspc_compute(const int num_ch_blks) {
-        auto compute = [=](bool stream_store_allowed) {
+        auto compute = [= COMPAT_THIS_CAPTURE](bool stream_store_allowed) {
             eor(reg_soff_nspc, reg_soff_nspc, reg_soff_nspc);
             if (jbp_->is_spatial_thr_) {
                 ldr_imm(reg_ctr, sp, stack_off_spat_size_loc);

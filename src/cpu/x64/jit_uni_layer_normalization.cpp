@@ -111,7 +111,9 @@ struct jit_stat_and_data_base_kernel_t : stat_and_data_kernel_t,
 
     jit_stat_and_data_base_kernel_t(const layer_normalization_pd_t *pd)
         : stat_and_data_kernel_t(pd)
-        , jit_generator_t(jit_name(), isa)
+        // Not capping avx512_core lets fp8 conversion use native AVX10.2.
+        , jit_generator_t(
+                  jit_name(), isa == avx512_core ? get_max_cpu_isa() : isa)
         , src_d_(pd_->src_md())
         , dst_d_(pd_->dst_md())
         , simd_w_(vlen / sizeof(float))
@@ -156,7 +158,8 @@ struct jit_stat_and_data_base_kernel_t : stat_and_data_kernel_t,
         const auto io_isa = get_io_isa(isa,
                 utils::one_of(f16, src_d_.data_type(), dst_d_.data_type()),
                 utils::one_of(bf16, src_d_.data_type(), dst_d_.data_type()),
-                utils::one_of(dst_d_.data_type(), f8_e4m3, f8_e5m2));
+                utils::one_of(src_d_.data_type(), f8_e4m3, f8_e5m2)
+                        || utils::one_of(dst_d_.data_type(), f8_e4m3, f8_e5m2));
         io_ = io::jit_io_multi_dt_helper_t<Vmm>(this, io_isa,
                 {src_d_.data_type(), dst_d_.data_type(), f32 /* stats */},
                 io_conf, io_tail_conf, io_bf16_conf,
@@ -1220,7 +1223,8 @@ status_t jit_uni_layer_normalization_fwd_t::pd_t::init(const engine_t *engine) {
     VDISPATCH_LNORM(mayiuse(avx2), VERBOSE_UNSUPPORTED_ISA);
     VDISPATCH_LNORM(is_fwd(), VERBOSE_BAD_PROPKIND);
     VDISPATCH_LNORM(!has_zero_dim_memory(), VERBOSE_EMPTY_TENSOR, "src");
-    VDISPATCH_LNORM(utils::one_of(src_md()->data_type, f32, bf16, f16, s8, u8),
+    VDISPATCH_LNORM(utils::one_of(src_md()->data_type, f32, bf16, f16, s8, u8,
+                            f8_e4m3, f8_e5m2),
             VERBOSE_UNSUPPORTED_DT);
     VDISPATCH_LNORM(utils::one_of(dst_md()->data_type, f32, bf16, f16, s8, u8,
                             f8_e4m3, f8_e5m2),
@@ -1234,7 +1238,10 @@ status_t jit_uni_layer_normalization_fwd_t::pd_t::init(const engine_t *engine) {
                             mayiuse(avx512_core_fp16) || mayiuse(avx2_vnni_2)),
             VERBOSE_ISA_DT_MISMATCH);
     VDISPATCH_LNORM(
-            IMPLICATION(utils::one_of(dst_md()->data_type, f8_e4m3, f8_e5m2),
+            IMPLICATION(utils::one_of(f8_e4m3, src_md()->data_type,
+                                dst_md()->data_type)
+                            || utils::one_of(f8_e5m2, src_md()->data_type,
+                                    dst_md()->data_type),
                     mayiuse(avx512_core_fp16)),
             VERBOSE_ISA_DT_MISMATCH);
     VDISPATCH_LNORM(stat_md()->data_type == f32, VERBOSE_UNSUPPORTED_DT);

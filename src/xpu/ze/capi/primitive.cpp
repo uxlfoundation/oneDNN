@@ -55,6 +55,13 @@ status_t dnnl_ze_interop_primitive_execute(
         ze_stream_impl->ze_ctx().set_deps(events);
     }
 
+    // Mark before execution so a concurrent wait() cannot reclaim the
+    // output event before return_event is populated.
+    if (return_event != nullptr
+            && !(ze_stream_impl->flags() & stream_flags::in_order)) {
+        ze_stream_impl->mark_external_events();
+    }
+
     // run primitive
     exec_ctx_t ctx(stream, std::move(exec_args));
     auto status = primitive_execute(primitive_iface, ctx);

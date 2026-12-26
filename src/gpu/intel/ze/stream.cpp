@@ -67,6 +67,7 @@ status_t stream_t::init() {
 }
 
 void stream_t::before_exec_hook() {
+    impl()->begin_exec();
     if (is_profiling_enabled()) profiler_->start_profiling();
     if (is_verbose_profiler_enabled()) {
         if (!verbose_profiler_.is_set()) {
@@ -88,6 +89,7 @@ void stream_t::after_exec_hook() {
     ze_ctx().set_deps(xpu::ze::event_t());
     if (is_profiling_enabled()) profiler_->stop_profiling();
     if (auto *vp = verbose_profiler()) { vp->check_for_completed_primitives(); }
+    impl()->end_exec();
 }
 
 status_t stream_t::run_verbose_profiler(

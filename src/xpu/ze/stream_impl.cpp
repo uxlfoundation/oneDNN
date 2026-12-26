@@ -103,7 +103,7 @@ const xpu::context_t &stream_impl_t::ctx() const {
 
 ze_event_handle_t stream_impl_t::get_output_event() const {
     const auto &ze_deps = event_t::from(ctx().get_deps());
-    if (ze_deps.size() > 0) return ze_deps[0];
+    if (ze_deps.size() > 0) return ze_deps[ze_deps.size() - 1];
 
     return nullptr;
 }
@@ -130,17 +130,44 @@ ze_event_handle_t stream_impl_t::create_event() {
     if (ze_status != ZE_RESULT_SUCCESS) return nullptr;
 
     events_.emplace_back(event);
+    ++event_epoch_;
 
     return event;
 }
 
 void stream_impl_t::reset_events() {
     events_.clear();
-    event_pools_.resize(1);
+    if (!event_pools_.empty()) event_pools_.resize(1);
+    ++event_epoch_;
 }
 
 status_t stream_impl_t::wait() {
+    bool can_reclaim = false;
+    uint64_t synced_epoch = 0;
+    if (can_reclaim_events()
+            && !has_external_events_.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> guard(list_mutex());
+        if (in_flight_ops_ == 0 && !events_.empty()
+                && !has_external_events_.load(std::memory_order_acquire)) {
+            can_reclaim = true;
+            synced_epoch = event_epoch_;
+        }
+    }
+
     ZE_CHECK(ze::zeCommandListHostSynchronize(list_, UINT64_MAX));
+
+    if (can_reclaim
+            && !has_external_events_.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> guard(list_mutex());
+        // Reclaim non-profiling events only when no operation is in flight,
+        // no external event handles were exposed, and the monotonic epoch is
+        // unchanged since before host synchronization (prevents ABA).
+        if (can_reclaim_events()
+                && !has_external_events_.load(std::memory_order_acquire)
+                && in_flight_ops_ == 0 && event_epoch_ == synced_epoch) {
+            reset_events();
+        }
+    }
 
     return status::success;
 }
@@ -164,10 +191,46 @@ status_t stream_impl_t::init_verbose_profiler(engine_kind_t eng) {
 status_t stream_impl_t::init_flags(
         unsigned *flags, ze_command_list_handle_t list, bool profiling) {
     *flags = 0;
-    // Note: determining if the passed list is in-order/out-of-order is
-    // impossible with ze API.
-    // TODO: add whenever such API appears.
-    *flags |= stream_flags::in_order;
+
+    // Resolve command list ordering dynamically so builds stay compatible with
+    // Level Zero headers older than v1.32.0 (spec v1.17.24), which introduced
+    // zeCommandListGetFlags and zeCommandListImmediateGetFlags.
+    using ze_is_immediate_fn_t = ze_result_t(ZE_APICALL *)(
+            ze_command_list_handle_t, ze_bool_t *);
+    using ze_list_get_flags_fn_t = ze_result_t(ZE_APICALL *)(
+            ze_command_list_handle_t, ze_command_list_flags_t *);
+    using ze_imm_get_flags_fn_t = ze_result_t(ZE_APICALL *)(
+            ze_command_list_handle_t, ze_command_queue_flags_t *);
+
+    static auto pfn_is_immediate = find_ze_symbol<ze_is_immediate_fn_t>(
+            "zeCommandListIsImmediate", /* warn_if_missing = */ false);
+    static auto pfn_list_get_flags = find_ze_symbol<ze_list_get_flags_fn_t>(
+            "zeCommandListGetFlags", /* warn_if_missing = */ false);
+    static auto pfn_imm_get_flags = find_ze_symbol<ze_imm_get_flags_fn_t>(
+            "zeCommandListImmediateGetFlags", /* warn_if_missing = */ false);
+
+    // Level Zero command lists (regular and immediate) are out-of-order by
+    // default. Only mark the stream in-order when the runtime confirms
+    // IN_ORDER; otherwise fall back to out-of-order to preserve
+    // intra-primitive ordering and avoid silent data races.
+    bool is_in_order = false;
+    ze_bool_t is_immediate = false;
+    if (pfn_is_immediate
+            && pfn_is_immediate(list, &is_immediate) == ZE_RESULT_SUCCESS) {
+        if (is_immediate && pfn_imm_get_flags) {
+            ze_command_queue_flags_t qflags = 0;
+            if (pfn_imm_get_flags(list, &qflags) == ZE_RESULT_SUCCESS) {
+                is_in_order = (qflags & ZE_COMMAND_QUEUE_FLAG_IN_ORDER) != 0;
+            }
+        } else if (!is_immediate && pfn_list_get_flags) {
+            ze_command_list_flags_t lflags = 0;
+            if (pfn_list_get_flags(list, &lflags) == ZE_RESULT_SUCCESS) {
+                is_in_order = (lflags & ZE_COMMAND_LIST_FLAG_IN_ORDER) != 0;
+            }
+        }
+    }
+
+    *flags |= is_in_order ? stream_flags::in_order : stream_flags::out_of_order;
 
     // Note: ze_command_list_handle_t doesn't have a property of being profiled,
     // it's indicated by the user directly.
@@ -186,15 +249,17 @@ status_t stream_impl_t::copy(const impl::memory_storage_t &src,
     if (size == 0) return status::success;
 
     const auto &ze_deps = event_t::from(deps);
-    ze_event_handle_t out_event;
+    ze_event_handle_t out_event = nullptr;
     {
+        // Hold `list_mutex()` continuously across event creation and append so
+        // a concurrent `wait()` cannot reclaim `out_event` before submission.
         std::lock_guard<std::mutex> guard(list_mutex());
         out_event = create_event();
+        ZE_CHECK(ze::zeCommandListAppendMemoryCopy(list(), dst.data_handle(),
+                src.data_handle(), size, out_event, ze_deps.size(),
+                ze_deps.data()));
     }
-    CHECK(append_memory_copy(list(), list_mutex(), dst.data_handle(),
-            src.data_handle(), size, out_event, ze_deps.size(),
-            ze_deps.data()));
-    if (out_event) event_t::from(out_dep).append(out_event);
+    if (out_event) event_t::from(out_dep) = event_t(out_event);
 
     return status::success;
 }
@@ -204,14 +269,17 @@ status_t stream_impl_t::fill(const impl::memory_storage_t &dst, uint8_t pattern,
     if (size == 0) return status::success;
 
     const auto &ze_deps = event_t::from(deps);
-    ze_event_handle_t out_event;
+    ze_event_handle_t out_event = nullptr;
     {
+        // Hold `list_mutex()` continuously across event creation and append so
+        // a concurrent `wait()` cannot reclaim `out_event` before submission.
         std::lock_guard<std::mutex> guard(list_mutex());
         out_event = create_event();
+        ZE_CHECK(ze::zeCommandListAppendMemoryFill(list(), dst.data_handle(),
+                &pattern, sizeof(pattern), size, out_event, ze_deps.size(),
+                ze_deps.data()));
     }
-    CHECK(append_memory_fill(list(), list_mutex(), dst.data_handle(), &pattern,
-            sizeof(pattern), size, out_event, ze_deps.size(), ze_deps.data()));
-    if (out_event) event_t::from(out_dep).append(out_event);
+    if (out_event) event_t::from(out_dep) = event_t(out_event);
 
     return status::success;
 }

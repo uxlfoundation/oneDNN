@@ -32,6 +32,8 @@ public:
 
     virtual status_t barrier() = 0;
 
+    virtual void pin_events() {}
+
 protected:
     bool has_zero_pad_primitive() const { return engine()->kind() == dnnl_gpu; }
 

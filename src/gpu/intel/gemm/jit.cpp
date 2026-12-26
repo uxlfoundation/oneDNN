@@ -356,8 +356,10 @@ status_t gen_t::launch_nocopy(const exec_ctx_t &ctx,
     auto status = parallel_for(ctx, nd_range, nocopy_kernel_, arg_list);
 
     if (zero_pool
-            && (nocopy_info()->fusedBeta() || nocopy_info()->fusedPostOps()))
+            && (nocopy_info()->fusedBeta() || nocopy_info()->fusedPostOps())) {
+        if (zp_token >= 0) compute_stream->pin_events();
         zero_pool->async_release(zp_token, compute_stream->ctx().get_deps());
+    }
 
     return status;
 }

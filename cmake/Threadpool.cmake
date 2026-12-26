@@ -82,6 +82,7 @@ if("${DNNL_CPU_THREADING_RUNTIME}" STREQUAL "THREADPOOL")
                     absl::base
                     absl::check
                     absl::core_headers
+                    absl::flat_hash_map
                     absl::inlined_vector
                     absl::log
                     absl::span

@@ -41,14 +41,16 @@ if(NOT GIT_FOUND OR RESULT)
     set(DNNL_VERSION_HASH "N/A")
 endif()
 
-configure_file(
+configure_header_with_definitions(
     "${PROJECT_SOURCE_DIR}/include/oneapi/dnnl/dnnl_version.h.in"
     "${PROJECT_BINARY_DIR}/include/oneapi/dnnl/dnnl_version.h"
+    VERSION_HEADER_DEFINITIONS
 )
 
-configure_file(
+configure_header_with_definitions(
     "${PROJECT_SOURCE_DIR}/include/oneapi/dnnl/dnnl_version_hash.h.in"
     "${PROJECT_BINARY_DIR}/include/oneapi/dnnl/dnnl_version_hash.h"
+    VERSION_HASH_HEADER_DEFINITIONS
 )
 
 if(WIN32)

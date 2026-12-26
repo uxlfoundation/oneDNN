@@ -22,7 +22,16 @@
 
 #include "oneapi/dnnl/dnnl_common_types.h"
 #include "oneapi/dnnl/dnnl_config.h"
+#ifndef DNNL_NO_BUILD_HEADERS
+#if (defined(__cplusplus) && __cplusplus >= 201703L) \
+        || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#if __has_include("oneapi/dnnl/dnnl_version.h")
 #include "oneapi/dnnl/dnnl_version.h"
+#endif
+#else
+#include "oneapi/dnnl/dnnl_version.h"
+#endif
+#endif
 
 #ifdef __cplusplus
 extern "C" {

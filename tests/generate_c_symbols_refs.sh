@@ -19,11 +19,6 @@ dnnl_root="$1"
 output="$2"
 shift 2
 
-for element do
-  set -- "$@" "-I$element"
-  shift
-done
-
 {
     echo '#include "oneapi/dnnl/dnnl.h"'
     echo "const void *c_functions[] = {"

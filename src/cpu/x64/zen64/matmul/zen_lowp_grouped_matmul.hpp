@@ -55,9 +55,9 @@ struct zen_lowp_grouped_scale_info_t {
 };
 #endif
 
-// Low-precision Zen grouped matmul (2Dx3D, MoE pattern): grouped src
-// [total_M, K] x dense weights [G, K, N] -> grouped dst [total_M, N], run as
-// one ZenDNN group_matmul_direct call with a descriptor per expert. Separate
+// Low-precision Zen grouped matmul (variable M, MoE pattern): grouped src
+// {G, *, K} x dense weights [G, K, N] -> grouped dst {G, *, N}, run as one
+// ZenDNN group_matmul_direct call with a descriptor per expert. Separate
 // from the f32/bf16 zen_grouped_matmul_t so the floating-point path is
 // unaffected.
 // Symmetric static int8 only:
@@ -66,7 +66,7 @@ struct zen_lowp_grouped_scale_info_t {
 //     with per-expert per-column or K-blocked wei, or K-blocked src with
 //     K-blocked wei of the same group size. The wei K group (K when
 //     per-column) is a multiple of 4 that divides K.
-//   bias: f32/bf16, [G, N].
+//   bias: f32/bf16, [G, 1, N].
 // Weights: plain abc/acb (abc only for s4), or zen_packed with the K group
 // size of the weight scales; format_any resolves to zen_packed. Everything
 // else declines to the reference grouped implementation.
@@ -105,15 +105,12 @@ private:
     // (buff / dims / leading_dim) is patched in at execute() time.
     std::vector<zen_lowp_gmm::matmul_post_op> postop_template_;
     // Per binary_mul post-op: slot in postop_template_, oneDNN post-op index
-    // (to fetch the src1 buffer), src1 element size (to slice per expert),
-    // whether src1 is grouped (its offsets are validated against dst at exec),
-    // and the src1 element offset0 (applied to the allocation base).
+    // (to fetch the grouped src1 buffers) and src1 element size (to slice per
+    // expert).
     struct binary_src1_t {
         int chain_idx;
         int po_idx;
         size_t elem_sz;
-        bool is_grouped;
-        dim_t offset0;
     };
     std::vector<binary_src1_t> binary_src1_;
 

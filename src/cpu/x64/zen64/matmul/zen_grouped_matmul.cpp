@@ -75,17 +75,13 @@ status_t zen_grouped_matmul_t::pd_t::init(const engine_t *engine) {
     // Grouped src/dst selects the variable M pattern.
     VDISPATCH_MATMUL(src_d.is_grouped_desc() && dst_d.is_grouped_desc(),
             VERBOSE_UNSUPPORTED_SPARSE_CFG);
-    // The dims and strides below are still for 2D grouped mds, 3D grouped mds
-    // go to the reference implementation
-    VDISPATCH_MATMUL(
-            src_d.ndims() == 2, VERBOSE_BAD_NDIMS, "src", src_d.ndims());
 
     VDISPATCH_MATMUL(
             !has_runtime_dims_or_strides(), VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
-    const dim_t total_M = dst_d.dims()[0];
-    const dim_t K = src_d.dims()[1];
-    const dim_t N = dst_d.dims()[1];
+    const dim_t total_M = M();
+    const dim_t K = src_d.dims()[2];
+    const dim_t N = dst_d.dims()[2];
     const dim_t G = weights_md(0)->dims[0];
 
     // M, N, K, the group count and the leading dimensions are passed as
@@ -101,12 +97,12 @@ status_t zen_grouped_matmul_t::pd_t::init(const engine_t *engine) {
     // non-unit inner stride cannot be expressed that way.
     const auto &src_str = src_d.strides();
     const auto &dst_str = dst_d.strides();
-    // src [total_M, K]: K contiguous, row stride == K.
+    // src {G, *, K}: K contiguous, row stride == K.
     VDISPATCH_MATMUL(
-            src_str[1] == 1 && src_str[0] == K, VERBOSE_UNSUPPORTED_TAG);
-    // dst [total_M, N]: N contiguous, row stride == N.
+            src_str[2] == 1 && src_str[1] == K, VERBOSE_UNSUPPORTED_TAG);
+    // dst {G, *, N}: N contiguous, row stride == N.
     VDISPATCH_MATMUL(
-            dst_str[1] == 1 && dst_str[0] == N, VERBOSE_UNSUPPORTED_TAG);
+            dst_str[2] == 1 && dst_str[1] == N, VERBOSE_UNSUPPORTED_TAG);
 
     // Supported floating-point configurations:
     //   f32, bf16 and f16, each uniform, plus bf16 or f16 with an f32
@@ -167,18 +163,18 @@ status_t zen_grouped_matmul_t::pd_t::init(const engine_t *engine) {
                         utils::one_of(bia_dt, bf16, f32))
                 && IMPLICATION(is_f16_gemm, utils::one_of(bia_dt, f16, f32));
         VDISPATCH_MATMUL(bia_dt_ok, VERBOSE_UNSUPPORTED_BIAS_CFG);
-        // Bias is a dense [G, N], including a submemory of that shape. An open
-        // layout resolves to it. Expert g is read at offset0 + g * N.
+        // Bias is a dense [G, 1, N], including a submemory of that shape. An
+        // open layout resolves to it. Expert g is read at offset0 + g * N.
         if (memory_desc_wrapper(bias_md_).format_any()) {
             VDISPATCH_MATMUL_SC(
-                    memory_desc_init_by_tag(bias_md_, format_tag::ab),
+                    memory_desc_init_by_tag(bias_md_, format_tag::abc),
                     VERBOSE_UNSUPPORTED_BIAS_CFG);
         }
         const memory_desc_wrapper bia_d(bias_md_);
         VDISPATCH_MATMUL(
                 bia_d.is_blocking_desc(), VERBOSE_UNSUPPORTED_BIAS_CFG);
         const auto &bia_str = bia_d.strides();
-        VDISPATCH_MATMUL(bia_str[1] == 1 && bia_str[0] == N,
+        VDISPATCH_MATMUL(bia_str[2] == 1 && bia_str[0] == N,
                 VERBOSE_UNSUPPORTED_BIAS_CFG);
     }
 
@@ -188,12 +184,11 @@ status_t zen_grouped_matmul_t::pd_t::init(const engine_t *engine) {
             VERBOSE_UNSUPPORTED_ATTR);
 
     // grouped_matmul_attr_check allows only eltwise and binary_mul post-ops,
-    // with a 2D src1. Supported here:
+    // with a 3D src1. Supported here:
     //   eltwise, unit scale: relu (alpha == 0), gelu_tanh, gelu_erf, tanh,
     //     logistic, swish.
-    //   binary_mul of a full per-row [total_M, N] operand, dense ab or
-    //     grouped, sliced per expert. A per-group [G, 1] or per-row
-    //     [total_M, 1] operand is not supported.
+    //   binary_mul of a full grouped {G, *, N} operand, sliced per expert. A
+    //     per-group [G, 1, 1] or per-row {G, *, 1} operand is not supported.
     auto check_postops = [&]() -> bool {
         const auto &po = attr()->post_ops_;
         for (int i = 0; i < po.len(); i++) {
@@ -221,21 +216,12 @@ status_t zen_grouped_matmul_t::pd_t::init(const engine_t *engine) {
                 // the matmul itself is f32 or bf16.
                 if (s1.data_type == f16 && !mayiuse(avx512_core_fp16))
                     return false;
+                // Only a full grouped {G, *, N} operand is supported: N
+                // contiguous, row stride == N.
                 const memory_desc_wrapper s1_d(s1);
-                if (s1_d.format_any()) return false;
-                // Only a full per-row [total_M, N] operand is supported.
-                if (s1.dims[0] != total_M || s1.dims[1] != N) return false;
-                // With total_M == G and N == 1, a dense operand is read as one
-                // value per expert, but execution slices it per row. A grouped
-                // operand is always per row.
-                if (!s1_d.is_grouped_desc() && total_M == G && N == 1)
-                    return false;
-                if (s1_d.is_grouped_desc()) {
-                    const auto &s1_str = s1_d.strides();
-                    if (s1_str[1] != 1 || s1_str[0] != N) return false;
-                } else if (!s1_d.matches_one_of_tag(format_tag::ab)) {
-                    return false;
-                }
+                if (!s1_d.is_grouped_desc() || s1.dims[2] != N) return false;
+                const auto &s1_str = s1_d.strides();
+                if (s1_str[2] != 1 || s1_str[1] != N) return false;
             }
         }
         return true;
@@ -274,10 +260,8 @@ status_t zen_grouped_matmul_t::init(engine_t *engine) {
                 case f16: lpo.dtype = zd::f16; break;
                 default: return status::runtime_error;
             }
-            const memory_desc_wrapper s1_d(e.binary.src1_desc);
             binary_src1_.push_back({static_cast<int>(postop_template_.size()),
-                    i, types::data_type_size(e.binary.src1_desc.data_type),
-                    s1_d.is_grouped_desc(), s1_d.offset0()});
+                    i, types::data_type_size(e.binary.src1_desc.data_type)});
         } else {
             switch (e.eltwise.alg) {
                 case alg_kind::eltwise_relu: lpo.po_type = pot::relu; break;
@@ -315,7 +299,7 @@ status_t zen_grouped_matmul_t::execute(const exec_ctx_t &ctx) const {
     const dim_t group_count = wei_d.dims()[0];
     const dim_t K = wei_d.dims()[wei_d.ndims() - 2];
     const dim_t N = wei_d.dims()[wei_d.ndims() - 1];
-    const dim_t total_M = src_d.dims()[0];
+    const dim_t total_M = pd()->M();
 
     const auto src_dt = src_d.data_type();
     const auto wei_dt = wei_d.data_type();
@@ -384,21 +368,16 @@ status_t zen_grouped_matmul_t::execute(const exec_ctx_t &ctx) const {
     const zd zcompute
             = utils::everyone_is(f16, src_dt, wei_dt) ? zd::f16 : zd::f32;
 
-    // Each binary_mul takes the full [total_M, N] operand, dense or grouped.
-    // An expert uses the rows at its destination offset.
+    // Each binary_mul takes the full grouped {G, *, N} operand. An expert uses
+    // the rows at its destination offset.
     std::vector<const char *> bin_src1_base(binary_src1_.size());
     std::vector<const int32_t *> bin_src1_offsets(binary_src1_.size(), nullptr);
     for (size_t k = 0; k < binary_src1_.size(); k++) {
         const int po_arg
                 = DNNL_ARG_ATTR_MULTIPLE_POST_OP(binary_src1_[k].po_idx)
                 | DNNL_ARG_SRC_1;
-        // A submemory keeps its selected rows at offset0. Add that before
-        // slicing per expert.
-        bin_src1_base[k] = CTX_IN_MEM(const char *, po_arg)
-                + static_cast<size_t>(binary_src1_[k].offset0)
-                        * binary_src1_[k].elem_sz;
-        if (binary_src1_[k].is_grouped)
-            bin_src1_offsets[k] = CTX_IN_MEM(const int32_t *, po_arg, 1);
+        bin_src1_base[k] = CTX_IN_MEM(const char *, po_arg, 0);
+        bin_src1_offsets[k] = CTX_IN_MEM(const int32_t *, po_arg, 1);
     }
 
     for (dim_t g = 0; g < group_count; ++g) {
@@ -413,7 +392,6 @@ status_t zen_grouped_matmul_t::execute(const exec_ctx_t &ctx) const {
             return status::invalid_arguments;
 
         for (size_t k = 0; k < binary_src1_.size(); k++) {
-            if (!bin_src1_offsets[k]) continue;
             const dim_t bin_start = (g == 0) ? 0 : bin_src1_offsets[k][g - 1];
             const dim_t bin_end = bin_src1_offsets[k][g];
             if (bin_start != dst_start || bin_end != dst_end)

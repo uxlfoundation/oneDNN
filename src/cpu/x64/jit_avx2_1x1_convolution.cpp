@@ -209,8 +209,7 @@ void jit_avx2_1x1_convolution_fwd_t::execute_forward_thr(const int ithr,
 
         if (pd()->rtus_.reduce_src_) {
             rp.ws = rtus_space + ithr * pd()->rtus_.space_per_thread_
-                    + (is_src_layout_nxc ? ic_off_idx
-                                         : jcp.is * ic_off_idx * jcp.ic_block);
+                    + rtus_ws_offset(jcp, 0, ic_off_idx);
 
             if (ocb == ocb_start) {
                 rp.src = src + data_blk_off(src_d, n, ic_off_idx, id, ih, iw);
@@ -645,7 +644,8 @@ void jit_avx2_1x1_convolution_bwd_weights_t::execute_backward_weights(
 
                         rp.ws = rtus_space
                                 + ithr * pd()->rtus_.space_per_thread_
-                                + (ic_b * jcp.is + sp) * jcp.ic_block;
+                                + rtus_ws_offset(
+                                        jcp, sp, is_src_layout_nxc ? 0 : ic_b);
                         size_t src_offset
                                 = iw * src_d.blocking_desc().strides[ndims - 1];
                         if (ndims > 3)

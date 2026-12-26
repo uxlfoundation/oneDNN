@@ -78,13 +78,25 @@ struct jit_uni_dw_convolution_fwd_t : public primitive_t {
             CHECK(jit_uni_dw_conv_fwd_kernel_base_t::init_conf(jcp_, isa,
                     *desc(), src_md_, weights_md_, bias_md_, dst_md_, *attr()));
 
+            if (jcp_.with_bias && uses_logical_bias_offsets()) {
+                const memory_desc_wrapper bias_d(&bias_md_);
+                VDISPATCH_CONV(
+                        bias_d.is_blocking_desc(), VERBOSE_UNSUPPORTED_TAG);
+                pack_bias_ = !bias_d.matches_tag(format_tag::x);
+            }
             auto scratchpad = scratchpad_registry().registrar();
             jit_uni_dw_conv_fwd_kernel_base_t::init_scratchpad(
-                    scratchpad, jcp_);
+                    scratchpad, jcp_, pack_bias_);
 
             return status::success;
         }
 
+        // The standalone FP32 and BF16 kernels index bias from channel zero.
+        bool uses_logical_bias_offsets() const {
+            return utils::one_of(jcp_.src_dt, data_type::f32, data_type::bf16)
+                    && !jcp_.is_fused_conv;
+        }
+        bool pack_bias_ = false;
         jit_conv_conf_t jcp_ = utils::zero<decltype(jcp_)>();
     };
 
@@ -108,6 +120,7 @@ struct jit_uni_dw_convolution_fwd_t : public primitive_t {
 private:
     static int get_exec_num_of_threads(
             const memory_desc_wrapper &dst_d, const jit_conv_conf_t &jcp);
+    const float *prepare_bias(const exec_ctx_t &ctx) const;
     void execute_forward(const exec_ctx_t &ctx) const;
     const pd_t *pd() const { return (const pd_t *)primitive_t::pd().get(); }
 

@@ -2368,12 +2368,29 @@ DNNL_GRAPH_OP_SCHEMA(_sdpa, 1,
                 .set_attr(op_attr::vs_acc_mode, true, attribute_kind::s)
                 .set_shape_inference_function(infer_dnnl_sdpa_output_shape))
 
-// Backward op for SDPA
+// SDPA backward operation:
+//
+// Inputs:
+//   0 query     [B, Hq,  Sq, Dqk]
+//   1 key       [B, Hkv, Dqk, Skv]
+//   2 value     [B, Hkv, Skv, Dv]
+//   3 dst       [B, Hq,  Sq, Dv]
+//   4 stats     [B, Hq,  Sq, 1]   (one log-sum-exp per query)
+//   5 diff_dst  [B, Hq,  Sq, Dv]
+// Optional inputs follow in order, omitting absent groups: scalar scale,
+// explicit mask broadcastable to [B, Hq, Sq, Skv], then dropout scalars
+// (seed, offset, probability).
+//
+// Outputs:
+//   0 diff_query [B, Hq,  Sq, Dqk]
+//   1 diff_key   [B, Hkv, Dqk, Skv]
+//   2 diff_value [B, Hkv, Skv, Dv]
+//   3 scratchpad sized by the primitive descriptor
+//   4 diff_mask  [B, Hq,  Sq, Skv]
 DNNL_GRAPH_OP_SCHEMA(_sdpa_bwd, 1,
         op_schema_t()
                 .set_inputs_option(op_schema_t::param_num_option::variadic)
                 .set_outputs_option(op_schema_t::param_num_option::optional)
-                // Inputs: query, key, value, dst, diff_dst, [dS], [scale], [mask]
                 .set_num_inputs(std::set<size_t>({5, 32}))
                 .set_num_outputs(std::set<size_t>({4, 5}))
                 .set_input(0, "query")
@@ -2384,7 +2401,6 @@ DNNL_GRAPH_OP_SCHEMA(_sdpa_bwd, 1,
                 .set_input(5, "diff_dst")
                 .set_input(6, "scale") // optional
                 .set_input(7, "mask") // optional
-                // Outputs: diff_query, diff_key, diff_value, scratchpad, diff_mask
                 .set_output(0, "diff_query")
                 .set_output(1, "diff_key")
                 .set_output(2, "diff_value")

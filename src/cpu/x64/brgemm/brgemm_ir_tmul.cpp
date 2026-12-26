@@ -91,49 +91,72 @@ struct tmul_compute_path_t : public compute_path_t {
     // tile.
     void pass_accumulators_to_output_path(ir::ir_t &ir, const conf_t &cfg,
             const out_block_t &blk, const std::vector<ir::vreg_t> &acc,
-            const std::function<void(const out_block_t &rows_blk,
-                    const std::vector<ir::vreg_t> &row_regs)> &output_path)
-            const override {
+            const output_path_fn_t &output_path) const override {
 
-        const data_type_t dt_acc = cfg.compute_path.dt_acc;
+        for (const out_block_t &rows_blk : output_path_rows(cfg, blk)) {
+            const int row = row_in_tile(cfg, blk, rows_blk);
+            if (row == 0)
+                ir.tstore(buf_ptr_, 0, acc[acc_index(cfg, blk, rows_blk)],
+                        buf_stride_);
+            output_path(rows_blk,
+                    load_rows(ir, cfg, rows_blk, row * buf_row_size(cfg)));
+        }
+    }
+
+    // Reads the rows from the slots in `ptr_buf` (`slot_off()`) that the last
+    // K step stored the tiles to.
+    void pass_stored_accumulators_to_output_path(ir::ir_t &ir,
+            const conf_t &cfg, const out_block_t &blk,
+            const output_path_fn_t &output_path) const override {
+
+        for (const out_block_t &rows_blk : output_path_rows(cfg, blk)) {
+            output_path(rows_blk,
+                    load_rows(ir, cfg, rows_blk,
+                            slot_rows_off(cfg, blk, rows_blk)));
+        }
+    }
+
+    // `rows_per_output_path_call` rows of one tile in each entry, the tiles in
+    // row order.
+    std::vector<out_block_t> output_path_rows(
+            const conf_t &cfg, const out_block_t &blk) const override {
+
         const int rows_per_call = cfg.compute_path.rows_per_output_path_call;
         const int n_m = m_tiles(cfg, blk);
         const int n_n = blk.ld_block2;
+        std::vector<out_block_t> rows;
 
         for (int m = 0; m < n_m; m++) {
             for (int n = 0; n < n_n; n++) {
-                const int i = m * n_n + n;
-                ir.tstore(buf_ptr_, 0, acc[i], buf_stride_);
-
                 // The tile store writes only the columns of the tile, so the
                 // load of a row of the N tail zeroes the rest.
                 const ir::vreg_t ld_tail_mask = is_n_tail(blk, n)
                         ? blk.ld_tail_mask
                         : ir::vreg_t::none;
-                const int rows = c_tile_shape(cfg, blk, m, n).rows;
+                const int tile_rows = c_tile_shape(cfg, blk, m, n).rows;
 
-                for (int bd = 0; bd < rows; bd += rows_per_call) {
-                    const int bd_block = std::min(rows_per_call, rows - bd);
-                    std::vector<ir::vreg_t> row_regs(bd_block);
-
-                    for (int r = 0; r < bd_block; r++) {
-                        const dim_t off = (bd + r) * buf_row_size(cfg);
-                        row_regs[r] = ir.new_vec(dt_acc);
-                        if (ld_tail_mask == ir::vreg_t::none) {
-                            ir.vload(row_regs[r], buf_ptr_, off, dt_acc);
-                        } else {
-                            ir.vload_masked(row_regs[r], buf_ptr_, off,
-                                    ld_tail_mask, dt_acc);
-                        }
-                    }
-
+                for (int bd = 0; bd < tile_rows; bd += rows_per_call) {
+                    const int bd_block
+                            = std::min(rows_per_call, tile_rows - bd);
                     const dim_t bd_start
                             = blk.bd_start + m * m_tile_rows(cfg) + bd;
-                    const out_block_t rows_blk = {bd_block, 1, bd_start,
-                            cfg.ld_pos(blk, n), ld_tail_mask};
-                    output_path(rows_blk, row_regs);
+                    rows.push_back({bd_block, 1, bd_start, cfg.ld_pos(blk, n),
+                            ld_tail_mask});
                 }
             }
+        }
+        return rows;
+    }
+
+    // Stores each tile to its own slot in `ptr_buf`. The K steps of the next
+    // block read the rows from there while the tiles of that block take new
+    // values.
+    void store_accumulators_for_next_block(ir::ir_t &ir, const conf_t &cfg,
+            const out_block_t &blk,
+            const std::vector<ir::vreg_t> &acc) const override {
+
+        for (int i = 0; i < (int)acc.size(); i++) {
+            store_accumulator_to_slot(ir, cfg, acc, i);
         }
     }
 
@@ -191,6 +214,10 @@ struct tmul_compute_path_t : public compute_path_t {
     // The prefetches of accumulator `i` in `interleave` go before the `tmma`
     // into it. Every store of the accumulator follows its `tmma` in the last K
     // step of the block, so each prefetch precedes the store of its line.
+    //
+    // The rows of `interleave.prev` are spread over the `tmma` of the K step
+    // (`prev_rows_pos()`). Each entry goes after a `tmma`, and the prefetches
+    // of its rows go right before that `tmma`.
     void emit_microkernel(ir::ir_t &ir, const conf_t &cfg,
             const out_block_t &blk, const std::vector<ir::vreg_t> &acc,
             ir::vreg_t a_ptr, ir::vreg_t b_ptr, dim_t rd_start, int rd_loop,
@@ -227,22 +254,22 @@ struct tmul_compute_path_t : public compute_path_t {
                 // of the previous M tile when `n` is 0.
                 if (n > 0) {
                     const int i = m * n_n + n - 1;
-                    emit_prefetches_before_tmma(ir, interleave, i);
+                    emit_prefetches_before_tmma(ir, cfg, interleave, i, n_acc);
                     ir.tmma(acc[i], a[m], b[n - 1]);
-                    emit_stores_after_tmma(
+                    emit_interleave_after_tmma(
                             ir, cfg, blk, acc, interleave, i + 1);
                 } else if (m > 0) {
                     const int i = m * n_n - 1;
-                    emit_prefetches_before_tmma(ir, interleave, i);
+                    emit_prefetches_before_tmma(ir, cfg, interleave, i, n_acc);
                     ir.tmma(acc[i], a[m - 1], b[n_n - 1]);
-                    emit_stores_after_tmma(
+                    emit_interleave_after_tmma(
                             ir, cfg, blk, acc, interleave, i + 1);
                 }
             }
         }
-        emit_prefetches_before_tmma(ir, interleave, n_acc - 1);
+        emit_prefetches_before_tmma(ir, cfg, interleave, n_acc - 1, n_acc);
         ir.tmma(acc.back(), a.back(), b.back());
-        emit_stores_after_tmma(ir, cfg, blk, acc, interleave, n_acc);
+        emit_interleave_after_tmma(ir, cfg, blk, acc, interleave, n_acc);
     }
 
 private:
@@ -255,8 +282,8 @@ private:
     ir::vreg_t a_stride_, b_stride_, c_stride_;
 
     // `ptr_buf` and the row stride of a tile there, in bytes. `none` when
-    // post-ops are not applicable. `get_wsp_buffer_size()` reserves at least
-    // a tile there.
+    // post-ops are not applicable. `get_wsp_buffer_size()` reserves a tile
+    // there for each accumulator of a block.
     ir::vreg_t buf_ptr_ = ir::vreg_t::none;
     ir::vreg_t buf_stride_ = ir::vreg_t::none;
 
@@ -309,10 +336,51 @@ private:
         ir.tstore(c_ptr, c_tile_off(cfg, blk, m, n), acc[i], c_stride_);
     }
 
-    // Emits the prefetches of `interleave` for accumulator `i`, which go before
-    // the `tmma` into it.
-    static void emit_prefetches_before_tmma(
-            ir::ir_t &ir, const k_step_interleave_t &interleave, int i) {
+    // Stores the accumulator `i` to its slot in `ptr_buf`.
+    void store_accumulator_to_slot(ir::ir_t &ir, const conf_t &cfg,
+            const std::vector<ir::vreg_t> &acc, int i) const {
+        ir.tstore(buf_ptr_, slot_off(cfg, i), acc[i], buf_stride_);
+    }
+
+    // Stores the accumulator `i` of `blk` in a K step: to its slot with
+    // `interleave.to_output_path`, to C or D at `interleave.store_ptr`
+    // otherwise.
+    void store_accumulator_in_k_step(ir::ir_t &ir, const conf_t &cfg,
+            const out_block_t &blk, const std::vector<ir::vreg_t> &acc, int i,
+            const k_step_interleave_t &interleave) const {
+
+        if (interleave.to_output_path) {
+            store_accumulator_to_slot(ir, cfg, acc, i);
+        } else {
+            store_accumulator(ir, cfg, blk, acc, i, interleave.store_ptr);
+        }
+    }
+
+    // Emits what goes before the `tmma` into accumulator `i` of a K step with
+    // `n_acc` of them: the prefetches of the rows of `interleave.prev` that
+    // `prev_rows_pos()` places after it, then the prefetches of `interleave`
+    // for the accumulator.
+    static void emit_prefetches_before_tmma(ir::ir_t &ir, const conf_t &cfg,
+            const k_step_interleave_t &interleave, int i, int n_acc) {
+
+        const prev_block_t &prev = interleave.prev;
+        const int n_rows = (int)prev.rows.size();
+        for (int j = 0; j < n_rows && !prev.prefetches.empty(); j++) {
+            if (prev_rows_pos(cfg, interleave, j, n_acc) != i) continue;
+
+            // One prefetch per row of the accumulator, or none for an N tile
+            // that shares its lines with an earlier one.
+            const out_block_t &rows_blk = prev.rows[j];
+            const std::vector<prefetch_t> &acc_prefetches
+                    = prev.prefetches[acc_index(cfg, prev.blk, rows_blk)];
+            if (acc_prefetches.empty()) continue;
+
+            const int row = row_in_tile(cfg, prev.blk, rows_blk);
+            for (int r = row; r < row + rows_blk.bd_block; r++) {
+                const prefetch_t &p = acc_prefetches[r];
+                ir.prefetch(p.ptr, p.off, p.kind);
+            }
+        }
 
         if (interleave.prefetches.empty()) return;
         for (const prefetch_t &p : interleave.prefetches[i]) {
@@ -320,15 +388,12 @@ private:
         }
     }
 
-    // Emits what follows the `n_tmma`-th `tmma` of a K step of `blk`: the
-    // stores of `prev`, the loads or zeroes that `init_or_load_pos()` places
-    // there, then at most one store of an accumulator of `blk`.
-    //
-    // With `next_block`, each accumulator is stored `store_delay` `tmma` after
-    // its last one, so the last `store_delay` accumulators are stored in the
-    // first K step of the next block. With `block`, each one is stored right
-    // after its last `tmma`.
-    void emit_stores_after_tmma(ir::ir_t &ir, const conf_t &cfg,
+    // Emits the part of `interleave` that follows the `n_tmma`-th `tmma` of a
+    // K step of `blk`: the stores of `prev`, the loads or zeroes that
+    // `init_or_load_pos()` places there, the output path of the rows of
+    // `prev` that `prev_rows_pos()` places there, then the stores of `blk`
+    // that `acc_store_pos()` places there.
+    void emit_interleave_after_tmma(ir::ir_t &ir, const conf_t &cfg,
             const out_block_t &blk, const std::vector<ir::vreg_t> &acc,
             const k_step_interleave_t &interleave, int n_tmma) const {
 
@@ -337,22 +402,44 @@ private:
 
         for (int i = 0; i < (int)prev.acc.size(); i++) {
             if (prev_store_pos(i, n_acc, prev) != n_tmma) continue;
-            store_accumulator(
-                    ir, cfg, prev.blk, prev.acc, i, interleave.store_ptr);
+            store_accumulator_in_k_step(
+                    ir, cfg, prev.blk, prev.acc, i, interleave);
         }
         for (int i = 0; i < n_acc; i++) {
             if (init_or_load_pos(i, n_acc, prev) != n_tmma) continue;
             init_or_load_accumulator(ir, cfg, blk, acc, i, interleave.c_ptr);
         }
 
-        if (interleave.acc_stores == acc_stores_t::none) return;
+        const int n_rows = (int)prev.rows.size();
+        for (int j = 0; j < n_rows; j++) {
+            if (prev_rows_pos(cfg, interleave, j, n_acc) + 1 != n_tmma)
+                continue;
+            const out_block_t &rows_blk = prev.rows[j];
+            prev.output_path(rows_blk,
+                    load_rows(ir, cfg, rows_blk,
+                            slot_rows_off(cfg, prev.blk, rows_blk)));
+        }
 
+        if (interleave.acc_stores == acc_stores_t::none) return;
+        for (int i = 0; i < n_acc; i++) {
+            if (acc_store_pos(i, n_acc, interleave.acc_stores) != n_tmma)
+                continue;
+            store_accumulator_in_k_step(ir, cfg, blk, acc, i, interleave);
+        }
+    }
+
+    // Returns the number of the `tmma` of the last K step of a block with
+    // `n_acc` accumulators after which `acc_stores` stores the accumulator
+    // `i`, or 0 when the first K step of the next block stores it
+    // (`prev_store_pos()`). With `next_block` it is the `store_delay`-th
+    // `tmma` after the last one into the accumulator, so the last
+    // `store_delay` accumulators are left to the next block. With `block` it
+    // is the last one into the accumulator.
+    static int acc_store_pos(int i, int n_acc, acc_stores_t acc_stores) {
         int delay = 0;
-        if (interleave.acc_stores == acc_stores_t::next_block)
-            delay = store_delay;
-        const int stored = n_tmma - 1 - delay;
-        if (stored >= 0)
-            store_accumulator(ir, cfg, blk, acc, stored, interleave.store_ptr);
+        if (acc_stores == acc_stores_t::next_block) delay = store_delay;
+        const int pos = i + 1 + delay;
+        return pos <= n_acc ? pos : 0;
     }
 
     // Returns the number of the `tmma` of the first K step after which the
@@ -382,6 +469,103 @@ private:
             if (pos > 0 && pos + store_delay - 1 == i) return pos;
         }
         return 0;
+    }
+
+    // Returns the `tmma` of a K step with `n_tmma` of them that the `j`-th of
+    // `n` items goes with, counted from 0. The items are spread evenly, and
+    // the first one goes with the first `tmma`.
+    static int spread_pos(int j, int n, int n_tmma) {
+        return (int)((dim_t)j * n_tmma / n);
+    }
+
+    // Returns the `tmma`, counted from 0, of a K step with `n_acc` of them
+    // that the entry `j` of the rows of `interleave.prev` goes with. The
+    // entries are spread evenly (`spread_pos()`), within two bounds set by
+    // the slot that holds the rows of the entry:
+    //   - the first K step stores the accumulators that `prev` left to it to
+    //     their slots (`prev_store_pos()`), so an entry goes no earlier than
+    //     the store to its slot
+    //   - with `interleave.to_output_path`, the last K step of a block stores
+    //     its accumulators over the slots of `prev` (`acc_store_pos()`), so
+    //     an entry goes no later than the store over its slot
+    static int prev_rows_pos(const conf_t &cfg,
+            const k_step_interleave_t &interleave, int j, int n_acc) {
+
+        const prev_block_t &prev = interleave.prev;
+        const int slot = acc_index(cfg, prev.blk, prev.rows[j]);
+
+        int first_pos = 0;
+        if (!prev.acc.empty()) {
+            const int prev_pos = prev_store_pos(slot, n_acc, prev);
+            if (prev_pos > 0) first_pos = prev_pos - 1;
+        }
+        int pos = std::max(
+                spread_pos(j, (int)prev.rows.size(), n_acc), first_pos);
+
+        if (interleave.to_output_path && slot < n_acc
+                && interleave.acc_stores != acc_stores_t::none) {
+            const int store_pos
+                    = acc_store_pos(slot, n_acc, interleave.acc_stores);
+            // The store over the slot follows the store of `prev` to it, as a
+            // block with `acc_stores_t::block` never has more accumulators
+            // than `prev` (only the last block along a level has fewer).
+            assert(store_pos == 0 || store_pos - 1 >= first_pos);
+            if (store_pos > 0) pos = std::min(pos, store_pos - 1);
+        }
+        return pos;
+    }
+
+    // Loads the rows of `rows_blk` from `ptr_buf` at byte offset `off`, one
+    // register per row.
+    std::vector<ir::vreg_t> load_rows(ir::ir_t &ir, const conf_t &cfg,
+            const out_block_t &rows_blk, dim_t off) const {
+
+        const data_type_t dt_acc = cfg.compute_path.dt_acc;
+        std::vector<ir::vreg_t> row_regs(rows_blk.bd_block);
+
+        for (int r = 0; r < rows_blk.bd_block; r++) {
+            const dim_t row_off = off + r * buf_row_size(cfg);
+            row_regs[r] = ir.new_vec(dt_acc);
+            if (rows_blk.ld_tail_mask == ir::vreg_t::none) {
+                ir.vload(row_regs[r], buf_ptr_, row_off, dt_acc);
+            } else {
+                ir.vload_masked(row_regs[r], buf_ptr_, row_off,
+                        rows_blk.ld_tail_mask, dt_acc);
+            }
+        }
+        return row_regs;
+    }
+
+    // Index of the accumulator of `blk` that holds the rows of `rows_blk`, an
+    // entry of `output_path_rows()`.
+    static int acc_index(const conf_t &cfg, const out_block_t &blk,
+            const out_block_t &rows_blk) {
+        const int m
+                = (int)((rows_blk.bd_start - blk.bd_start) / m_tile_rows(cfg));
+        const int n = (int)((rows_blk.ld_start - blk.ld_start)
+                / cfg.blocking.ld_block);
+        return m * blk.ld_block2 + n;
+    }
+
+    // Row of its tile that `rows_blk`, an entry of `output_path_rows()` for
+    // `blk`, starts at.
+    static int row_in_tile(const conf_t &cfg, const out_block_t &blk,
+            const out_block_t &rows_blk) {
+        return (int)((rows_blk.bd_start - blk.bd_start) % m_tile_rows(cfg));
+    }
+
+    // Byte offset in `ptr_buf` of the slot of accumulator `i`, see
+    // `store_accumulators_for_next_block()`.
+    static dim_t slot_off(const conf_t &cfg, int i) {
+        return i * m_tile_rows(cfg) * buf_row_size(cfg);
+    }
+
+    // Byte offset in `ptr_buf` of the rows of `rows_blk`, an entry of
+    // `output_path_rows()` for `blk`, in the slot of their accumulator.
+    static dim_t slot_rows_off(const conf_t &cfg, const out_block_t &blk,
+            const out_block_t &rows_blk) {
+        return slot_off(cfg, acc_index(cfg, blk, rows_blk))
+                + row_in_tile(cfg, blk, rows_blk) * buf_row_size(cfg);
     }
 
     // Rows of the M tiles at index 0 of `a_tile` and `c_tile`. When M has

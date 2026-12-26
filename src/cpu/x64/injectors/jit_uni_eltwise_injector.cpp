@@ -185,7 +185,8 @@ void jit_uni_eltwise_injector_t<Wmm>::injector_preamble(
         for (int gpr_idx = Operand::R15; gpr_idx >= 0; gpr_idx--) {
             // Restrict using stack GPR and table address GPR as temporary.
             if (preserved_gprs_count < n_gprs_to_preserve
-                    && !utils::one_of(gpr_idx, p_table_.getIdx(), Operand::RSP))
+                    && !utils::one_of(
+                            gpr_idx, reg_table_.getIdx(), Operand::RSP))
                 preserved_gpr_indices_[preserved_gprs_count++] = gpr_idx;
         }
         assert(preserved_gprs_count == n_gprs_to_preserve);
@@ -196,7 +197,7 @@ void jit_uni_eltwise_injector_t<Wmm>::injector_preamble(
     }
 
     if (save_state_) {
-        if (preserve_p_table_) h->push(p_table_);
+        if (save_reg_table_) h->push(reg_table_);
 
         for (int i = 0; i < preserved_gprs_count; ++i)
             h->push(Reg64(preserved_gpr_indices_[i]));
@@ -313,7 +314,7 @@ void jit_uni_eltwise_injector_t<Wmm>::injector_postamble() {
             i >= 0; --i)
         h->pop(Reg64(preserved_gpr_indices_[i]));
 
-    if (preserve_p_table_) h->pop(p_table_);
+    if (save_reg_table_) h->pop(reg_table_);
 }
 
 template <typename Wmm>
@@ -536,7 +537,7 @@ void jit_uni_eltwise_injector_t<Wmm>::tanh_compute_vector_fwd(
     auto gather_coefficient
             = [&](Vmm vmm_coeff, int coeff_idx, Vmm vmm_pol_idx) {
         if (has_avx2_ && !has_avx512_core_) {
-            Xbyak::Address idx_addr = ptr[p_table_ + coeffs_off(coeff_idx)
+            Xbyak::Address idx_addr = ptr[reg_table_ + coeffs_off(coeff_idx)
                     + vmm_pol_idx * sizeof(float)];
             // Set the mask to all ones to gather a full register. A
             // successful `vgatherdps` zeroes its mask, so the mask has to be
@@ -944,7 +945,7 @@ void jit_uni_eltwise_injector_t<Wmm>::log_compute_vector_fwd(
 
     auto gather_table_values
             = [&](const Vmm &vmm_dst, const Vmm &vmm_idxs, dim_t offt = 0) {
-        Xbyak::Address table_idx = h->ptr[p_table_ + table_start_idx + offt
+        Xbyak::Address table_idx = h->ptr[reg_table_ + table_start_idx + offt
                 + vmm_idxs * sizeof(float)];
         if (has_avx512_core_) {
             h->kmovw(k_mask_, table_val(log_full_k_reg_mask));
@@ -954,7 +955,7 @@ void jit_uni_eltwise_injector_t<Wmm>::log_compute_vector_fwd(
             h->vgatherdps(vmm_dst, table_idx, vmm_mask_);
         } else {
             Xbyak::Reg64 reg_tmp
-                    = p_table_.getIdx() != h->r9.getIdx() ? h->r9 : h->r10;
+                    = reg_table_.getIdx() != h->r9.getIdx() ? h->r9 : h->r10;
 
             const int gpr_size = 8;
             // save reg_tmp state as we are not allowed to spoil it.
@@ -970,7 +971,8 @@ void jit_uni_eltwise_injector_t<Wmm>::log_compute_vector_fwd(
                 h->mov(reg_tmp.cvt32(),
                         h->ptr[reg_vmm_stack_ptr_ + vlen_ + i * sizeof(float)]);
                 h->shl(reg_tmp.cvt32(), 2); // multiply by simd_w
-                table_idx = h->ptr[p_table_ + table_start_idx + offt + reg_tmp];
+                table_idx
+                        = h->ptr[reg_table_ + table_start_idx + offt + reg_tmp];
                 h->mov(reg_tmp.cvt32(), table_idx);
                 h->mov(h->ptr[reg_vmm_stack_ptr_ + vlen_ + i * sizeof(float)],
                         reg_tmp.cvt32());
@@ -2001,12 +2003,17 @@ template <typename Wmm>
 void jit_uni_eltwise_injector_t<Wmm>::compute_vector_range(
         const injector_utils::vmm_index_set_t &vmm_compute_idxs,
         const injector_utils::vmm_index_set_t &vmm_aux_indices,
-        const std::vector<int> &table_vmm_idxs) {
+        const std::vector<int> &table_vmm_idxs, int p_table_idx) {
     if (vmm_compute_idxs.empty()) return;
 
     assert(table_vmm_idxs.size() <= static_cast<size_t>(
                    n_preloadable_table_entries(isa_, alg_, is_fwd_)));
     table_vmm_idxs_ = table_vmm_idxs;
+    // Without `save_state`, the host loads the table address into `p_table`
+    // itself (`load_table_addr()`).
+    assert(p_table_idx == -1 || save_state_);
+    reg_table_ = p_table_idx == -1 ? p_table_ : Xbyak::Reg64(p_table_idx);
+    save_reg_table_ = save_state_ && preserve_p_table_ && p_table_idx == -1;
 
     const auto &start_idx_it = vmm_compute_idxs.begin();
     const auto &end_idx_it = vmm_compute_idxs.end();
@@ -2028,6 +2035,7 @@ void jit_uni_eltwise_injector_t<Wmm>::compute_vector_range(
     compute_body(start_idx_it, start_idx_tail_it);
     injector_postamble();
     table_vmm_idxs_.clear();
+    reg_table_ = p_table_;
 }
 
 template <typename Wmm>

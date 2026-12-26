@@ -152,7 +152,7 @@ void jit_uni_postops_injector_t<Vmm>::compute_vector_range(
         const injector_utils::vmm_index_set_t &vmm_idxs,
         const binary_injector::rhs_arg_dynamic_params_t &rhs_arg_params,
         const injector_utils::vmm_index_set_t &vmm_aux_indices,
-        const preloaded_table_t &preloaded_table) {
+        const preloaded_table_t &preloaded_table, int p_table_idx) {
 
     const cpu_isa_t isa = host_->max_cpu_isa();
     if (!vmm_aux_indices.empty()) {
@@ -204,7 +204,8 @@ void jit_uni_postops_injector_t<Vmm>::compute_vector_range(
             alg_to_eltwise_injector_.at(i).compute_vector_range(vmm_idxs,
                     eltwise_aux_indices,
                     table == preloaded_table.end() ? std::vector<int>()
-                                                   : table->second);
+                                                   : table->second,
+                    p_table_idx);
         } else if (post_op.is_like_binary()) {
             binary_injector_->compute_vector_range(vmm_idxs, rhs_arg_idx,
                     post_op, rhs_arg_params, helper_vmm_idx);

@@ -127,6 +127,8 @@ enum class op_kind_t {
     vstore_scalar,
     // dst = broadcast([base + disp]) (load one element, replicated across dst)
     vload_bcast,
+    // dst = imm elements of mem_dt at [base + disp], each widened to a dst lane
+    vload_widen,
     // dst += sum_{i=0}^{N-1} (s0[i] * s1[i]), where N is the dot length
     vdot,
     // dst = s0 * s1 + s2 (fused multiply-add). All four have the same type, and
@@ -136,6 +138,17 @@ enum class op_kind_t {
     vadd,
     // dst *= s0 (vector multiply)
     vmul,
+    // dst = (s0 != 0) ? all-ones : 0, per lane. Builds a boolean mask from a
+    // loaded condition for a later `vblend` to select between two vectors.
+    vcmp_ne_zero,
+    // dst = mask ? s0 : dst, per-lane select in place. The mask vreg (from
+    // set_mask_imm) is held in s1: active lanes take s0, inactive lanes keep
+    // dst. Used to neutralize a masked tail's unused lanes before a reduction
+    // (seed dst with the reduction's identity), and to apply a where/select
+    // mask.
+    vblend,
+    // dst = broadcast of s0's element 0 across all lanes (overwrites dst)
+    vbcast,
     // horizontal reduction of dst; result in element 0. s0 is scratch
     // (overwritten).
     vhreduce,
@@ -266,6 +279,7 @@ enum class prefetch_kind_t { t0, t1, write };
 //         * mov_imm        -> literal constant
 //         * loop_begin     -> loop trip count
 //         * set_mask_imm   -> active element count
+//         * vload_widen / vload_masked / vstore_masked -> active element count
 //         * inject_postops -> index into inject_postops_args()
 //         * if_begin       -> right-hand side of the comparison when s1 is
 //                             none
@@ -409,10 +423,20 @@ struct DNNL_API ir_t {
     void vload_scalar(vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt);
     void vstore_scalar(vreg_t base, dim_t disp, vreg_t src, data_type_t mem_dt);
     void vload_bcast(vreg_t dst, vreg_t base, dim_t disp, data_type_t mem_dt);
+    // `n_elems` is the active element count (a full vector or a tail). Each
+    // `mem_dt` element is widened (zero-extended) to dst's wider element type.
+    void vload_widen(vreg_t dst, vreg_t base, dim_t disp, int n_elems,
+            data_type_t mem_dt);
     void vdot(vreg_t dst, vreg_t a, vreg_t b);
     void vfma(vreg_t dst, vreg_t a, vreg_t b, vreg_t c);
     void vadd(vreg_t dst, vreg_t src);
     void vmul(vreg_t dst, vreg_t src);
+    // `dst` is a mask vreg: a lane is set where `src` != 0. The mask is a
+    // per-lane predicate (opmask or sign bit), consumed only by mask ops.
+    void vcmp_ne_zero(vreg_t dst, vreg_t src);
+    // `mask` is a mask vreg from set_mask_imm or vcmp_ne_zero.
+    void vblend(vreg_t dst, vreg_t src, vreg_t mask);
+    void vbcast(vreg_t dst, vreg_t src);
     // `workspace` is scratch. It is overwritten by this call, so pass a vreg
     // whose value is not needed afterwards.
     void vhreduce(vreg_t dst, vreg_t workspace);

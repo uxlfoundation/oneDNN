@@ -293,6 +293,8 @@ auto cases_expect_to_fail = ::testing::Values(
         params_t {{{6}, {1}, {12}}, {{2, 3}, fmt::any}, UNI_DIRECTION, dnnl_invalid_arguments},
         // joining axes are not contiguous (partially, due to the blocking)
         params_t {{{2, 8, 3, 4}, fmt::aBcd8b}, {{2, 8 * 3 * 4}, fmt::ab}, UNI_DIRECTION, dnnl_invalid_arguments},
+        // joining axes where an inner one is blocked and padded is not allowed
+        params_t {{{2, 1, 3}, fmt::aBc16b}, {{6}, fmt::a}, UNI_DIRECTION, dnnl_invalid_arguments},
         // nothing can be done with zero memory desc
         params_t {{}, {}, UNI_DIRECTION, dnnl_invalid_arguments},
         // run-time dims are not supported

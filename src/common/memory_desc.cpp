@@ -788,15 +788,16 @@ status_t memory_desc_reshape(memory_desc_t &out_memory_desc,
                 if (i_dims[d] * i_bd.strides[d] != i_bd.strides[d - 1])
                     return invalid_arguments;
 
-            // checked (i_group_begin, i_group_end), `i_group_begin` remains
-            for (int d = 0; d < i_bd.inner_nblks; ++d)
-                if (i_bd.inner_idxs[d] == i_group_begin)
+            // density alone does not rule out a blocked and padded axis of
+            // size `1`, so check every axis of the group
+            for (int g = i_group_begin; g < i_group_end; ++g) {
+                for (int d = 0; d < i_bd.inner_nblks; ++d)
+                    if (i_bd.inner_idxs[d] == g) return invalid_arguments;
+                if (in_memory_desc.padded_dims[g] != i_dims[g])
                     return invalid_arguments;
-            if (in_memory_desc.padded_dims[i_group_begin]
-                    != i_dims[i_group_begin])
-                return invalid_arguments;
-            if (in_memory_desc.padded_offsets[i_group_begin] != 0)
-                return invalid_arguments;
+                if (in_memory_desc.padded_offsets[g] != 0)
+                    return invalid_arguments;
+            }
 
             // oK, fill output md according to
             // o_dims[o_group_begin .. o_group_end]

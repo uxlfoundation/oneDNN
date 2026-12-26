@@ -373,7 +373,7 @@ onednn_option(SAFE_RBP OFF
 # Minimum supported ZenDNN version; a missing or older ZenDNN fails configure.
 # ZENDNN_RELEASE_TAG pins the default source build to the commit of this
 # release; keep the two in sync.
-set(ZENDNN_MIN_VERSION "6.1.5")
+set(ZENDNN_MIN_VERSION "6.2.0")
 onednn_option(X64_USE_ZEN OFF
     "Enable ZenDNN integration. When ON, uses a discoverable ZenDNN package
     if present, otherwise builds ZenDNN from source. Requires
@@ -383,7 +383,7 @@ set(ZENDNNROOT "" CACHE STRING "Path to ZenDNN installation root")
 
 if(DNNL_X64_USE_ZEN)
     set(ZENDNN_RELEASE_URL "https://github.com/amd/ZenDNN.git")
-    set(ZENDNN_RELEASE_TAG "2558d1c4e7632309fe52cc8978021fb02bbcf1f1") # v6.1.5
+    set(ZENDNN_RELEASE_TAG "62f6f54928b58ffea2bcda7a798b764a1f237cae") # v6.2.0-dev.20261216
     onednn_option(ZENDNN_SOURCE "${ZENDNN_RELEASE_URL}@${ZENDNN_RELEASE_TAG}"
         "ZenDNN source to build when no ZenDNN package is found: an absolute
         path to a ZenDNN source tree, or <git url>@<tag or commit> to fetch

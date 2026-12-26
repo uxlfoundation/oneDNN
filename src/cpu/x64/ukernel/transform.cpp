@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include "common/optional.hpp"
 #include "common/verbose.hpp"
 
 #include "cpu/x64/ukernel/transform.hpp"
@@ -76,9 +77,9 @@ status_t transform_t::generate() {
 }
 
 status_t transform_t::execute(const void *src, void *dst) const {
-    double start_ms = 0;
+    utils::optional_t<verbose_timer_t> timer;
     if (get_verbose(verbose_t::exec_profile, component_t::ukernel))
-        start_ms = get_msec();
+        timer = verbose_timer_t {};
 
     const uint8_t *src_ptr = reinterpret_cast<const uint8_t *>(src);
     uint8_t *dst_ptr = reinterpret_cast<uint8_t *>(dst);
@@ -125,13 +126,13 @@ status_t transform_t::execute(const void *src, void *dst) const {
         }
     }
 
-    if (get_verbose(verbose_t::exec_profile, component_t::ukernel)) {
-        double duration_ms = get_msec() - start_ms;
+    if (timer) {
+        const double duration_ms = timer->elapsed_ms();
 
         stringstream_t ss;
         ss << "cpu,transform,pack_B,undef," << verbose_info_;
-        VPROF(start_ms, ukernel, exec, VERBOSE_profile, ss.str().c_str(),
-                duration_ms);
+        VPROF(timer->start_stamp_ms(), ukernel, exec, VERBOSE_profile,
+                ss.str().c_str(), duration_ms);
     }
     return status::success;
 }

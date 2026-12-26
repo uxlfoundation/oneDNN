@@ -42,29 +42,32 @@ unsigned int benchmark_scheduler_t::num_threads() const {
 }
 
 void benchmark_scheduler_t::schedule(ICPPKernel *kernel, const Hints &hints) {
-    double start_ms = get_msec();
+    const verbose_timer_t timer;
     _real_scheduler.schedule(kernel, hints);
-    double duration_ms = get_msec() - start_ms;
+    const double duration_ms = timer.elapsed_ms();
     const char *name = kernel->name();
-    VPROF(start_ms, primitive, exec, VERBOSE_external, name, duration_ms);
+    VPROF(timer.start_stamp_ms(), primitive, exec, VERBOSE_external, name,
+            duration_ms);
 }
 
 void benchmark_scheduler_t::schedule_op(ICPPKernel *kernel, const Hints &hints,
         const Window &window, ITensorPack &tensors) {
-    double start_ms = get_msec();
+    const verbose_timer_t timer;
     _real_scheduler.schedule_op(kernel, hints, window, tensors);
-    double duration_ms = get_msec() - start_ms;
+    const double duration_ms = timer.elapsed_ms();
     const char *name = kernel->name();
-    VPROF(start_ms, primitive, exec, VERBOSE_external, name, duration_ms);
+    VPROF(timer.start_stamp_ms(), primitive, exec, VERBOSE_external, name,
+            duration_ms);
 }
 
 void benchmark_scheduler_t::run_tagged_workloads(
         std::vector<Workload> &workloads, const char *tag) {
-    double start_ms = get_msec();
+    const verbose_timer_t timer;
     _real_scheduler.run_tagged_workloads(workloads, tag);
-    double duration_ms = get_msec() - start_ms;
+    const double duration_ms = timer.elapsed_ms();
     const char *name = tag != nullptr ? tag : "Unknown";
-    VPROF(start_ms, primitive, exec, VERBOSE_external, name, duration_ms);
+    VPROF(timer.start_stamp_ms(), primitive, exec, VERBOSE_external, name,
+            duration_ms);
 }
 
 void benchmark_scheduler_t::run_workloads(std::vector<Workload> &workloads) {

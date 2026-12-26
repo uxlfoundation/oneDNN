@@ -631,7 +631,7 @@ void auto_search(
     };
     // clang-format on
     auto &iface = kernel_desc_t::parse_iface();
-    double t = get_msec();
+    double t = get_monotonic_msec();
     std::unordered_set<std::string> seen;
     for (const char *_r : recipes) {
         std::string line = merge_cmd_lines(_r, params.parse_result);
@@ -644,7 +644,7 @@ void auto_search(
                 bench_mger, search_params_t(desc, parse_result));
         mger.search();
     }
-    t = get_msec() - t;
+    t = get_monotonic_msec() - t;
     std::cout << "Kernel search done, took: " << t / 1e3 << " sec" << std::endl;
 }
 

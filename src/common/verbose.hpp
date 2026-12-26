@@ -103,7 +103,7 @@ static inline int format_type_checker(const char *, ...) {
     do { \
         if (dnnl::impl::get_verbose( \
                     dnnl::impl::verbose_t::logtype##_##logsubtype)) \
-            VFORMAT(dnnl::impl::get_msec(), \
+            VFORMAT(dnnl::impl::get_timestamp_msec(), \
                     dnnl::impl::verbose_t::logtype##_##logsubtype, apitype, \
                     logtype, VERBOSE_##logsubtype, \
                     #component "," msg ",%s:%d", ##__VA_ARGS__, __FILENAME__, \
@@ -140,9 +140,10 @@ static inline int format_type_checker(const char *, ...) {
 #define VERROR(apitype, component, msg, ...) \
     do { \
         if (dnnl::impl::get_verbose(dnnl::impl::verbose_t::error)) { \
-            VFORMAT(dnnl::impl::get_msec(), dnnl::impl::verbose_t::error, \
-                    apitype, error, "", #component "," msg ",%s:%d", \
-                    ##__VA_ARGS__, __FILENAME__, __LINE__); \
+            VFORMAT(dnnl::impl::get_timestamp_msec(), \
+                    dnnl::impl::verbose_t::error, apitype, error, "", \
+                    #component "," msg ",%s:%d", ##__VA_ARGS__, __FILENAME__, \
+                    __LINE__); \
         } \
     } while (0)
 
@@ -153,9 +154,10 @@ static inline int format_type_checker(const char *, ...) {
 #define VWARN(apitype, component, msg, ...) \
     do { \
         if (dnnl::impl::get_verbose(dnnl::impl::verbose_t::warn)) { \
-            VFORMAT(dnnl::impl::get_msec(), dnnl::impl::verbose_t::warn, \
-                    apitype, warn, "", #component "," msg ",%s:%d", \
-                    ##__VA_ARGS__, __FILENAME__, __LINE__); \
+            VFORMAT(dnnl::impl::get_timestamp_msec(), \
+                    dnnl::impl::verbose_t::warn, apitype, warn, "", \
+                    #component "," msg ",%s:%d", ##__VA_ARGS__, __FILENAME__, \
+                    __LINE__); \
         } \
     } while (0)
 
@@ -165,9 +167,10 @@ static inline int format_type_checker(const char *, ...) {
     do { \
         if (dnnl::impl::get_verbose_dev_mode(dnnl::impl::verbose_t::debuginfo) \
                 >= (level)) { \
-            VFORMAT(dnnl::impl::get_msec(), dnnl::impl::verbose_t::debuginfo, \
-                    apitype, debuginfo, "", #component "," msg ",%s:%d", \
-                    ##__VA_ARGS__, __FILENAME__, __LINE__); \
+            VFORMAT(dnnl::impl::get_timestamp_msec(), \
+                    dnnl::impl::verbose_t::debuginfo, apitype, debuginfo, "", \
+                    #component "," msg ",%s:%d", ##__VA_ARGS__, __FILENAME__, \
+                    __LINE__); \
         } \
     } while (0)
 
@@ -275,6 +278,21 @@ static inline uint32_t get_verbose_dev_mode(
 }
 
 bool get_verbose_timestamp();
+
+struct verbose_timer_t {
+    double start_stamp_ms() const { return start_stamp_ms_; }
+
+    double elapsed_ms() const {
+        return std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start_)
+                .count();
+    }
+
+private:
+    double start_stamp_ms_ = get_timestamp_msec();
+    std::chrono::steady_clock::time_point start_
+            = std::chrono::steady_clock::now();
+};
 
 // Helpers to print verbose outputs to the console and the logfiles.
 // when logging is disabled, data is printed only to stdout.

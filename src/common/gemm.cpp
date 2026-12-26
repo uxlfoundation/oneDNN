@@ -69,9 +69,9 @@ std::string get_descriptor(dim_t M, dim_t N, dim_t K) {
 
 #define MAYBE_VERBOSE(status, sdt_, wdt_, ddt_, ...) \
     if (get_verbose(verbose_t::exec_profile, component_t::gemm_api)) { \
-        double start_ms = get_msec(); \
+        const verbose_timer_t timer; \
         status = __VA_ARGS__; \
-        double duration_ms = get_msec() - start_ms; \
+        const double duration_ms = timer.elapsed_ms(); \
         stringstream_t ss; \
         ss << "cpu,gemm_api,,undef,"; \
         const bool is_src_ab = (transa == 'N' || transa == 'n'); \
@@ -88,8 +88,8 @@ std::string get_descriptor(dim_t M, dim_t N, dim_t K) {
         if (alpha != 1.f) ss << "attr-scales:src:common:" << alpha << " "; \
         if (beta != 0.f) ss << "attr-post-ops:sum:" << beta << " "; \
         ss << ",," << get_descriptor(M, N, K); \
-        VPROF(start_ms, primitive, exec, VERBOSE_profile, ss.str().c_str(), \
-                duration_ms); \
+        VPROF(timer.start_stamp_ms(), primitive, exec, VERBOSE_profile, \
+                ss.str().c_str(), duration_ms); \
     } else { \
         status = __VA_ARGS__; \
     }

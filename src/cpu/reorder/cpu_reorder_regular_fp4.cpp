@@ -39,6 +39,10 @@ const impl_list_map_t &regular_fp4_impl_list_map() {
             REG_SR(f4_e2m1, any, f4_e2m1, OI16i32o2i, fmt_order_keep)
             REG_SR(f4_e2m1, any, f4_e2m1, OI16i48o2i, fmt_order_keep)
             REG_SR(f4_e2m1, any, f4_e2m1, OI16i64o2i, fmt_order_keep)
+            REG_SR(f4_e2m1, any, f4_e2m1, OI16i16o4i, fmt_order_keep)
+            REG_SR(f4_e2m1, any, f4_e2m1, OI16i32o4i, fmt_order_keep)
+            REG_SR(f4_e2m1, any, f4_e2m1, OI16i48o4i, fmt_order_keep)
+            REG_SR(f4_e2m1, any, f4_e2m1, OI16i64o4i, fmt_order_keep)
             nullptr,
         }},
         {{f32, f4_e3m0, 0}, {

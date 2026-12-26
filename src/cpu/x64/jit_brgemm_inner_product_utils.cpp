@@ -1644,10 +1644,14 @@ status_t jit_brgemm_ip_conf_t::init_conf_base(cpu_isa_t isa,
             return status::unimplemented;
 
         if (jbgp.with_src_dynamic_quant) {
-            if (!(one_of(jbgp.wei_dt, u2, u3, u4, u8)
-                        && one_of(jbgp.wei_decomp_scales_dt, f32)
-                        && one_of(jbgp.wei_decomp_zero_points_dt, u2, u8,
-                                data_type::undef)))
+            const bool is_valid_f4_dyn_quant
+                    = jbgp.wei_dt == data_type::f4_e2m1
+                    && jbgp.wei_decomp_zero_points_dt == data_type::undef;
+            if (!((one_of(jbgp.wei_dt, u2, u3, u4, u8)
+                          && one_of(jbgp.wei_decomp_zero_points_dt, u2, u8,
+                                  data_type::undef))
+                        || is_valid_f4_dyn_quant)
+                    || !one_of(jbgp.wei_decomp_scales_dt, f32))
                 return status::unimplemented;
 
             const size_t simd_width = 16;
@@ -1931,7 +1935,8 @@ void jit_brgemm_ip_conf_t::init_scratchpad_base(
         scratchpad.book(key_src_dequantized_scales,
                 jbgp.mb * div_up(jbgp.ic, jbgp.src_quant_group_size),
                 sizeof(float));
-        if (jbgp.wei_decomp_zero_points_dt)
+        if (jbgp.wei_decomp_zero_points_dt
+                || jbgp.orig_wei_dt == data_type::f4_e2m1)
             scratchpad.book(key_src_grouped_sum,
                     jbgp.mb * div_up(jbgp.ic, jbgp.src_sum_group_size),
                     sizeof(int32_t));

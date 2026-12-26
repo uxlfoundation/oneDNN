@@ -223,7 +223,8 @@ status_t brgemm_inner_product_fwd_t<isa>::execute_forward(
                 }
             }
 
-            if (jbgp.wei_decomp_zero_points_dt) {
+            if (jbgp.wei_decomp_zero_points_dt
+                    || jbgp.orig_wei_dt == data_type::f4_e2m1) {
                 for (int icb = vec_loop_end / jbgp.src_quant_group_size;
                         icb < ic_sum_groups; icb++) {
                     int ic_begin = icb * jbgp.src_sum_group_size;

@@ -56,7 +56,7 @@ status_t init_kernel_datatype(
 
     brg->is_int8 = utils::one_of(dt_a, data_type::u8, data_type::s8)
             && utils::one_of(dt_b, data_type::u8, data_type::s8, data_type::u4,
-                    data_type::u2, data_type::u3);
+                    data_type::u2, data_type::u3, data_type::f4_e2m1);
     brg->is_bf16 = (dt_a == data_type::bf16)
             && utils::one_of(dt_b, data_type::bf16, data_type::u8,
                     data_type::s8, data_type::nf4, data_type::s4, data_type::u4,
@@ -1026,7 +1026,7 @@ status_t brgemm_blocking(brgemm_desc_t *brg) {
             : data_type_vnni_granularity(brg->dt_b);
 
     if (brg->with_src_dyn_quant) {
-        if (one_of(brg->dt_b, data_type::u4)) {
+        if (one_of(brg->dt_b, data_type::u4, data_type::f4_e2m1)) {
             brg->ld_step = 8;
             brg->rd_step = 4;
         } else if (one_of(brg->dt_b, data_type::u2)) {

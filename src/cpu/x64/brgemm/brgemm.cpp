@@ -364,6 +364,15 @@ status_t brgemm_desc_init(brgemm_desc_t *brg, cpu_isa_t isa,
         brg->with_grouped_wei_decomp = true;
         brg->src_scales_stride = static_cast<int>(
                 div_up(wei_d.dims()[1], brg->src_scales_group_size));
+        if (brg->dt_b == data_type::f4_e2m1) {
+            if (brg->with_wei_decomp_zero_points)
+                return status::unimplemented;
+            brg->with_wei_decomp_zero_points = true;
+            brg->wei_decomp_zero_points_dt = data_type::undef;
+            brg->wei_decomp_zero_points_stride = 0;
+            brg->wei_decomp_zero_points_group_size
+                    = static_cast<int>(wei_d.dims()[1]);
+        }
     }
 
     CHECK(brgemm_desc_finalize(brg));

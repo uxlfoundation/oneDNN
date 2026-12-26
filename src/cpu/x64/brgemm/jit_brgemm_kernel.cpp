@@ -1209,7 +1209,8 @@ void jit_brgemm_kernel_t<Wmm>::copy_post_ops_stack_values_to_aux(
             reg_wei_dscales.saveTo(reg_aux_wei_dscales);
             reg_wei_dscales.saveTo(reg_aux2_wei_dscales);
         }
-        if (brg.with_wei_decomp_zero_points) {
+        if (brg.with_wei_decomp_zero_points
+                && brg.wei_decomp_zero_points_dt != data_type::undef) {
             reg_wei_zp.restore();
             reg_wei_zp.saveTo(reg_aux_wei_zp);
             reg_wei_zp.saveTo(reg_aux2_wei_zp);
@@ -1289,8 +1290,11 @@ void jit_brgemm_kernel_t<Wmm>::read_params() {
         mov(reg_wei_dscales, ptr[param1 + GET_OFF(ptr_wei_dscales)]);
         reg_wei_dscales.save();
 
-        mov(reg_wei_zp, ptr[param1 + GET_OFF(ptr_wei_zero_points)]);
-        reg_wei_zp.save();
+        if (brg.with_wei_decomp_zero_points
+                && brg.wei_decomp_zero_points_dt != data_type::undef) {
+            mov(reg_wei_zp, ptr[param1 + GET_OFF(ptr_wei_zero_points)]);
+            reg_wei_zp.save();
+        }
 
         mov(reg_ic, ptr[param1 + GET_OFF(ic)]);
         reg_ic.save();
@@ -3424,10 +3428,21 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel_dyn_quant(int bd_block2,
 
     auto &reg_ptr = reg_bdb_loop;
     auto vmm_mask_low = Vmm(isa_num_vregs(brg.isa_impl) - 1);
+    auto vmm_f4_lut = Vmm(isa_num_vregs(brg.isa_impl) - 2);
 
     if (brg.dt_b == data_type::u4) {
         mov(reg_ptr, (size_t)mask_low_half);
         uni_vmovups(vmm_mask_low, ptr[reg_ptr]);
+    } else if (brg.dt_b == data_type::f4_e2m1) {
+        alignas(64) static const uint8_t f4_e2m1_to_u8_lut[64] = {
+                12, 13, 14, 15, 16, 18, 20, 24, 12, 11, 10, 9, 8, 6, 4, 0,
+                12, 13, 14, 15, 16, 18, 20, 24, 12, 11, 10, 9, 8, 6, 4, 0,
+                12, 13, 14, 15, 16, 18, 20, 24, 12, 11, 10, 9, 8, 6, 4, 0,
+                12, 13, 14, 15, 16, 18, 20, 24, 12, 11, 10, 9, 8, 6, 4, 0};
+        mov(reg_ptr, (size_t)mask_low_half);
+        uni_vmovups(vmm_mask_low, ptr[reg_ptr]);
+        mov(reg_ptr, (size_t)f4_e2m1_to_u8_lut);
+        uni_vmovups(vmm_f4_lut, ptr[reg_ptr]);
     } else if (brg.dt_b == data_type::u2) {
         mov(reg_ptr, (size_t)mask_low_2_bits);
         uni_vmovups(vmm_mask_low, ptr[reg_ptr]);
@@ -3460,6 +3475,11 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel_dyn_quant(int bd_block2,
                 uni_vmovups(vmm_load, addr);
                 if (rd % 8 == 0) uni_vpsrld(vmm_load, vmm_load, 4);
                 uni_vandps(vmm_load, vmm_load, vmm_mask_low);
+            } else if (brg.dt_b == data_type::f4_e2m1) {
+                uni_vmovups(vmm_load, addr);
+                if (rd % 8 == 0) uni_vpsrld(load(ld), load(ld), 4);
+                uni_vandps(load(ld), load(ld), vmm_mask_low);
+                vpshufb(load(ld), vmm_f4_lut, load(ld));
             } else if (brg.dt_b == data_type::u2) {
                 uni_vmovups(vmm_load, addr);
                 int idx = (rd % 16) / 4;
@@ -3552,7 +3572,8 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel_dyn_quant(int bd_block2,
                 int typesize_scale = [&] {
                     if (brg.dt_b == data_type::u2) {
                         return 4;
-                    } else if (brg.dt_b == data_type::u4) {
+                    } else if (one_of(brg.dt_b, data_type::u4,
+                                       data_type::f4_e2m1)) {
                         return 2;
                     } else {
                         return 1;
@@ -3579,18 +3600,27 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel_dyn_quant(int bd_block2,
     auto vmm_src_grouped_sum = bcst();
 
     if (brg.with_wei_decomp_zero_points) {
-        mov(reg_local_wei_zp,
-                ptr[rsp + reg_aux2_wei_zp.booking() + accums_stack_space]);
-        if (brg.wei_decomp_zero_points_stride == 0) {
+        if (brg.dt_b == data_type::f4_e2m1) {
             Vmm vmm_zp = vmm_zero_point(0);
             auto xmm_zp = Xmm(vmm_zp.getIdx());
             auto reg_ptr_32 = Reg32(reg_ptr.getIdx());
-            movzx(reg_ptr_32, ptr[reg_local_wei_zp]);
-            if (brg.wei_decomp_zero_points_dt == data_type::u2) {
-                and_(reg_ptr_32, 0x3);
-            }
+            mov(reg_ptr_32, 12);
             uni_vmovq(xmm_zp, reg_ptr);
             uni_vbroadcastss(vmm_zp, xmm_zp);
+        } else {
+            mov(reg_local_wei_zp,
+                    ptr[rsp + reg_aux2_wei_zp.booking() + accums_stack_space]);
+            if (brg.wei_decomp_zero_points_stride == 0) {
+                Vmm vmm_zp = vmm_zero_point(0);
+                auto xmm_zp = Xmm(vmm_zp.getIdx());
+                auto reg_ptr_32 = Reg32(reg_ptr.getIdx());
+                movzx(reg_ptr_32, ptr[reg_local_wei_zp]);
+                if (brg.wei_decomp_zero_points_dt == data_type::u2) {
+                    and_(reg_ptr_32, 0x3);
+                }
+                uni_vmovq(xmm_zp, reg_ptr);
+                uni_vbroadcastss(vmm_zp, xmm_zp);
+            }
         }
 
         mov(reg_local_src_grouped_sum,
@@ -3628,10 +3658,25 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel_dyn_quant(int bd_block2,
 
     mov(reg_local_wei_scales,
             ptr[rsp + reg_aux2_wei_dscales.booking() + accums_stack_space]);
+    if (brg.dt_b == data_type::f4_e2m1) {
+        static const float half = 0.5f;
+        mov(reg_local_src_scales, (size_t)&half);
+        uni_vbroadcastss(vmm_tmp, ptr[reg_local_src_scales]);
+    }
     mov(reg_local_src_scales,
             ptr[rsp + reg_aux2_src_dscales.booking() + accums_stack_space]);
     if (brg.wei_decomp_scales_stride == 0) {
         uni_vbroadcastss(wei_scale(0), ptr[reg_local_wei_scales]);
+        if (brg.dt_b == data_type::f4_e2m1) {
+            uni_vmulps(wei_scale(0), wei_scale(0), vmm_tmp);
+        }
+    } else if (brg.dt_b == data_type::f4_e2m1) {
+        for (int ld = 0; ld < ld_block2; ld++) {
+            uni_vmovups(wei_scale(ld),
+                    ptr[reg_local_wei_scales
+                            + ld * brg.ld_block * sizeof(float)]);
+            uni_vmulps(wei_scale(ld), wei_scale(ld), vmm_tmp);
+        }
     }
 
     for (int bd = bd_b; bd < bd_e; bd++) {
@@ -3642,7 +3687,8 @@ void jit_brgemm_kernel_t<Wmm>::gemm_microkernel_dyn_quant(int bd_block2,
             auto vmm_wei_scale = brg.wei_decomp_scales_stride == 0
                     ? wei_scale(0)
                     : wei_scale(ld);
-            if (bd == bd_b && brg.wei_decomp_scales_stride != 0) {
+            if (bd == bd_b && brg.wei_decomp_scales_stride != 0
+                    && brg.dt_b != data_type::f4_e2m1) {
                 uni_vmovups(vmm_wei_scale,
                         ptr[reg_local_wei_scales
                                 + ld * brg.ld_block * sizeof(float)]);

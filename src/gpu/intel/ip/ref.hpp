@@ -94,6 +94,8 @@ struct ref_fwd_t : public primitive_t {
                             intel_engine->mayiuse(
                                     compute::device_ext_t::khr_fp16)),
                     VERBOSE_UNSUPPORTED_DT_CFG);
+            if (memory_desc_wrapper(dst_md()).has_zero_dim())
+                return status::success;
             CHECK(init_conf(engine));
             return status::success;
         }
@@ -106,6 +108,8 @@ struct ref_fwd_t : public primitive_t {
     };
 
     status_t init(impl::engine_t *engine) override {
+        if (memory_desc_wrapper(pd()->dst_md()).has_zero_dim())
+            return status::success;
         compute::kernel_ctx_t kernel_ctx;
         status_t status = pd()->init_kernel_ctx(kernel_ctx);
         CHECK(status);
@@ -118,6 +122,7 @@ struct ref_fwd_t : public primitive_t {
     }
 
     status_t execute(const exec_ctx_t &ctx) const override {
+        if (!kernel_) return status::success;
         return execute_forward(ctx);
     }
 

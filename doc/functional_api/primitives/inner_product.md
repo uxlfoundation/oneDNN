@@ -27,6 +27,11 @@ applied with \f$IC = IC' \cdot IH \cdot IW\f$. In such cases, the \src and
 \weights tensors must have equal spatial dimensions (e.g. \f$KH = IH\f$ and
 \f$KW = IW\f$ for 4D tensors).
 
+If the flattened reduction dimension \f$IC\f$ is zero and \dst is non-empty,
+each output element starts at the bias for its output channel, or zero if bias
+is absent. Post-ops are then applied in order. A sum post-op uses the value
+stored in \dst before execution.
+
 #### Difference Between Forward Training and Forward Inference
 
 There is no difference between the @ref dnnl::prop_kind::forward_training

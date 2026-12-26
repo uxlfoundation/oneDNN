@@ -59,6 +59,11 @@ struct softmax_fwd_kernel_vec_t {
             }
         }
 
+        const bool is_inf_as_zero
+                = conf_.alg_kind == alg_kind::softmax_accurate_inf_as_zero;
+        const bool is_softmax = conf_.alg_kind == alg_kind::softmax_accurate
+                || is_inf_as_zero;
+
         auto operation = [= COMPAT_THIS_CAPTURE](dim_t &ou, dim_t &in) mutable {
             float space_denom = 0;
             float space_max = -FLT_MAX;
@@ -85,11 +90,11 @@ struct softmax_fwd_kernel_vec_t {
                         = src_md().off_l(ou_in_offset + c * conf_.inner_size);
                 float s = src_mem.load(src_off);
                 float d = s - space_max;
-                if (conf_.alg_kind == alg_kind::softmax_accurate) {
-                    d = ::sycl::exp((float)d);
-                }
+                if (is_softmax) d = ::sycl::exp((float)d);
                 float sd = space_denom;
-                if (conf_.alg_kind == alg_kind::softmax_accurate) {
+                if (is_softmax) {
+                    // An all -inf row has a zero sum; write 0 instead of NaN.
+                    if (is_inf_as_zero && sd == 0.f) sd = 1.f;
                     d /= sd;
                 } else if (conf_.alg_kind == alg_kind::softmax_log) {
                     d -= sd;
@@ -156,6 +161,9 @@ struct softmax_bwd_kernel_vec_t {
         memory_tensor_t diff_src_mem(diff_src_, conf_.diff_src_md);
         memory_tensor_t diff_dst_mem(diff_dst_, conf_.diff_dst_md);
 
+        const bool is_softmax = conf_.alg_kind == alg_kind::softmax_accurate
+                || conf_.alg_kind == alg_kind::softmax_accurate_inf_as_zero;
+
         auto operation = [= COMPAT_THIS_CAPTURE](dim_t &ou, dim_t &in) mutable {
             dim_t ou_in_offset = ou * conf_.channels * conf_.inner_size + in;
             float sbr = 0;
@@ -163,7 +171,7 @@ struct softmax_bwd_kernel_vec_t {
                 auto diff_dst_off = diff_dst_md().off_l(
                         ou_in_offset + c * conf_.inner_size);
                 float dd = diff_dst_mem.load(diff_dst_off);
-                if (conf_.alg_kind == alg_kind::softmax_accurate) {
+                if (is_softmax) {
                     auto dst_off = dst_md().off_l(
                             ou_in_offset + c * conf_.inner_size);
                     float d = dst_mem.load(dst_off);
@@ -183,7 +191,7 @@ struct softmax_bwd_kernel_vec_t {
                 float dd = diff_dst_mem.load(diff_dst_off);
 
                 float val = 0;
-                if (conf_.alg_kind == alg_kind::softmax_accurate) {
+                if (is_softmax) {
                     val = d * (dd - sbr);
                 } else if (conf_.alg_kind == alg_kind::softmax_log) {
                     val = dd - ::sycl::exp(d) * sbr;

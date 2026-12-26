@@ -37,7 +37,8 @@ struct StructuredType {
         s8,
         u4,
         s4,
-        u3, //    integral
+        u3,
+        u2, //    integral
         f64,
         f32,
         f16,

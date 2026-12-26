@@ -573,6 +573,64 @@ INSTANTIATE_TEST_SUITE_P(test_interface_op_def_constraint, quant_check_t,
                         graph::check_quant_dequant_scales_zps, false}));
 
 namespace {
+// Runs the Quantize/Dequantize constraint check on a per_channel op carrying
+// `num_vals` scales and zps. A graph may defer its shapes to the compile API,
+// either with the rank unknown (`unknown_src_rank`) or with the rank known and
+// the individual dims unknown (`unknown_src_dims`).
+bool check_per_channel(graph::op_kind_t kind, const dims &src, int64_t axis,
+        size_t num_vals, bool unknown_src_rank = false,
+        bool unknown_src_dims = false) {
+    const bool is_quant = kind == Quantize;
+    const auto src_dt = is_quant ? f32 : s8;
+    const auto dst_dt = is_quant ? s8 : f32;
+
+    graph::op_t op(kind);
+    auto src_lt = utils::logical_tensor_init(0, src, src_dt);
+    if (unknown_src_dims) {
+        src_lt = utils::logical_tensor_init(0,
+                dims(src.size(), DNNL_GRAPH_UNKNOWN_DIM), src_dt,
+                graph::layout_type::undef);
+    }
+    if (unknown_src_rank) src_lt = utils::logical_tensor_init(0, src_dt);
+    op.add_input(src_lt);
+    op.add_output(utils::logical_tensor_init(1, src, dst_dt));
+    op.set_attr<std::string>(graph::op_attr::qtype, "per_channel");
+    op.set_attr<int64_t>(graph::op_attr::axis, axis);
+    op.set_attr(graph::op_attr::scales, std::vector<float>(num_vals, 1.f));
+    op.set_attr(graph::op_attr::zps, std::vector<int64_t>(num_vals, 0));
+
+    return graph::check_quant_dequant_scales_zps(&op);
+}
+} // namespace
+
+// per_channel: axis selects the quantized dimension and must be in the
+// documented [-r, r-1] range; scales and zps must cover that dimension.
+TEST(test_interface_op_def_constraint, QuantPerChannelAxisAndScales) {
+    const dims src = {2, 3, 4, 5};
+    for (auto kind : {Quantize, Dequantize}) {
+        // one value per channel, negative axis included
+        EXPECT_TRUE(check_per_channel(kind, src, 2, 4));
+        EXPECT_TRUE(check_per_channel(kind, src, -1, 5));
+        // grouped weights carry more values than the axis dimension holds
+        EXPECT_TRUE(check_per_channel(kind, src, 0, 4));
+        // fewer values than the quantized dimension
+        EXPECT_FALSE(check_per_channel(kind, src, 2, 1));
+        EXPECT_FALSE(check_per_channel(kind, src, -1, 4));
+        // axis outside the [-r, r-1] range
+        EXPECT_FALSE(check_per_channel(kind, src, 4, 4));
+        EXPECT_FALSE(check_per_channel(kind, src, -5, 4));
+        // the source shape may be deferred to the compile API, either with
+        // the rank unknown or with the rank known and the dims unknown; the
+        // backend repeats both checks once the shape is concrete
+        EXPECT_TRUE(check_per_channel(kind, src, 4, 1, true));
+        EXPECT_TRUE(check_per_channel(kind, src, 2, 1, false, true));
+        // the axis range is still checked against a known rank
+        EXPECT_FALSE(check_per_channel(kind, src, 4, 1, false, true));
+        EXPECT_FALSE(check_per_channel(kind, src, -5, 1, false, true));
+    }
+}
+
+namespace {
 // Builder for DynamicQuantize/DynamicDequantize constraint checks. Attributes
 // are only set when requested so that defaults are exercised as well.
 struct dynq_t {

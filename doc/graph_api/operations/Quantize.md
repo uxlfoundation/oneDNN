@@ -28,6 +28,14 @@ where \f$ic\f$ is the number of channels.
 | [scales](@ref dnnl::graph::op::attr::scales) | Scalings applied on the src data.                                 | f32        | A f32 list (only contain one element if qtype is `per_tensor`)            | Required             |
 | [zps](@ref dnnl::graph::op::attr::zps)       | Offset values that maps to float zero.                            | s64        | A s64 list (only contain one element if qtype is `per_tensor`). If omitted, zps values are assumed to be zero. | Optional             |
 
+@note For `qtype` = `per_channel`, the number of elements in `scales` and `zps`
+must cover the `src` dimension selected by `axis`, so it cannot be less than
+`src_dims[axis]`. More elements than that dimension holds are accepted to
+support grouped weights, where one value is given per output channel while
+`axis` selects a single group. The element count is validated when the
+operation is added to the graph if the `src` shape is known by then, and
+otherwise when the partition is compiled.
+
 ## Execution arguments
 
 The inputs and outputs must be provided according to below index order when

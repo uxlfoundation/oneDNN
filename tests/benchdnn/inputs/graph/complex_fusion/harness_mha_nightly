@@ -78,6 +78,25 @@
         1:1x16x64x384*393216x24576x1x64+2:1x16x64x384*393216x24576x1x64+3:1x16x64x384*393216x24576x1x64
         --case=complex_fusion/mha/sdpa-plain-simplified-f16-f32.json
 
+# SDPA backward: Q=100, K=101, V=104, dO=105. The O*dO branch fixes dO's orientation.
+--reset --in-shapes=,100:*393216x24576x1x384,101:*393216x24576x1x384,104:*393216x24576x1x384,105:*393216x24576x1x384
+        --case=complex_fusion/mha/sdpa-plain-training-backward-bf16-f32.json
+--reset --op-attrs=2:transpose_a:1+32:transpose_b:1 --in-shapes=100:1x16x64x384*393216x24576x384x1,100:1x16x64x384*393216x24576x1x64
+        --case=complex_fusion/mha/sdpa-plain-training-backward-bf16-f32.json
+--reset --op-attrs=2:transpose_b:0+30:transpose_b:1 --in-shapes=101:1x16x64x384*393216x24576x384x1,101:1x16x64x384*393216x24576x1x64
+        --case=complex_fusion/mha/sdpa-plain-training-backward-bf16-f32.json
+--reset --op-attrs=16:transpose_b:0 --in-shapes=104:1x16x64x384*393216x24576x384x1,104:1x16x64x384*393216x24576x1x64
+        --case=complex_fusion/mha/sdpa-plain-training-backward-bf16-f32.json
+--reset --op-attrs=2:transpose_a:1*transpose_b:0+16:transpose_b:0+30:transpose_b:1+32:transpose_b:1
+        --in-shapes=100:1x16x64x384+101:1x16x64x384+104:1x16x64x384,\
+        100:1x16x64x384*393216x24576x1x64+101:1x16x64x384*393216x24576x1x64+104:1x16x64x384*393216x24576x1x64
+        --case=complex_fusion/mha/sdpa-plain-training-backward-bf16-f32.json
+--reset --op-attrs=2:transpose_a:1*transpose_b:0+32:transpose_b:1+34:transpose_b:1
+        --in-shapes=100:2x2x8x64x128*131072x65536x8192x1x64+101:2x2x1x64x128*16384x8192x8192x1x64
+        --case=complex_fusion/mha/gqa-plain-training-backward-bf16-f32.json
+--reset --in-shapes=100:1x16x32x32+101:1x16x32x32+104:1x16x32x32+105:1x16x32x32+10:1x16x32x32+8:1x16x32x1+103:1x16x32x32
+        --case=complex_fusion/mha/sdpa-plain-training-backward-bf16-f32.json
+
 --reset --dt=1:f16+2:f16+3:f16+4:f16+6:f16+104:f16,1:bf16+2:bf16+3:bf16+4:bf16+6:bf16+104:bf16
         --op-attrs=40:axis:-2+41:axis:-1 --in-shapes=1:1x32x128x64+2:1x32x128x64+3:1x32x128x64
         --case=complex_fusion/mha/sdpa-plain-implicit-causal-mask-fp32-bs1.json

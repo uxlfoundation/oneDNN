@@ -531,3 +531,9 @@ mb67ic16ih7oc176oh7kh1ph0
 
 # Shape-dependent values above 4095 do not fit aarch64 immediates
 --reset --dir=FWD_I g2mb1ic2ih1oc2oh1kh1iw32771ow32768kw4_n"dw_fwd_long_ow_loop"
+
+# github #6461: SVE f32 bwd_d with kw > 20 and with too many strided registers
+--reset --dt=f32 --dir=BWD_D
+g16mb1ic16iw32oc16ow1kw32sw16pw0n"large_stride_w"
+g16mb1ic16iw64oc16ow65kw32pw16n"large_kw"
+--stag=acb --dtag=acb mb1ic16iw64oc17ow65kw32pw16n"large_kw_oc_tail"

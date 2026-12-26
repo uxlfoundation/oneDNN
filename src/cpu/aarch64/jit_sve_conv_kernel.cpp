@@ -1639,8 +1639,7 @@ void jit_sve_conv_bwd_data_kernel_f32_t<isa>::compute_loop_fma_core(
     const int dst_c_stride = ddst_layout_nxc ? jcp.ngroups * jcp.oc : oc_block;
     const int shift_dst_ptr = typesize * (jcp.dilate_h + 1) * ow * dst_c_stride;
     const int oc_tail = jcp.oc_tail;
-    const int max_filter_size = 20;
-    Label oc_tail_jmp[max_filter_size];
+    std::vector<Label> oc_tail_jmp(kw);
 
     auto kernel_offset = [=](int icb, int oc, int ki) {
         int blk_idx = icb * jcp.kh * jcp.kw * jcp.kd + ki;
@@ -2489,6 +2488,15 @@ status_t jit_sve_conv_bwd_data_kernel_f32_t<isa>::init_conf(
             /* r_pad must not extend beyond ur_w_tail */
             || ((jcp.iw > jcp.ur_w) && (jcp.r_pad + jcp.ur_w_tail < 0));
     if (tails_not_ok) return status::unimplemented;
+
+    // With strides, compute_loop_fma_core() keeps the accumulators, stride_w
+    // broadcast registers and the weights registers live at the same time.
+    const bool use_fma_core = jcp.nb_ic_blocking > 1 || is_data_layout_nxc
+            || curr_src_tag == dat_tag_nxc || curr_dst_tag == dat_tag_nxc;
+    const int num_regs = jcp.nb_ic_blocking * jcp.ur_w + jcp.stride_w
+            + nstl::min(jcp.nb_ic_blocking, 2);
+    if (use_fma_core && jcp.stride_w > 1 && num_regs > 32)
+        return status::unimplemented;
 
     pick_loop_order(jcp);
 

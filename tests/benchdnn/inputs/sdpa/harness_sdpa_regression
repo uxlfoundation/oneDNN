@@ -1,0 +1,3 @@
+# Backward on GPUs without dedicated tuned configs (Xe3, Xe3p) must reach the
+# fused kernel instead of an op-by-op fallback with seq^2 scratchpad.
+--reset --dir=BWD_D --dt=f16,bf16 --scale=div --mask=causal_top_left 2x2x1024x64:2x2x64x1024:2x2x1024x64_n"bwd_fused_config_dispatch"

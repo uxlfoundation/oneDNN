@@ -959,7 +959,7 @@ dnnl_status_t DNNL_API dnnl_post_ops_append_binary(dnnl_post_ops_t post_ops,
 /// @param post_ops Post-ops.
 /// @param alg_kind Binary algorithm for the post-op.
 /// @param src1_desc Memory descriptor of a second operand.
-/// @param src2_desc Memory descriptor of a third operand. If the specificed
+/// @param src2_desc Memory descriptor of a third operand. If the specified
 /// algorithm is not one that requires a ternary input, src2_desc will be
 /// ignored.
 
@@ -3857,7 +3857,7 @@ dnnl_status_t DNNL_API dnnl_resampling_forward_primitive_desc_create(
 ///
 /// @param primitive_desc Output primitive descriptor.
 /// @param engine Engine to use.
-/// @param alg_kind resamplinging algorithm kind: either
+/// @param alg_kind resampling algorithm kind: either
 ///     #dnnl_resampling_nearest, or #dnnl_resampling_linear.
 /// @param diff_src_desc Diff source memory descriptor.
 /// @param diff_dst_desc Diff destination memory descriptor.

@@ -44,6 +44,17 @@ const char *dnnl_status2str(dnnl_status_t v) {
     return "unknown status";
 }
 
+const char *dnnl_verbose_severity2str(dnnl_verbose_severity_t v) {
+    if (v == dnnl_verbose_severity_off) return "verbose_severity_off";
+    if (v == dnnl_verbose_severity_error) return "verbose_severity_error";
+    if (v == dnnl_verbose_severity_warn) return "verbose_severity_warn";
+    if (v == dnnl_verbose_severity_info) return "verbose_severity_info";
+    if (v == dnnl_verbose_severity_debug) return "verbose_severity_debug";
+    if (v == dnnl_verbose_severity_trace) return "verbose_severity_trace";
+    assert(!"unknown verbose_severity");
+    return "unknown verbose_severity";
+}
+
 const char *dnnl_dt2str(dnnl_data_type_t v) {
     if (v == dnnl_data_type_undef) return "undef";
     if (v == dnnl_f16) return "f16";

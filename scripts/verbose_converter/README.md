@@ -12,6 +12,9 @@ produce other types of output by adding generators.
 ## Compatibility
 The script is compatible with the specific oneDNN version with which it is distributed.
 Compatibility with other oneDNN versions is not guaranteed.
+The converter accepts v2 verbose records with a severity field, as well as
+older formats. Check, dispatch, and trace-marker records are not profiling
+samples and are not converted.
 To get an appropriate version of the script:
  - Identify `DNNL_VERSION_HASH` located in `include/oneapi/dnnl/dnnl_version_hash.h`.
  - Download the script from oneDNN repository with that particular hash.
@@ -52,7 +55,8 @@ python3 verbose_converter.py [-h] [-i INPUT] [-p PARSER] [-a ACTION] [-s SPLIT]
             `end_id:<id>`). With trace enabled, profile records carry the
             trace ID of the call before the time (`trace_id:<id>`), and are
             selected by it. Requires a log collected with
-            `ONEDNN_VERBOSE=trace,profile`. Default: all records.
+            `ONEDNN_VERBOSE=trace,profile` or
+            `ONEDNN_VERBOSE_SEVERITY=trace`. Default: all records.
 
 ### Option 2: as Python module
 ``` python

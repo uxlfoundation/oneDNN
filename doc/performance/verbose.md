@@ -93,6 +93,51 @@ oneDNN supports the following legacy settings:
 
 The function setting takes precedence over the environment variable.
 
+## Verbose Severity
+
+`ONEDNN_VERBOSE_SEVERITY` is a preview severity-based alternative in oneDNN v3.
+It accepts one severity value, not a list of legacy options. A nonempty
+`ONEDNN_VERBOSE` or `DNNL_VERBOSE` takes precedence over the severity variable.
+If neither legacy variable has a nonempty value, an absent or unrecognized
+severity leaves the default `error` enabled. The severity variable is intended
+to replace `ONEDNN_VERBOSE` in oneDNN v4.
+
+Each row lists the full set of legacy `ONEDNN_VERBOSE` flags enabled at that
+severity; higher severities include all flags from lower severities:
+
+| Severity | `ONEDNN_VERBOSE` flags enabled                                                  | Common use                                              |
+|:---------|:--------------------------------------------------------------------------------|:--------------------------------------------------------|
+| `off`    | None                                                                            | Disable all verbose output.                             |
+| `error`  | `error`                                                                         | See errors only.                                        |
+| `warn`   | `error`, `warn`                                                                 | See warnings and errors.                                |
+| `info`   | `error`, `warn`, `profile`, `profile_externals`                                 | See profiling information.                              |
+| `debug`  | `error`, `warn`, `profile`, `profile_externals`, `check`, `dispatch`            | Diagnose creation failures and implementation dispatch. |
+| `trace`  | `error`, `warn`, `profile`, `profile_externals`, `check`, `dispatch`, `trace`   | Collect standard verbose output and trace markers.      |
+
+For example, with no nonempty legacy verbose variable, enable profiling with:
+
+~~~sh
+ONEDNN_VERBOSE_SEVERITY=info ./benchdnn --matmul 256x256:256x256
+~~~
+
+The severity-based runtime APIs are @ref dnnl_set_verbose_v2 and
+@ref dnnl_get_verbose_v2. In C++, use
+`dnnl::set_verbose(dnnl::verbose_severity)` and
+@ref dnnl::get_verbose_severity. These APIs are preview support in v3. The
+setter overrides environment-variable settings, and the getter returns the
+highest severity implied by the currently enabled verbose flags.
+
+All profiling records, including execution and external-library profiling, are
+at `info`. Execution profiling may wait on the stream when asynchronous
+profiling is unavailable. Severity levels do not enable developer-only
+`debuginfo` output, which requires a build with `ONEDNN_DEV_MODE=ON` and a
+legacy `debuginfo=<level>` or `all` setting.
+
+The legacy `trace` flag prints only trace markers, while severity `trace`
+enables all the flags in the table. The severity variable does not accept
+`filter=` or other legacy options in the v3 preview; component filtering
+remains available through `ONEDNN_VERBOSE`.
+
 ## Example
 
 ### Troubleshooting primitive creation issues
@@ -106,7 +151,8 @@ incorrect dimensions to a matmul primitive.
 ONEDNN_VERBOSE=all ./benchdnn --matmul 256x256:25x256
 ~~~
 
-This produces the following output:
+This produced the following output in oneDNN v3.2, using the historical `v0`
+format:
 
 ~~~sh
 onednn_verbose,v0,info,oneDNN v3.2.0 (commit 6afab8e57f65a8995685d97ba6f80fa6c24b87a0)
@@ -175,8 +221,8 @@ across all SYCL toolkit versions.
 
 @note
 For GPU runtimes, asynchronous verbose profiling applies only to streams
-created while `profile_exec` is enabled; enabling it later with
-@ref dnnl::set_verbose falls back to host-measured times for existing streams.
+created while `profile_exec` is enabled; enabling it later with the runtime
+verbose setter falls back to host-measured times for existing streams.
 For the asynchronous threadpool, it can be enabled or disabled at any time.
 
 ### Identifying a crashing primitive with `trace` markers
@@ -195,16 +241,16 @@ ONEDNN_VERBOSE=trace ./benchdnn --matmul 3x128x256:3x256x512
 This produces the following output (shortened for brevity):
 
 ~~~sh
-onednn_verbose,v1,primitive,create:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,start_id:1
-onednn_verbose,v1,primitive,create:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,end_id:1
-onednn_verbose,v1,primitive,exec:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,start_id:2
-onednn_verbose,v1,primitive,exec:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,end_id:2
+onednn_verbose,v2,trace,primitive,create:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,start_id:1
+onednn_verbose,v2,trace,primitive,create:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,end_id:1
+onednn_verbose,v2,trace,primitive,exec:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,start_id:2
+onednn_verbose,v2,trace,primitive,exec:trace,cpu,matmul,brg_matmul:avx512_core,undef,src:f32::blocked:abc::f0 wei:f32::blocked:abc::f0 dst:f32::blocked:abc::f0,,,3x128x256:3x256x512,end_id:2
 ~~~
 
 The start and end markers of the same call share a trace ID (`start_id:<id>`
 and `end_id:<id>`). With `ONEDNN_VERBOSE=trace,profile`, the profile record of
 a traced call carries the same trace ID before the time, e.g.
-`onednn_verbose,v1,primitive,exec,<...>,trace_id:2,0.0151367`, so it can be
+`onednn_verbose,v2,info,primitive,exec,<...>,trace_id:2,0.0151367`, so it can be
 matched to the markers of its call even when concurrent calls interleave.
 
 For crash and hang investigation, prefer `ONEDNN_VERBOSE=trace` without
@@ -233,7 +279,8 @@ lower performance implementation. This can be observed by using
 ONEDNN_VERBOSE=dispatch ./benchdnn --matmul --dt=u8:s8:f32 256x256:256x256
 ~~~
 
-This produces the following log (shortened for brevity).
+This produced the following log in oneDNN v3.2, using the historical `v0`
+format (shortened for brevity):
 
 ~~~sh
 onednn_verbose,v0,info,oneDNN v3.2.0 (commit 6afab8e57f65a8995685d97ba6f80fa6c24b87a0)
@@ -261,7 +308,8 @@ can be found [here](https://uxlfoundation.github.io/oneDNN/dev_guide_verbose_tab
 ONEDNN_VERBOSE=profile ONEDNN_VERBOSE_TIMESTAMP=1 ./benchdnn --conv ic16ih7oc16oh7kh5ph2n"wip"
 ~~~
 
-This produces the following output:
+This produced the following output in oneDNN v3.2, using the historical `v0`
+format:
 
 ~~~sh
 onednn_verbose,v0,info,oneDNN v3.2.0 (commit 6afab8e57f65a8995685d97ba6f80fa6c24b87a0)
@@ -298,13 +346,14 @@ Each subsequent line of primitive verbose information is formatted as a
 comma-separated list and contains the following, in order of appearance in the
 line from left to right:
 * `onednn_verbose` marker string
-* verbose mode version: `v0` or `v1`
+* verbose mode version: `v0`, `v1` or `v2`
+* for `v2`, the severity level of the message: `error|warn|info|debug|trace`
 * if `ONEDNN_VERBOSE_TIMESTAMP=1` is specified, start time of the call. On Linux
   this number represents amount of milliseconds since Unix epoch. On Windows
   this number represents amount of milliseconds since the last system start.
 * API kind: `primitive|graph|common` for API information
 * operation: `exec|create:<cache_hit|cache_miss|kernel_cache_hit|persistent_cache_hit|nested_primitive_cache_hit|compiled_partition_cache_hit>` for
-  profiling information, `error|warn|check|dispatch` for other information,
+  profiling information, `error|warning|check|dispatch` for other information,
   `create:trace|exec:trace` for trace markers.
 * engine kind: `cpu` or `gpu` (`cpu2gpu` or `gpu2cpu` for cross-engine reorder)
 * primitive name: `convolution`, `reorder`, `sum`, etc

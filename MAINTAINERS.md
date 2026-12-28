@@ -37,7 +37,7 @@ Privileges:
 A Code Owner has responsibility for a specific project component or a functional
 area. Code Owners are collectively responsible, with other Code Owners,
 for developing and maintaining their component or functional areas, including
-reviewing all changes to their their areas of responsibility and indicating
+reviewing all changes to their areas of responsibility and indicating
 whether those changes are ready to merge. They have a track record of
 contribution and review in the project.
 

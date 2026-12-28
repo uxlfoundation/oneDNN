@@ -148,7 +148,7 @@ runtime agnostic API to do that.
 Multiplication and Reorder primitives.
 
 Refer to [Sparsity Advanced Topic](@ref dev_guide_sparsity) page for more
-information on sparse encding.
+information on sparse encoding.
 
 ## Implementation Limitations
 

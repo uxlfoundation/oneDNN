@@ -123,7 +123,7 @@ with an accumulation mode setting set to
 [any](@ref dnnl::accumulation_mode::any), which will use the precision of
 destination data type to accumulate intermediate results directly into the
 destination memory buffer. This performance optimization, however, results in
-in a minor decrease in accuracy. Depending on the actual data, the difference
+a minor decrease in accuracy. Depending on the actual data, the difference
 between `strict` and `relaxed` accumulation can reach several units in the last
 piece (ulps).
 

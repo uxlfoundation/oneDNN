@@ -541,7 +541,7 @@ enabled. The list of supported microarchitectures can be restricted to any
 subset of the following list: `XEHPG`, `XEHPC`, `XE2`, `XE3`,
 and `XE3P`.
 
-To enable support for JIT optimizations on Xe2 archtiecture and newer GPUs set
+To enable support for JIT optimizations on Xe2 architecture and newer GPUs set
 the value as follows:
 ~~~sh
 -DONEDNN_ENABLE_PRIMITIVE_GPU_ISA=XE2;XE3;XE3P

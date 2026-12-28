@@ -165,7 +165,7 @@ While all the platforms oneDNN supports have hardware acceleration for
 `f32` arithmetic, that is not the case for other data types. Support
 for low precision data types may not be available for older
 platforms. The next sections explain limitations that exist for low
-precision data types for Intel 64/AMD64 based processors and Intel Graphpics.
+precision data types for Intel 64/AMD64 based processors and Intel Graphics.
 
 ### Intel 64/AMD64 Processors
 

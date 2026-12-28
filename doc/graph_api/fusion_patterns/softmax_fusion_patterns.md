@@ -47,7 +47,7 @@ Refer to the document of each operation for the supported data types.
 
 If any optional subgraph is present, the output data type of `SoftMax` must be
 `f32`. With that, the F2F conversion subgraph converts the output from `f32` to
-`f16` or `bf16` and the F2Q conversion sugraph quantizes the output from `f32`
+`f16` or `bf16` and the F2Q conversion subgraph quantizes the output from `f32`
 to `int8`.
 
 The definition of data types and their support status on different CPU and GPU

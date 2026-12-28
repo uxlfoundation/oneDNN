@@ -87,6 +87,34 @@
 --grouped=0:4:balanced
 64x384:4x384x128
 
+# K groups under 8 and N groups that are not powers of two
+--reset
+--allow-enum-tags-only=0
+--dt=f16:u2:f16
+--wtag=acb
+--attr-scales=wei:7:f16:2x1,wei:7:f16:4x1,wei:7:f16:128x3,wei:7:f16:128x48
+--attr-zero-points=,wei:host_scalar:2:u8
+--attr-fpmath=f16:true
+--grouped=0:256:decode
+8x512:256x512x96
+--grouped=0:16:balanced
+256x512:16x512x96
+--attr-scales=wei:7:f16:4x1
+--attr-zero-points=wei:7:u8:4x1
+256x512:16x512x96
+
+# Integer src: wei N groups under 32 and K groups under 32
+--reset
+--allow-enum-tags-only=0
+--dt=s8:u2:f16
+--wtag=acb
+--attr-scales=src:3:f16:1x128+wei:7:f16:128x8,src:3:f16:1x128+wei:7:f16:16x1,src:3:f16:1x128+wei:7:f16:128x32
+--attr-zero-points=,wei:host_scalar:2:u8
+--grouped=0:256:decode
+8x512:256x512x96
+--grouped=0:16:balanced
+256x512:16x512x96
+
 # Empty first, middle and last groups; K and N not multiples of 16
 --reset
 --allow-enum-tags-only=0
@@ -107,7 +135,7 @@
 --dt=f16:u2:f16
 --wtag=acb
 --attr-scales=wei:7:f16:128x1
---attr-zero-points=wei:host_scalar:2:u8
+--attr-zero-points=wei:host_scalar:2:u8,wei:7:u8:128x1
 --attr-fpmath=f16:true
 --grouped=0:256:decode
 8x2048:256x2048x512

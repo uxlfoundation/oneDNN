@@ -652,6 +652,27 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
             VERBOSE_UNSUPPORTED_SCALES_CFG
             ": k groups must be powers of two (src %d, wei %d)",
             src_groups[1], wei_groups[1]);
+    // The microkernel can't be generated for some k groups under 8, such as
+    // 2 on xe_hpg.
+    const auto min_or_whole_k = [&](int group) {
+        return group <= 0 || group >= K() || group >= 8;
+    };
+    VDISPATCH_MATMUL(
+            min_or_whole_k(src_groups[1]) && min_or_whole_k(wei_groups[1]),
+            VERBOSE_UNSUPPORTED_SCALES_CFG
+            ": k groups must be at least 8 (src %d, wei %d)",
+            src_groups[1], wei_groups[1]);
+    // Microkernel tiles are powers of two, and a group along their m or n
+    // dimension must divide them or be a multiple of them. The tile is
+    // selected after this check, so only powers of two are safe.
+    const auto pow2_or_whole = [](int group, dim_t dim) {
+        return group <= 1 || group >= dim || math::is_pow2(group);
+    };
+    VDISPATCH_MATMUL(pow2_or_whole(src_groups[0], M())
+                    && pow2_or_whole(wei_groups[2], N()),
+            VERBOSE_UNSUPPORTED_SCALES_CFG
+            ": m and n groups must be powers of two (src %d, wei %d)",
+            src_groups[0], wei_groups[2]);
 
     // Weights and src that can't use block 2D loads are copied into SLM, and
     // with 2D quantization on both the microkernel loads their parameters per

@@ -216,6 +216,7 @@ private:
 
     unsigned int L1_cache_size = 32768;
     unsigned int L2_cache_size = 262144;
+    unsigned int L2_private_size = 0;
 
     /* Convert an MIDR register value to a CPUModel enum value. */
     CPUModel midr_to_model(const unsigned int midr) {
@@ -870,6 +871,16 @@ public:
 
     void set_L2_cache_size(unsigned int size) {
         L2_cache_size = size;
+    }
+
+    // Measured L2 size available to one core, or 0 if the caller has not
+    // provided it. Drivers must keep their default blocking when it is 0.
+    unsigned int get_L2_private_size() const {
+        return L2_private_size;
+    }
+
+    void set_L2_private_size(unsigned int size) {
+        L2_private_size = size;
     }
 };
 

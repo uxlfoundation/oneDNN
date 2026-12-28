@@ -193,6 +193,10 @@ class GemmInterleaved : public GemmDriverCommon<strategy, Tlo, Tro, Tr, OutputSt
     unsigned int _x_block=0;
     unsigned int _Mround=0;
 
+    /* 'Thread columns' regime: rows of tiles packed together, and the width of RHS they share before moving on. */
+    unsigned int _group_tiles=1;
+    unsigned int _panel_width=0;
+
     /* Indirect parameters.  _indirect_buf doubles as a flag to indicate that "indirect" transform should be used. */
     const Tlo * const * const * _indirect_buf = nullptr;
 
@@ -216,8 +220,8 @@ class GemmInterleaved : public GemmDriverCommon<strategy, Tlo, Tro, Tr, OutputSt
     // A working size.
     size_t get_a_working_size() const {
         if (_thread_columns) {
-            // For 2D threading: allocate a buffer of one block of rows per thread
-            return ROUND_UP(sizeof(Tloi) * get_total_k_depth() * strategy::out_height() * _args._maxthreads);
+            // For 2D threading: allocate a buffer of one group of tile rows per thread
+            return ROUND_UP(sizeof(Tloi) * get_total_k_depth() * strategy::out_height() * _group_tiles * _args._maxthreads);
         } else {
             // For 1D threaded: one of these needed, regardless of thread count.  Divided according to window.
             return ROUND_UP(sizeof(Tloi) * get_total_k_depth() * _Mround * _args._nbatches);
@@ -226,7 +230,7 @@ class GemmInterleaved : public GemmDriverCommon<strategy, Tlo, Tro, Tr, OutputSt
 
     // One row of output tiles per thread for a separate merge step.
     size_t get_c_working_size() const {
-        return MergeStep ? ROUND_UP(sizeof(typename strategy::result_type) * _x_block * strategy::out_height()) : 0;
+        return MergeStep ? ROUND_UP(sizeof(typename strategy::result_type) * (_thread_columns ? _panel_width : _x_block) * strategy::out_height()) : 0;
     }
 
     // Accumulation buffer size
@@ -299,8 +303,72 @@ class GemmInterleaved : public GemmDriverCommon<strategy, Tlo, Tro, Tr, OutputSt
         return 0;
     }
 
+    enum class ThreadingPlan { Default, Rows, Columns, GroupedColumns };
+
+    // Number of packed rows of tiles that fit in half of the L2.
+    static unsigned int get_group_tiles(const GemmArgs &args) {
+        const size_t tile_bytes = sizeof(Tloi) * get_ktotal(args) * strategy::out_height();
+        const size_t in_cache   = args._ci->get_L2_private_size() / 2 / tile_bytes;
+        const size_t available  = iceildiv(args._Msize, strategy::out_height());
+
+        return static_cast<unsigned int>(std::max<size_t>(1, std::min(in_cache, available)));
+    }
+
+    // BF16 output cannot be blocked over K without extra rounding, so each
+    // pass over the RHS is expensive. Choose the split, and whether to group
+    // rows of tiles, by how often the RHS would have to be reloaded.
+    static ThreadingPlan get_threading_plan(const GemmArgs &args) {
+        const bool supported = FixedFormat && MergeStep && !ForceThreadColumns && std::is_same<OutputStage, Nothing>::value &&
+                               std::is_same<Tlo, bfloat16>::value && std::is_same<Tr, bfloat16>::value;
+        const size_t threads = args._maxthreads;
+        const size_t tiles   = iceildiv(args._Msize, strategy::out_height());
+        const size_t l2_size = args._ci->get_L2_private_size();
+
+        if (!supported || l2_size == 0 || threads <= 1 || tiles <= 1 || args._nbatches != 1 || args._nmulti != 1 ||
+            args._Ksections != 1 || get_k_block_size(args) != get_ktotal(args) ||
+            strategy::out_width() % driver_stripe_width<strategy, FixedFormat>::get() != 0) {
+            return ThreadingPlan::Default;
+        }
+
+        const size_t ktotal           = get_ktotal(args);
+        const size_t tile_bytes       = sizeof(Tloi) * ktotal * strategy::out_height();
+        const size_t strip_bytes      = sizeof(Troi) * ktotal * strategy::out_width();
+        const size_t group            = get_group_tiles(args);
+        const size_t tiles_per_thread = iceildiv(tiles, threads);
+
+        // Rows: the split must be balanced, the LHS of one thread and a strip
+        // of RHS must fit in L2, and each thread needs enough tiles to reuse
+        // the RHS about as often as a group would.
+        if (tiles >= threads && tiles_per_thread * threads * 100 / tiles <= 120 &&
+            (tiles_per_thread * tile_bytes + strip_bytes) * 10 <= l2_size * 9 && tiles * 10 >= threads * group * 6) {
+            return ThreadingPlan::Rows;
+        }
+
+        // Grouping does not help if one tile fills its share of the cache, or
+        // if the RHS of one thread and the packed LHS already fit in L2.
+        const size_t rhs_per_thread = sizeof(Troi) * args._Nsize * ktotal / threads;
+        if (group == 1 || (rhs_per_thread * 4 <= l2_size * 5 && sizeof(Tloi) * args._Msize * ktotal <= l2_size)) {
+            return ThreadingPlan::Columns;
+        }
+
+        return ThreadingPlan::GroupedColumns;
+    }
+
+    // Width of RHS to finish for a whole group before moving on: about 256kB.
+    static unsigned int get_panel_width(const GemmArgs &args) {
+        const size_t strip_bytes = sizeof(Troi) * get_ktotal(args) * strategy::out_width();
+        const size_t strips      = std::max<size_t>(1, (256 * 1024) / strip_bytes);
+
+        return static_cast<unsigned int>(std::min<size_t>(strips * strategy::out_width(), roundup(args._Nsize, strategy::out_width())));
+    }
+
     // Heuristics to decide whether to use the 'thread columns' regime
     static bool is_thread_columns(const GemmArgs &args) {
+        const ThreadingPlan plan = get_threading_plan(args);
+        if (plan != ThreadingPlan::Default) {
+            return plan != ThreadingPlan::Rows;
+        }
+
         // For now, there is a templace parameter to force it.
         if (ForceThreadColumns) {
             return true;
@@ -458,8 +526,13 @@ public:
     /* Constructor */
     GemmInterleaved(const GemmArgs &args, const OutputStage &os)
                     : Base(args, os), _thread_columns(is_thread_columns(args)), _nthreads(args._maxthreads),
-                      _k_block(get_k_block_size(args)), _x_block(get_x_block_size(args)), _Mround(roundup(args._Msize, strategy::out_height())) {
+                      _k_block(get_k_block_size(args)), _x_block(get_x_block_size(args)), _Mround(roundup(args._Msize, strategy::out_height())), _panel_width(_x_block) {
         assert(!_args._fixed_format || FixedFormat);
+
+        if (get_threading_plan(args) == ThreadingPlan::GroupedColumns) {
+            _group_tiles = get_group_tiles(args);
+            _panel_width = get_panel_width(args);
+        }
     }
 
     /* Constructor without OutputStage */
@@ -534,14 +607,15 @@ public:
         const int64_t  rhs_multi_stride = _args._fixed_format ? g_arrays._B_multi_stride : (rounded_width * _Ktotal);
         const int64_t  rhs_row_stride   = _args._fixed_format ? g_arrays._ldb            : (_Ktotal * stripe_width);
 
-        // In ThreadColumns mode, process work one horizontal strip at a time.
-        // Transpose the block of needed rows at the start, then do all the work on that block.
+        // In ThreadColumns mode, process work one group of horizontal strips at a time.
+        // Transpose the block of needed rows at the start, then do all the work on that block, one panel of columns
+        // at a time.  By default a group is one strip and a panel is the full width.
         if (_thread_columns) {
             const int64_t start_x = work_range.get_position(1) * strategy::out_width();
             const int64_t end_x = std::min(work_range.get_position_end(1) * strategy::out_width(), _args._Nsize);
 
             Tloi * const a_panel = reinterpret_cast<Tloi *>(working_space_bytes +
-                                       (threadid * sizeof(Tloi) * get_total_k_depth() * strategy::out_height()));
+                                       (threadid * sizeof(Tloi) * get_total_k_depth() * strategy::out_height() * _group_tiles));
 
             for (unsigned int multi=0; multi<_args._nmulti; multi++) {
                 for (unsigned int k0=0; k0<_Ktotal; k0+=_k_block) {
@@ -558,21 +632,18 @@ public:
                     // Figure out how many "K" the kernel will actually process.
                     int64_t kern_k = roundup(kmax - k0, strategy::k_unroll());
 
-                    const Troi * const b_ptr = rhs_base + (multi * rhs_multi_stride) +
-                                        (FixedFormat ?
-                                            ((start_x / stripe_width) * rhs_row_stride + k0 * stripe_width) :
-                                            (k0 * rounded_width + start_x * kern_k));
-
                     unsigned int batch     = batch_0;
                     unsigned int start_row = (start - (batch_0 * window_per_batch)) * strategy::out_height();
 
-                    for (unsigned int p=start; p<end; p++) {
-                        unsigned int end_row = std::min(start_row + strategy::out_height(), _args._Msize);
+                    // Groups never cross a batch: they are only used when there is a single batch.
+                    for (unsigned int p=start; p<end; p+=_group_tiles) {
+                        const unsigned int group = std::min<unsigned int>(_group_tiles, end - p);
+                        unsigned int end_row = std::min(start_row + group * strategy::out_height(), _args._Msize);
 
                         // Set up transposed 'A' block
                         {
 #ifdef CYCLE_PROFILING
-                            auto p=prof.ScopedProfiler(PROFILE_PREPA, strategy::out_height() * (kmax-k0) * sizeof(Tloi));
+                            auto p=prof.ScopedProfiler(PROFILE_PREPA, group * strategy::out_height() * (kmax-k0) * sizeof(Tloi));
 #endif
                             typename interleaved_transform_type<strategy, MergeStep && std::is_same<OutputStage, Requantize32>::value>::type transforms;
 
@@ -591,39 +662,47 @@ public:
                             }
                         }
 
-                        Tr *result_ptr = g_arrays._Cptr + (batch * g_arrays._C_batch_stride) + (multi * g_arrays._C_multi_stride) + (start_row * g_arrays._ldc) + start_x;
+                        for (int64_t x0 = start_x; x0 < end_x; x0 += _panel_width) {
+                            const int64_t xmax = std::min<int64_t>(x0 + _panel_width, end_x);
+                            const Troi * const b_ptr = rhs_base + (multi * rhs_multi_stride) +
+                                                (FixedFormat ?
+                                                    ((x0 / stripe_width) * rhs_row_stride + k0 * stripe_width) :
+                                                    (k0 * rounded_width + x0 * kern_k));
 
-                        // If we are using an accumulation buffer and this isn't the last pass, don't pass a result pointer.
-                        if (accumulation_buffer && !last_pass) {
-                            result_ptr = nullptr;
+                            Tr *result_ptr = g_arrays._Cptr + (batch * g_arrays._C_batch_stride) + (multi * g_arrays._C_multi_stride) + (start_row * g_arrays._ldc) + x0;
+
+                            // If we are using an accumulation buffer and this isn't the last pass, don't pass a result pointer.
+                            if (accumulation_buffer && !last_pass) {
+                                result_ptr = nullptr;
+                            }
+
+                            // Set KernelArgs parameter for kernel call
+                            ka.M = (end_row - start_row);
+                            ka.N = (xmax - x0);
+                            ka.K = kern_k;
+                            ka.lhs = a_panel;
+                            ka.lhs_stride = 0;
+                            ka.rhs = b_ptr;
+                            ka.rhs_stride = rhs_row_stride * sizeof(Troi);
+                            ka.bias = ((bias_pass && g_arrays._bias) ? g_arrays._bias + (multi * g_arrays._bias_multi_stride) + x0 : nullptr);
+                            ka.dst = result_ptr;
+                            ka.dst_stride = g_arrays._ldc * sizeof(Tr);
+                            ka.accumulate = (!first_pass || _args._accumulate);
+                            ka.accumulation_buffer = get_accumulation_buffer(accumulation_buffer, start_row, x0, batch, multi);
+
+                            // Set OutputStage specific parameters
+                            set_kernel_output_args(ka, multi, x0, _os);
+
+                            // Run the kernel
+                            interleaved_kernel_and_merge<MergeStep, OutputStage>::template run<strategy, Tr>(
+#ifdef CYCLE_PROFILING
+                                prof,
+#endif
+                                strat, ka, c_panel, _os, last_pass ? _args._act : Activation(), x0);
                         }
 
-                        // Set KernelArgs parameter for kernel call
-                        ka.M = (end_row - start_row);
-                        ka.N = (end_x - start_x);
-                        ka.K = kern_k;
-                        ka.lhs = a_panel;
-                        ka.lhs_stride = 0;
-                        ka.rhs = b_ptr;
-                        ka.rhs_stride = rhs_row_stride * sizeof(Troi);
-                        ka.bias = ((bias_pass && g_arrays._bias) ? g_arrays._bias + (multi * g_arrays._bias_multi_stride) + start_x : nullptr);
-                        ka.dst = result_ptr;
-                        ka.dst_stride = g_arrays._ldc * sizeof(Tr);
-                        ka.accumulate = (!first_pass || _args._accumulate);
-                        ka.accumulation_buffer = get_accumulation_buffer(accumulation_buffer, start_row, start_x, batch, multi);
-
-                        // Set OutputStage specific parameters
-                        set_kernel_output_args(ka, multi, start_x, _os);
-
-                        // Run the kernel
-                        interleaved_kernel_and_merge<MergeStep, OutputStage>::template run<strategy, Tr>(
-#ifdef CYCLE_PROFILING
-                            prof,
-#endif
-                            strat, ka, c_panel, _os, last_pass ? _args._act : Activation(), start_x);
-
                         /* Increment to the next block */
-                        start_row += strategy::out_height();
+                        start_row += group * strategy::out_height();
                         if (start_row >= _args._Msize) {
                             start_row = 0;
                             batch++;

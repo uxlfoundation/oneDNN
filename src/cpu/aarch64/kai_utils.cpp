@@ -24,6 +24,7 @@
 #include "common/primitive_attr.hpp"
 #include "common/utils.hpp"
 #include "cpu/aarch64/kai_utils.hpp"
+#include "cpu/platform.hpp"
 
 #include "kai/ops/bfloat.hpp"
 #include "kai/ops/gemm/gemm_common.hpp"
@@ -38,7 +39,11 @@ namespace aarch64 {
 namespace kai_utils {
 
 CPUInfo *get_cpu_info() {
-    static CPUInfo ci;
+    static CPUInfo ci = [] {
+        CPUInfo info;
+        info.set_L2_private_size(platform::get_per_core_cache_size(2));
+        return info;
+    }();
     return &ci;
 }
 

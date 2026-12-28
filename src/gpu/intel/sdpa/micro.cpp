@@ -1268,9 +1268,7 @@ status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
     const auto *intel_engine = utils::downcast<const intel::engine_t *>(engine);
     const auto &device = *intel_engine->device_info();
     if (arch() >= compute::gpu_arch_t::xe_hpc) {
-        conf.prefetch_mask = conf.broadcast_mask_q
-                || arch() != compute::gpu_arch_t::xe3p
-                || !device.is_integrated();
+        conf.prefetch_mask = true;
         conf.prefetch_k0 = true;
         conf.prefetch_k = true;
         conf.prefetch_v = true;
@@ -1309,6 +1307,8 @@ status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
     }
     conf.split_kv = kv_splits_ > 1;
     if (conf.split_kv) {
+        if (arch() == compute::gpu_arch_t::xe3p && device.is_integrated())
+            conf.prefetch_mask = conf.broadcast_mask_q;
         auto scratchpad = scratchpad_registry().registrar();
         const auto alignment = utils::downcast<const gpu::engine_t *>(engine)
                                        ->get_buffer_alignment();

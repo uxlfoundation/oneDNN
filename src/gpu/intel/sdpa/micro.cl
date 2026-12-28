@@ -927,7 +927,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         /* Prefetch first K tile. */
         const size_t offset_k = (size_t)k0begin * (TRANSPOSE_K ? ldk : 1);
         cooperative_prefetch_2d_k(
-                /* ptr */ K + offset_k / KEY_ELEMENTS_PER_BYTE,
+                /* ptr */ (K + offset_k / KEY_ELEMENTS_PER_BYTE),
                 /* r */ k0end - k0begin,
                 /* c */ d_qk,
                 /* rmax */ ugemm_kq_wg_tile_m,
@@ -940,7 +940,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 
 #if KEY_SCALES == QUANTIZE_2D
         cooperative_prefetch_2d_maybe_rem(
-                /* ptr */ K_scales + k0begin,
+                /* ptr */ (K_scales + k0begin),
                 /* r */ k0end - k0begin,
                 /* c */ num_key_groups,
                 /* rmax */ ugemm_kq_wg_tile_m,
@@ -953,7 +953,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
 #if KEY_ZERO_POINTS == QUANTIZE_2D
         cooperative_prefetch_2d_maybe_rem(
-                /* ptr */ K_zp + k0begin / KEY_ZP_ELEMENTS_PER_BYTE,
+                /* ptr */ (K_zp + k0begin / KEY_ZP_ELEMENTS_PER_BYTE),
                 /* r */ k0end - k0begin,
                 /* c */ num_key_groups,
                 /* rmax */ ugemm_kq_wg_tile_m,
@@ -1276,11 +1276,15 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #if PREFETCH_K
         /* Prefetch next K tile. */
         if (!last) {
-            const size_t offset_k = (size_t)knext * (TRANSPOSE_K ? ldk : 1);
+#if TRANSPOSE_K
+            const size_t offset_k = (size_t)knext * ldk;
+#else
+            const uint offset_k = knext;
+#endif
             const global KEY_DATA_T *K_next = K + offset_k;
             cooperative_prefetch_2d_k(
                     /* ptr */ K_next,
-                    /* r */ k0end - knext,
+                    /* r */ k0end - k0 - ugemm_kq_wg_tile_m,
                     /* c */ d_qk,
                     /* rmax */ ugemm_kq_wg_tile_m,
                     /* cmax */ D_MAX_KQ,
@@ -1326,7 +1330,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         if (!last) {
 #if BROADCAST_MASK_Q
             cooperative_prefetch_2d_maybe_rem(
-                    /* ptr */ msk + knext,
+                    /* ptr */ (msk + knext),
                     /* r */ k0end - knext,
                     /* c */ 1,
                     /* rmax */ ugemm_kq_wg_tile_m,
@@ -1337,9 +1341,14 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
                     /* sg_size */ SUBGROUP_SIZE,
                     /* cache */ LSC_LDCC_L1C_L3C);
 #else
+#if SPLIT_KV
             cooperative_prefetch_2d_rem(
-                    /* ptr */ msk + knext + (size_t)wg_j0 * ldmsk,
-                    /* r */ k0end - knext,
+                    /* ptr */ (msk + knext + (size_t)wg_j0 * ldmsk),
+#else
+            cooperative_prefetch_2d_maybe_rem(
+                    /* ptr */ msk + k0 + ugemm_kq_sg_tile_m + (wg_j0)*ldmsk,
+#endif
+                    /* r */ k0end - k0 - ugemm_kq_wg_tile_m,
                     /* c */ msk_q - wg_j0,
                     /* rmax */ ugemm_kq_wg_tile_m,
                     /* cmax */ (ugemm_kq_wg_tile_n * PREFETCH_D_MAX) / D_MAX_KQ,

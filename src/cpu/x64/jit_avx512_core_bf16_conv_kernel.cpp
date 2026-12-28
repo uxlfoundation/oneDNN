@@ -279,7 +279,8 @@ void jit_avx512_core_bf16_fwd_kernel_vmm_t<Vmm>::store_dst(int ur_w) {
             for (int j = 0; j < ur_w; j++) {
                 Vmm vmm = vmm_dst(j, k);
                 size_t aux_dst_offset = get_dst_offset(j, k);
-                auto addr = EVEX_compress_addr(reg_dst, aux_dst_offset);
+                auto addr = EVEX_compress_addr_safe(
+                        reg_dst, aux_dst_offset, reg_long_offt);
                 // mask only needed for last oc_block
                 bool mask_flag = oc_tail && k + 1 == jcp.nb_oc_blocking
                         && is_dst_layout_nxc();
@@ -295,7 +296,8 @@ void jit_avx512_core_bf16_fwd_kernel_vmm_t<Vmm>::store_dst(int ur_w) {
                     Vmm vmm = vmm_dst(j, k);
                     Vmm vmm_next = vmm_dst(j, k + 1);
                     size_t aux_dst_offset = get_dst_offset(j, k);
-                    auto addr = EVEX_compress_addr(reg_dst, aux_dst_offset);
+                    auto addr = EVEX_compress_addr_safe(
+                            reg_dst, aux_dst_offset, reg_long_offt);
                     vcvtne2ps2bf16(vmm, vmm_next, vmm);
                     // mask only needed for last oc_block
                     bool mask_flag = oc_tail && k + 2 == jcp.nb_oc_blocking;
@@ -306,7 +308,8 @@ void jit_avx512_core_bf16_fwd_kernel_vmm_t<Vmm>::store_dst(int ur_w) {
                     Vmm vmm = vmm_dst(j, k);
                     auto vmm_down = Vmm_down_t(vmm.getIdx());
                     size_t aux_dst_offset = get_dst_offset(j, k);
-                    auto addr = EVEX_compress_addr(reg_dst, aux_dst_offset);
+                    auto addr = EVEX_compress_addr_safe(
+                            reg_dst, aux_dst_offset, reg_long_offt);
                     vcvtneps2bf16(vmm_down, vmm);
                     vmovdqu16(addr, may_be_mask_vmm(vmm_down, oc_tail));
                 }
@@ -318,7 +321,8 @@ void jit_avx512_core_bf16_fwd_kernel_vmm_t<Vmm>::store_dst(int ur_w) {
                 int n_2bf2ps = (ur_w / 2) * 2, j = 0;
                 for (j = 0; j < n_2bf2ps; j += 2) {
                     size_t aux_dst_offset = get_dst_offset(j, k);
-                    auto addr = EVEX_compress_addr(reg_dst, aux_dst_offset);
+                    auto addr = EVEX_compress_addr_safe(
+                            reg_dst, aux_dst_offset, reg_long_offt);
 
                     auto vmm_str = vmm_src(j, jcp.nb_oc_blocking);
                     vcvtne2ps2bf16(vmm_str, vmm_dst(j + 1, k), vmm_dst(j, k));
@@ -327,7 +331,8 @@ void jit_avx512_core_bf16_fwd_kernel_vmm_t<Vmm>::store_dst(int ur_w) {
                 if (j < ur_w) {
                     size_t aux_dst_offset = get_dst_offset(j, k);
 
-                    auto addr = EVEX_compress_addr(reg_dst, aux_dst_offset);
+                    auto addr = EVEX_compress_addr_safe(
+                            reg_dst, aux_dst_offset, reg_long_offt);
                     auto vmm_down_str = vmm_src_down(j, jcp.nb_oc_blocking);
                     vcvtneps2bf16(vmm_down_str, vmm_dst(j, k));
                     vmovdqu16(addr, vmm_down_str);
@@ -338,7 +343,8 @@ void jit_avx512_core_bf16_fwd_kernel_vmm_t<Vmm>::store_dst(int ur_w) {
                 for (int j = 0; j < ur_w; j++) {
                     Vmm vmm = vmm_dst(j, k);
                     size_t aux_dst_offset = get_dst_offset(j, k);
-                    auto addr = EVEX_compress_addr(reg_dst, aux_dst_offset);
+                    auto addr = EVEX_compress_addr_safe(
+                            reg_dst, aux_dst_offset, reg_long_offt);
                     auto vmm_down = vmm_src_down(0, jcp.nb_oc_blocking);
                     bf16_emu_->vcvtneps2bf16(
                             Ymm(vmm_down.getIdx()), Zmm(vmm.getIdx()));
@@ -1119,7 +1125,8 @@ void jit_avx512_core_bf16_bwd_data_kernel_vmm_t<Vmm>::store_output(int ur_w) {
             for (int j = 0; j < ur_w; j++) {
                 Vmm vmm = vmm_dsrc(j, k);
                 size_t aux_diff_src_offset = get_diff_src_offset(j, k);
-                auto addr = EVEX_compress_addr(reg_src, aux_diff_src_offset);
+                auto addr = EVEX_compress_addr_safe(
+                        reg_src, aux_diff_src_offset, reg_long_offt);
                 // mask only needed for last ic_block
                 bool mask_flag = ic_tail && k + 1 == jcp.nb_ic_blocking
                         && is_dsrc_layout_nxc();
@@ -1135,7 +1142,8 @@ void jit_avx512_core_bf16_bwd_data_kernel_vmm_t<Vmm>::store_output(int ur_w) {
                     Vmm vmm = vmm_dsrc(j, k);
                     Vmm vmm_next = vmm_dsrc(j, k + 1);
                     size_t aux_dsrc_offset = get_diff_src_offset(j, k);
-                    auto addr = EVEX_compress_addr(reg_src, aux_dsrc_offset);
+                    auto addr = EVEX_compress_addr_safe(
+                            reg_src, aux_dsrc_offset, reg_long_offt);
                     vcvtne2ps2bf16(vmm, vmm_next, vmm);
                     bool mask_flag = ic_tail && k + 2 == jcp.nb_ic_blocking;
                     vmovdqu16(
@@ -1145,7 +1153,8 @@ void jit_avx512_core_bf16_bwd_data_kernel_vmm_t<Vmm>::store_output(int ur_w) {
                     Vmm vmm = vmm_dsrc(j, k);
                     auto vmm_down = Vmm_down_t(vmm.getIdx());
                     size_t aux_dsrc_offset = get_diff_src_offset(j, k);
-                    auto addr = EVEX_compress_addr(reg_src, aux_dsrc_offset);
+                    auto addr = EVEX_compress_addr_safe(
+                            reg_src, aux_dsrc_offset, reg_long_offt);
                     vcvtneps2bf16(vmm_down, vmm);
                     vmovdqu16(addr, may_be_mask_vmm(vmm_down, ic_tail));
                 }
@@ -1165,8 +1174,8 @@ void jit_avx512_core_bf16_bwd_data_kernel_vmm_t<Vmm>::store_output(int ur_w) {
                             + store_idx % num_regs_available;
                     assert(reg_idx < max_regs);
                     size_t aux_diff_src_offset = get_diff_src_offset(j, k);
-                    auto addr
-                            = EVEX_compress_addr(reg_src, aux_diff_src_offset);
+                    auto addr = EVEX_compress_addr_safe(
+                            reg_src, aux_diff_src_offset, reg_long_offt);
 
                     auto vmm_str = Vmm(reg_idx);
                     vcvtne2ps2bf16(vmm_str, vmm_dsrc(j + 1, k), vmm_dsrc(j, k));
@@ -1179,8 +1188,8 @@ void jit_avx512_core_bf16_bwd_data_kernel_vmm_t<Vmm>::store_output(int ur_w) {
                     assert(reg_idx < max_regs);
 
                     size_t aux_diff_src_offset = get_diff_src_offset(j, k);
-                    auto addr
-                            = EVEX_compress_addr(reg_src, aux_diff_src_offset);
+                    auto addr = EVEX_compress_addr_safe(
+                            reg_src, aux_diff_src_offset, reg_long_offt);
                     auto vmm_down_str = Vmm_down_t(reg_idx);
                     vcvtneps2bf16(vmm_down_str, vmm_dsrc(j, k));
                     vmovdqu16(addr, vmm_down_str);
@@ -1192,8 +1201,8 @@ void jit_avx512_core_bf16_bwd_data_kernel_vmm_t<Vmm>::store_output(int ur_w) {
                 for (int j = 0; j < ur_w; j++) {
                     Vmm vmm = vmm_dsrc(j, k);
                     size_t aux_diff_src_offset = get_diff_src_offset(j, k);
-                    auto addr
-                            = EVEX_compress_addr(reg_src, aux_diff_src_offset);
+                    auto addr = EVEX_compress_addr_safe(
+                            reg_src, aux_diff_src_offset, reg_long_offt);
                     auto vmm_down = vmm_ddst_down(0);
                     bf16_emu_->vcvtneps2bf16(
                             Ymm(vmm_down.getIdx()), Zmm(vmm.getIdx()));
@@ -1314,7 +1323,8 @@ void jit_avx512_core_bf16_bwd_data_kernel_vmm_t<Vmm>::compute_loop(
         }
 
         add(aux_reg_ker, get_kernel_offset(0, 0, 0, stride_h));
-        sub(aux_reg_dst, get_diff_dst_offset(filter_h_to_dst(1), 0));
+        safe_sub(aux_reg_dst, get_diff_dst_offset(filter_h_to_dst(1), 0),
+                reg_long_offt);
 
         dec(reg_kj);
         cmp(reg_kj, 0);
@@ -1322,7 +1332,8 @@ void jit_avx512_core_bf16_bwd_data_kernel_vmm_t<Vmm>::compute_loop(
     }
 
     if (jcp.ndims == 5) {
-        sub(aux_reg_dst_d, get_diff_dst_offset(filter_d_to_dst(1), 0));
+        safe_sub(aux_reg_dst_d, get_diff_dst_offset(filter_d_to_dst(1), 0),
+                reg_long_offt);
         add(aux_reg_ker_d, get_kernel_offset(0, 0, 0, 0, jcp.stride_d));
 
         dec(reg_ki);
@@ -1333,14 +1344,14 @@ void jit_avx512_core_bf16_bwd_data_kernel_vmm_t<Vmm>::compute_loop(
     // End of OC Loop
     auto diff_dst_step = get_diff_dst_offset(0, 0, 1);
     auto ker_step = get_kernel_offset(0, jcp.oc_block, 0);
-    add(reg_dst, diff_dst_step);
+    safe_add(reg_dst, diff_dst_step, reg_long_offt);
     add(reg_ker, ker_step);
 
     sub(reg_oc, jcp.oc_block);
     cmp(reg_oc, 0);
     jg(ocb_label, T_NEAR);
 
-    sub(reg_dst, diff_dst_step * jcp.nb_oc);
+    safe_sub(reg_dst, diff_dst_step * jcp.nb_oc, reg_long_offt);
     sub(reg_ker, ker_step * jcp.nb_oc);
 
     L(skip_compute_label);
@@ -1508,6 +1519,7 @@ void jit_avx512_core_bf16_bwd_data_kernel_vmm_t<Vmm>::generate() {
         }
     }
     if (threaded) {
+        mov(reg_iwb, ptr[param1 + GET_OFF(iwb)]);
         cmp(reg_iwb, pretail_thread);
         jne(end_label, T_NEAR);
     }
@@ -4497,6 +4509,23 @@ status_t jit_avx512_core_bf16_conv_bwd_weights_kernel_f32_t::init_conf(
 
     jcp.tr_src_num_guard_elems = tr_pad; // upper bound
     jcp.tr_ow = jcp.transpose_dst ? rnd_up(jcp.ow, 2) : jcp.ow;
+
+    // Row (plane for 3D) pointer steps are encoded as 32-bit immediates.
+    const bool is_nxc = jcp.uses_permw_transposition && is_data_layout_nxc;
+    const dim_t src_w_str = jcp.transpose_src ? jcp.ic_block
+            : jcp.is_1stconv                  ? 1
+            : is_nxc                          ? jcp.ngroups * jcp.ic
+                                              : jcp.ic_block;
+    const dim_t ddst_w_str = is_nxc ? jcp.ngroups * jcp.oc : jcp.oc_block;
+    const dim_t src_step = jcp.typesize_in * jcp.tr_iw * src_w_str
+            * (is_3d ? nstl::max(jcp.stride_h, jcp.ih * jcp.stride_d)
+                     : jcp.stride_h);
+    const dim_t ddst_step
+            = jcp.typesize_in * jcp.tr_ow * ddst_w_str * (is_3d ? jcp.oh : 1);
+    VDISPATCH_CONV_IC(
+            src_step <= INT_MAX, VERBOSE_OFFSET_DT_MISMATCH, "src", "s32");
+    VDISPATCH_CONV_IC(ddst_step <= INT_MAX, VERBOSE_OFFSET_DT_MISMATCH,
+            "diff_dst", "s32");
 
     bool block_ok = IMPLICATION(!is_data_layout_nxc,
             jcp.ic % jcp.ic_block == 0 && jcp.oc % jcp.oc_block == 0);

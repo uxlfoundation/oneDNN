@@ -5433,6 +5433,17 @@ status_t jit_avx512_core_amx_bwd_weights_kernel_t::init_conf(
     jcp.tr_src_num_guard_elems = tr_pad; // upper bound
     jcp.tr_ow = rnd_up(jcp.ow, 2);
 
+    // Row (plane for 3D) pointer steps are encoded as 32-bit immediates.
+    const dim_t src_step = jcp.typesize_in * jcp.tr_iw * jcp.ic_block
+            * (is_3d ? nstl::max(jcp.stride_h, jcp.ih * jcp.stride_d)
+                     : jcp.stride_h);
+    const dim_t ddst_step
+            = jcp.typesize_in * jcp.tr_ow * jcp.oc_block * (is_3d ? jcp.oh : 1);
+    VDISPATCH_CONV_IC(
+            src_step <= INT_MAX, VERBOSE_OFFSET_DT_MISMATCH, "src", "s32");
+    VDISPATCH_CONV_IC(ddst_step <= INT_MAX, VERBOSE_OFFSET_DT_MISMATCH,
+            "diff_dst", "s32");
+
     if (jcp.tr_ow <= max_ur_w) {
         jcp.ur_w = static_cast<int>(jcp.tr_ow);
         jcp.ur_w_blocks = 1;

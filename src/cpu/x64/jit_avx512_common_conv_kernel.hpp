@@ -260,7 +260,7 @@ private:
     reg64_t reg_channel = rsi;
 
     reg64_t reg_tmp = rbp;
-    reg64_t reg_long_offt = r14;
+    reg64_t reg_long_offt = r11;
 
     reg64_t reg_tail = aux_reg_ker;
     reg64_t reg_load_work = reg_tail;

@@ -210,7 +210,7 @@ void jit_avx512_core_brgemm_conv_trans_kernel_t::generate() {
                 // TODO: adjust step to improve zeroing efficiency for small ic
                 for (dim_t iw = 0; iw < dst_w_block; iw++)
                     zero_ic_block(is_ic_tail, iw * dst_w_offset);
-                add(aux_dst_ptr, dst_h_offset);
+                safe_add(aux_dst_ptr, dst_h_offset, reg_tmp);
 
                 dec(kh_over);
                 jnz(kh_tover_label, T_NEAR);
@@ -227,8 +227,8 @@ void jit_avx512_core_brgemm_conv_trans_kernel_t::generate() {
             copy_ow_block(is_ic_tail);
             auto inp_h_offset = jcp.iw * iw_size;
 
-            add(aux_inp_ptr, inp_h_offset);
-            add(aux_dst_ptr, dst_h_offset);
+            safe_add(aux_inp_ptr, inp_h_offset, reg_tmp);
+            safe_add(aux_dst_ptr, dst_h_offset, reg_tmp);
 
             dec(reg_hc);
             cmp(reg_hc, reg_b_pad);
@@ -248,7 +248,7 @@ void jit_avx512_core_brgemm_conv_trans_kernel_t::generate() {
                 // TODO: adjust step to improve zeroing efficiency for small ic
                 for (dim_t iw = 0; iw < dst_w_block; iw++)
                     zero_ic_block(is_ic_tail, iw * dst_w_offset);
-                add(aux_dst_ptr, dst_h_offset);
+                safe_add(aux_dst_ptr, dst_h_offset, reg_tmp);
 
                 dec(reg_hc);
                 jnz(kh_bover_label, T_NEAR);

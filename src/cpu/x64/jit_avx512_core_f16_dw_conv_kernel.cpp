@@ -215,7 +215,8 @@ void jit_avx512_dw_conv_fwd_kernel_f16_t::apply_filter_unrolled(
             // Move to next row pointer in the buffer
             add(aux_reg_input_buffer_ptr, sizeof(void *));
         } else {
-            add(aux_reg_input, ih_stride * dilate_h * jcp.typesize_in);
+            safe_add(aux_reg_input, ih_stride * dilate_h * jcp.typesize_in,
+                    reg_long_offt);
         }
 
         dec(iter_kh);

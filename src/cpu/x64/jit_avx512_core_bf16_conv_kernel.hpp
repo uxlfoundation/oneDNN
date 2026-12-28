@@ -284,6 +284,7 @@ private:
     reg64_t reg_src = r10;
 
     reg64_t reg_iwb = rdx;
+    reg64_t reg_long_offt = reg_iwb; // reg_iwb is reloaded before each use
 
     reg64_t aux_reg_dst = r14;
     reg64_t aux_reg_ker = r15;

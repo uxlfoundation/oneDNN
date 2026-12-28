@@ -7,3 +7,36 @@
 --dir=FWD_I --dt=f16 g2mb1ic2ih32800oc2oh32800kh3ph1
 --dir=FWD_I --dt=bf16 g2mb1ic4ih23200oc4oh23200kh3ph1
 --dir=BWD_D --dt=bf16 mb1ic4ih8200oc64oh4100kh3sh2ph1
+
+# Shapes with a row, plane or width step larger than INT_MAX bytes. The AVX2
+# and AVX-512 kernels used to overflow a 32-bit immediate when advancing a data
+# pointer, which failed primitive creation.
+# See uxlfoundation/oneDNN#6619.
+--reset
+
+--dir=FWD_B mb1ic1iw536871387oc160ow1217395kw475sw441pw0
+--dir=FWD_D
+mb1ic1ih3iw536870920oc16kh2kw7sw500
+mb1ic16ih3iw40000000oc16kh2kw3sw500
+mb1ic16id2ih3iw12000000oc16kd2kh3kw3sw500
+mb1ic1iw540000000oc16kw3sw179000000
+mb1ic1iw600000000oc16kw3sw20000000
+
+--dir=BWD_D
+mb1ic8ih2iw70000000oc8kh2kw3
+mb1ic8ih2iw40000000oc16kh1kw3
+mb1ic8id2ih3iw25000000oc8kd2kh1kw3
+
+# Depthwise
+--stag=axb --dtag=axb
+--dir=FWD_B,BWD_D g16mb1ic16ih3iw35000000oc16kh2kw3
+--dir=BWD_WB g16mb1ic16ih3iw35000000oc16kh2kw3sh2ph1
+
+# bf16 and f16
+--stag=any --dtag=any
+--dt=bf16
+--dir=FWD_D mb1ic16iw25000000oc64kw3
+--dir=BWD_D,BWD_W mb1ic16iw70000000oc16kw3
+--dir=FWD_D,BWD_D,BWD_W g9mb1ic9ih2iw100000000oc9kh2kw3
+--dt=f16
+--dir=FWD_D g16mb1ic16ih1iw70000000oc16kh1kw3

@@ -4021,8 +4021,7 @@ struct post_ops : public handle<dnnl_post_ops_t> {
     ///     dst[:] <- binary_op (dst[:], another_input1[:], another_input2[:])
     ///
     /// where binary_op is configured with the given parameters. binary_op
-    /// supports broadcast semantics only for the second operand and not for the
-    /// third operand.
+    /// supports broadcast semantics for second and third operands.
     ///
     /// Ternary post-ops are supported only by the matmul primitive.
     ///

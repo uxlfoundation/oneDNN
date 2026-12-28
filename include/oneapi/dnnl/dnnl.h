@@ -953,8 +953,7 @@ dnnl_status_t DNNL_API dnnl_post_ops_append_binary(dnnl_post_ops_t post_ops,
 ///     dst[:] <- binary_op (dst[:], another_input1[:], another_input2[:])
 ///
 /// where binary_op is configured with the given parameters. binary_op supports
-/// broadcast semantics only for the second operand and not for the third
-/// operand.
+/// broadcast semantics for second and third operands.
 ///
 /// Ternary post-ops are supported only by the matmul primitive.
 ///

@@ -11,3 +11,12 @@
 --reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=f16:u4:f16 --attr-scales=wei:7:f16:96x1 --attr-zero-points=wei:7:u8:96x1 --attr-fpmath=f16:true 64x384:4x384x128
 --reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=f16:s4:f16 --attr-scales=wei:7:f16:192x1 --attr-fpmath=f16:true 64x384:4x384x128
 --reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=s8:u4:f16 --attr-scales=src:3:f16:1x96+wei:5:f16 64x384:4x384x128
+
+# K groups under 8, N groups that are not powers of two
+--reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=f16:u4:f16 --attr-scales=wei:7:f16:2x1 --attr-zero-points=wei:7:u8:2x1 --attr-fpmath=f16:true 64x384:4x384x96
+--reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=f16:u4:f16 --attr-scales=wei:7:f16:128x48 --attr-zero-points=wei:7:u8:128x48 --attr-fpmath=f16:true 64x384:4x384x96
+--reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=f16:s4:f16 --attr-scales=wei:7:f16:128x3 --attr-fpmath=f16:true 64x384:4x384x96
+
+# Integer src: wei N groups under 32, K groups under 32
+--reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=s8:u4:f16 --attr-scales=src:3:f16:1x128+wei:7:f16:128x8 64x384:4x384x96
+--reset --allow-enum-tags-only=0 --wtag=acb --grouped=0:4:balanced --dt=s8:u4:f16 --attr-scales=src:3:f16:1x128+wei:7:f16:16x1 64x384:4x384x96

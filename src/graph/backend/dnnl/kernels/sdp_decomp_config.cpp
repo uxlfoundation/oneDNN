@@ -611,6 +611,9 @@ impl::status_t sdp_decomp_config_t::record_input_offset(
     }
     VCHECK_SDP_DECOMP(mm1 != nullptr && mm2 != nullptr, status::invalid_graph,
             "Failed to find matmul1 or matmul2");
+    VCHECK_SDP_DECOMP(!mm2->get_attr<bool>(op_attr::transpose_b),
+            status::unimplemented,
+            "decomposed kernel does not support transposed V");
     int src1_id = find_graph_inport(mm1->get_input_value(0));
     graph_inport.emplace_back(src1_id);
     int wei1_id = find_graph_inport(mm1->get_input_value(1));

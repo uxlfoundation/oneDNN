@@ -653,15 +653,28 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
             ": k groups must be powers of two (src %d, wei %d)",
             src_groups[1], wei_groups[1]);
     // The microkernel can't be generated for some k groups under 8, such as
-    // 2 on xe_hpg.
+    // 2 on xe_hpg. Integer src and weights on xe_hpc and newer apply the
+    // scales to the accumulators after each k group, and that microkernel
+    // can't be generated for k groups under 32.
+    const bool int_late_scales
+            = dev_info->gpu_arch() >= compute::gpu_arch_t::xe_hpc
+            && utils::one_of(src_dt, s8, u8) && types::is_integral_dt(wei_dt);
+    const int min_k_group = int_late_scales ? 32 : 8;
     const auto min_or_whole_k = [&](int group) {
-        return group <= 0 || group >= K() || group >= 8;
+        return group <= 0 || group >= K() || group >= min_k_group;
     };
     VDISPATCH_MATMUL(
             min_or_whole_k(src_groups[1]) && min_or_whole_k(wei_groups[1]),
             VERBOSE_UNSUPPORTED_SCALES_CFG
-            ": k groups must be at least 8 (src %d, wei %d)",
-            src_groups[1], wei_groups[1]);
+            ": k groups must be at least %d (src %d, wei %d)",
+            min_k_group, src_groups[1], wei_groups[1]);
+    // It also gives wrong results for weights groups along n of 2 to 8.
+    VDISPATCH_MATMUL(IMPLICATION(int_late_scales,
+                             wei_groups[2] <= 1 || wei_groups[2] >= N()
+                                     || wei_groups[2] >= 16),
+            VERBOSE_UNSUPPORTED_SCALES_CFG
+            ": with integer src, wei n group (%d) must be 1 or at least 16",
+            wei_groups[2]);
     // Microkernel tiles are powers of two, and a group along their m or n
     // dimension must divide them or be a multiple of them. The tile is
     // selected after this check, so only powers of two are safe.

@@ -27,6 +27,7 @@
 # Reduction
 
 # Conversion
+--reset --case=pattern/int8/int8_bf16_typecast_quantize.json
 
 # Interpolate
 

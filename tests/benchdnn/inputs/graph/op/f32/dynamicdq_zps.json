@@ -1,0 +1,96 @@
+{
+  "version": "3.16.0",
+  "engine_kind": "cpu",
+  "fpmath_mode": "strict",
+  "fpmath_mode_apply_to_int": "false",
+  "deterministic": "false",
+  "input_ports": [
+    0,
+    1,
+    2
+  ],
+  "output_ports": [
+    3
+  ],
+  "graph": [
+    {
+      "id": 0,
+      "name": "DEQUANTIZE_0",
+      "kind": "DynamicDequantize",
+      "attrs": {
+        "axis": {
+          "type": "s64",
+          "value": 0
+        },
+        "qtype": {
+          "type": "string",
+          "value": "per_tensor"
+        }
+      },
+      "inputs": [
+        {
+          "id": 0,
+          "dtype": "u8",
+          "shape": [
+            2,
+            64,
+            3,
+            3
+          ],
+          "stride": [
+            576,
+            9,
+            3,
+            1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 1,
+          "dtype": "f32",
+          "shape": [
+            1
+          ],
+          "stride": [
+            1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        },
+        {
+          "id": 2,
+          "dtype": "s32",
+          "shape": [
+            1
+          ],
+          "stride": [
+            1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 3,
+          "dtype": "f32",
+          "shape": [
+            2,
+            64,
+            3,
+            3
+          ],
+          "stride": [
+            576,
+            9,
+            3,
+            1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    }
+  ]
+}

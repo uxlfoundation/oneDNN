@@ -416,10 +416,14 @@ private:
     /*
      * Returns gprs that should be preserved. The cache register is saved
      * whenever offset conversions may run, regardless of preserve_gpr_helpers.
+     * The rhs2 registers of a ternary post-op are not included, as
+     * compute_vector_range_impl() picks and always saves them.
      */
     std::vector<Xbyak::Reg64> get_gpr_to_preserve(
-            broadcasting_strategy_t rhs_broadcasting_strategy,
-            bool use_offset_conversions, bool only_rhs_addr_reg_used) const;
+            broadcasting_strategy_t rhs1_broadcasting_strategy,
+            broadcasting_strategy_t rhs2_broadcasting_strategy,
+            bool use_offset_conversions, bool only_rhs1_addr_reg_used,
+            bool needs_ternary_input) const;
     /*
      * Taking into account rhs_broadcasting_strategy and information from user
      * about tensor slice (rhs_arg_params) stored in Vmm(vmm_idx) calculates

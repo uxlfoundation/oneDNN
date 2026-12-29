@@ -683,6 +683,14 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
             VERBOSE_UNSUPPORTED_SCALES_CFG
             ": with integer src, wei n group (%d) must be 1 or at least 16",
             wei_groups[2]);
+    // u2 weights with k groups give wrong results when K is not a multiple of
+    // 16 (k group 8, K = 8 mod 16).
+    VDISPATCH_MATMUL(IMPLICATION(wei_dt == u2 && wei_groups[1] > 0
+                                     && wei_groups[1] < K(),
+                             K() % 16 == 0),
+            VERBOSE_UNSUPPORTED_SCALES_CFG
+            ": u2 weights with k groups need K (%d) to be a multiple of 16",
+            (int)K());
     // The m and n tiles of the microkernels selected here are powers of two,
     // and a group along them must divide them or be a multiple of them. The
     // tile is selected after this check, so only powers of two are safe.

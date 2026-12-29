@@ -553,6 +553,13 @@ void brgemm_convolution_bwd_strided_base_t::create_kernels() {
             auto M = (i_M) ? jcp.M_tail : jcp.M;
             add_po_kernels(i_N, M, M);
         }
+        // The stride sectors of an uneven tail block have fewer points.
+        const auto iw_tail = jcp.iw_tail > 0 ? jcp.iw_tail : jcp.iw;
+        for_(int i_N = N_begin; i_N < N_end; i_N++)
+        for (int sw = 0; jcp.has_uneven_iw && sw < SW && sw < iw_tail; sw++) {
+            const auto M = div_up(iw_tail - sw, SW);
+            add_po_kernels(i_N, M, M);
+        }
     }
 
     if (jcp.exec_type == exec_base) {
@@ -1153,7 +1160,10 @@ void brgemm_convolution_bwd_strided_base_t::perform_outwork(char *dst_base,
 
     const bool is_iw_tail = (IW - iw_raw < jcp.iw_block);
 
-    const auto M = div_up(is_iw_tail ? jcp.iw_tail : jcp.iw_block, SW) * SW;
+    const auto M
+            = div_up((is_iw_tail ? jcp.iw_tail : jcp.iw_block) - (iw - iw_raw),
+                      SW)
+            * SW;
 
     const auto kdh_l = kd_l * kh_l;
     const auto iw_s = (kdh_l <= 0) ? iw : ker_iw_s;
@@ -1689,6 +1699,16 @@ void brgemm_convolution_bwd_strided_base_t::ker_trans(
 
     ptr_C = (jcp.use_buffer) ? btc.c_buffer : static_cast<char *>(ptr_D);
 
+    // out_buffer holds the tail block of a single row only. Shift its address
+    // for the offsets within the full tensor to stay valid.
+    const dim_t iw_raw = static_cast<dim_t>(btc.iwb) * jcp.iw_block;
+    const auto dst_off = dst_dsz * (btc.n * dst_d_sz + g_ic);
+    char *const dst_orig = need_out_buffer ? btc.out_buffer - dst_off
+                    - dst_dsz
+                            * (id * dst_h_sz + ih * dst_w_sz
+                                    + iw_raw * jcp.ic_without_padding)
+                                           : diff_src;
+
     const auto full_m = jcp.M > 0 ? jcp.M : jcp.M_tail;
     // When need_out_buffer, the short stripe (sw > 0 with odd IW) has fewer
     // valid spatial points. Use the reduced M only for the postops call to
@@ -1782,18 +1802,10 @@ void brgemm_convolution_bwd_strided_base_t::ker_trans(
                         real_dst + m * stride_bytes, ic_bytes);
             }
         }
-        const char *fake_dst = need_out_buffer && jcp.is_deconv ? btc.out_buffer
-                        - dst_dsz
-                                * (btc.n * dst_d_sz + g_ic + id * dst_h_sz
-                                        + ih * dst_w_sz
-                                        + static_cast<dim_t>(btc.iwb)
-                                                * jcp.iw_block
-                                                * jcp.ic_without_padding)
-                                                                : nullptr;
         call_brgemm_kernel(btc, brg_idx, k_sum, ptr_C, ptr_D, bias_w, g_ic,
                 do_postops, post_ops_binary_rhs_arg_vec.data(), btc.src_zp_val,
                 src_zp, btc.dst_zp_vals, s8s8_comp, false,
-                is_first_call_postops, fake_dst);
+                is_first_call_postops, dst_orig);
         if (!is_first_call_postops_state_changed) {
             const auto do_only_pass_comp = !do_postops && jcp.src_zero_point
                     && (jcp.req_brg_comp_pad || jcp.max_vpad > 0);
@@ -1902,15 +1914,12 @@ void brgemm_convolution_bwd_strided_base_t::ker_trans(
                             real_dst + m * stride_bytes, ic_bytes);
                 }
             }
-            if (!need_out_buffer) {
-                const dim_t iw_raw = static_cast<dim_t>(btc.iwb) * jcp.iw_block;
-                perform_outwork(diff_src_base, diff_src, btc.c_buffer, bias_w,
-                        btc.id, btc.ih, iw, iw_raw, g_ic, is_ic_tail, iw, iw, 0,
-                        0, post_ops_binary_rhs_arg_vec.data(), btc.src_zp_val,
-                        btc.src_zp_comp_ptr, btc.dst_zp_vals, btc.s8s8_comp_ptr,
-                        0, do_init, do_postwork, false, btc.src_scales,
-                        btc.wei_scales, btc.dst_scales);
-            }
+            perform_outwork(dst_orig + dst_off, dst_orig, btc.c_buffer, bias_w,
+                    btc.id, btc.ih, iw, iw_raw, g_ic, is_ic_tail, iw, iw, 0, 0,
+                    post_ops_binary_rhs_arg_vec.data(), btc.src_zp_val,
+                    btc.src_zp_comp_ptr, btc.dst_zp_vals, btc.s8s8_comp_ptr, 0,
+                    do_init, do_postwork, false, btc.src_scales, btc.wei_scales,
+                    btc.dst_scales);
         } else {
             // Non-AMX: brgemm handles batch_size=0 (skip_accumulation)
             // correctly at runtime via var_bs.

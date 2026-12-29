@@ -1988,7 +1988,7 @@ dim_t precalculate_comp_pad_kernels(const jit_brgemm_conv_conf_t &jcp,
                     }
                 } else
                     update_kernels(kd_s, kd_f, kh_s, kh_f, 0, KW);
-            } else if (jcp.exec_type == exec_trans && is_amx(jcp.isa))
+            } else if (jcp.exec_type == exec_trans)
                 update_kernels(0, 0, 0, 0, 0, 0);
         }
     }

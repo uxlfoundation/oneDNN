@@ -777,9 +777,9 @@ status_t brgemm_convolution_bwd_strided_base_t::init(engine_t *engine) {
         CHECK(comp_vpad_pbuffer_->create_kernel());
     }
 
-    // inp_buffer holds a single (od_block x oh_block) slice of diff_dst with
-    // full (padded) width, see maybe_trans_inp() and ker_trans().
-    pbuf_w_sz = (dim_t)jcp.oc_block * jcp.owp;
+    // inp_buffer holds a single od_block x oh_block x ow_block block of
+    // diff_dst, see maybe_trans_inp() and ker_trans().
+    pbuf_w_sz = (dim_t)jcp.oc_block * jcp.ow_block;
     pbuf_h_sz = pbuf_w_sz * jcp.oh_block;
     pbuf_d_sz = pbuf_h_sz * jcp.od_block;
 
@@ -1357,12 +1357,8 @@ void brgemm_convolution_bwd_strided_base_t::maybe_trans_inp(int ithr,
     const auto oc = ocb * jcp.oc_block;
     const auto g_oc = g * jcp.oc + oc;
 
-    const auto sw = jcp.l_pad % jcp.stride_w;
-    const auto kw = (jcp.kw - 1) % jcp.stride_w;
-    const auto kw_x = (jcp.kw - 1) - nstl::modulo(kw - sw, jcp.stride_w);
-    const auto ow = (iwb * jcp.iw_block + jcp.l_pad - kw_x * (jcp.dilate_w + 1))
-            / jcp.stride_w;
-
+    const dim_t ow_start
+            = get_inp_block_start(iwb, jcp.iw_block, LP, KW, DW, SW);
     const dim_t oh_start
             = get_inp_block_start(ihb, jcp.ih_block, TP, KH, DH, SH);
     const dim_t oh_end = oh_start + jcp.oh_block;
@@ -1374,7 +1370,6 @@ void brgemm_convolution_bwd_strided_base_t::maybe_trans_inp(int ithr,
             = nstl::min<dim_t>(jcp.oh, oh_end) - nstl::max<dim_t>(0, oh_start);
     cp.iwb = iwb;
     cp.oc = oc;
-    const dim_t ow_buf = ow;
     dim_t inp_offset_start, out_offset_start;
 
     cp.t_pad = 0;
@@ -1387,9 +1382,10 @@ void brgemm_convolution_bwd_strided_base_t::maybe_trans_inp(int ithr,
 
     inp_offset_start = static_cast<dim_t>(n) * src_d_sz
             + nstl::max<dim_t>(0, oh_start) * src_w_sz
-            + nstl::max<dim_t>(0, ow) * jcp.ngroups * jcp.oc_without_padding
+            + nstl::max<dim_t>(0, ow_start) * jcp.ngroups
+                    * jcp.oc_without_padding
             + g_oc;
-    out_offset_start = oh_buf * pbuf_w_sz + ow_buf * jcp.oc_block;
+    out_offset_start = oh_buf * pbuf_w_sz;
 
     for (dim_t od = nstl::max<dim_t>(0, od_start);
             od < nstl::min<dim_t>(jcp.od, od_end); od++) {
@@ -1717,6 +1713,8 @@ void brgemm_convolution_bwd_strided_base_t::ker_trans(
             = get_inp_block_start(btc.idb, jcp.id_block, FP, KD, DD, SD);
     const dim_t oh_start
             = get_inp_block_start(btc.ihb, jcp.ih_block, TP, KH, DH, SH);
+    const dim_t ow_start
+            = get_inp_block_start(btc.iwb, jcp.iw_block, LP, KW, DW, SW);
 
     ptr_D = diff_src_base
             + dst_dsz
@@ -1785,9 +1783,11 @@ void brgemm_convolution_bwd_strided_base_t::ker_trans(
                             = wei_base_kd + wei_dsz * kh * wei_kw_sz;
                     for (dim_t kw = kw_s; kw < kw_e; kw += SW) {
                         const auto ow = (iw - kw * DW + LP) / SW;
-                        // inp_buffer layout is Cdhw<oc_block>c
+                        assert(ow >= ow_start
+                                && ow - ow_start + full_m <= jcp.ow_block);
+                        // inp_buffer layout is dhw<oc_block>c, block-relative
                         btc.brg_batch[n_ocb_off + k].ptr.A = pbuf_base_kh
-                                + src_dsz * (ow + jcp.l_ovf) * jcp.oc_block;
+                                + src_dsz * (ow - ow_start) * jcp.oc_block;
                         btc.brg_batch[n_ocb_off + k].vvpad.top = 0;
                         btc.brg_batch[n_ocb_off + k].vvpad.bottom = 0;
                         // general wei layout is gIdhwO<block_i><block_o>

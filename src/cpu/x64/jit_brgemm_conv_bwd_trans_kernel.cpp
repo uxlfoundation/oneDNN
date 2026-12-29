@@ -40,7 +40,7 @@ jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::
     , oc_block_sz(inp_dsz * jcp.oc_block)
     , ow_size(inp_dsz * jcp.ngroups * jcp.oc_without_padding)
     , dst_w_block(jcp.ow_block)
-    , dst_stride(jcp.owp)
+    , dst_stride(jcp.ow_block)
     , dst_w_offset(oc_block_sz)
     , dst_h_offset(dst_stride * dst_w_offset)
     , VL(vreg_traits_t<Vmm>::vlen)
@@ -288,11 +288,6 @@ void jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::generate() {
 template <typename Vmm>
 void jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::copy_iw_block(
         bool is_oc_tail) {
-    if (jcp.l_ovf > 0) {
-        for (dim_t ind_w = 0; ind_w < jcp.l_ovf; ind_w++)
-            zero_oc_block(is_oc_tail, (ind_w + jcp.l_ovf) * dst_w_offset);
-    }
-
     Xbyak::Label copy_block_done_label;
 
     int start_first_zero_block = -1;
@@ -334,7 +329,7 @@ void jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::copy_iw_block(
         cmp(reg_iwb, end_first_zero_block);
         jg(skip_first_zero_blocks, T_NEAR);
         // zero block
-        copy_iw_block_body(0, jcp.iw_block, 0, is_oc_tail);
+        copy_iw_block_body(0, 0, is_oc_tail);
         jmp(copy_block_done_label, T_NEAR);
 
         L(skip_first_zero_blocks);
@@ -353,7 +348,7 @@ void jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::copy_iw_block(
             Xbyak::Label skip_first_partial_block;
             cmp(reg_iwb, b);
             jne(skip_first_partial_block, T_NEAR);
-            copy_iw_block_body(block_lpad, jcp.iw_block, block_len, is_oc_tail);
+            copy_iw_block_body(block_lpad, block_len, is_oc_tail);
             jmp(copy_block_done_label, T_NEAR);
             L(skip_first_partial_block);
         }
@@ -362,7 +357,7 @@ void jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::copy_iw_block(
         Xbyak::Label skip_full_blocks;
         cmp(reg_iwb, end_full_block);
         jg(skip_full_blocks, T_NEAR);
-        copy_iw_block_body(0, jcp.iw_block, inp_w(jcp.iw_block), is_oc_tail);
+        copy_iw_block_body(0, dst_w_block, is_oc_tail);
         jmp(copy_block_done_label, T_NEAR);
 
         L(skip_full_blocks);
@@ -382,7 +377,7 @@ void jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::copy_iw_block(
             Xbyak::Label skip_last_partial_block;
             cmp(reg_iwb, b);
             jne(skip_last_partial_block, T_NEAR);
-            copy_iw_block_body(block_lpad, cur_iw_block, block_len, is_oc_tail);
+            copy_iw_block_body(block_lpad, block_len, is_oc_tail);
             jmp(copy_block_done_label, T_NEAR);
 
             L(skip_last_partial_block);
@@ -391,18 +386,19 @@ void jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::copy_iw_block(
 
     // if there are no executed cases above then owb is among last zero blocks
     // check if this is needed and if it is partial
-    copy_iw_block_body(0, jcp.iw_block, 0, is_oc_tail);
+    copy_iw_block_body(0, 0, is_oc_tail);
 
     L(copy_block_done_label);
 }
 
+// Each iw block owns exactly ow_block columns of the buffer row; columns
+// outside [0, ow_len) relative to the block start are zeroed.
 template <typename Vmm>
 void jit_avx512_core_brgemm_conv_bwd_trans_kernel_t<Vmm>::copy_iw_block_body(
-        dim_t lpad, dim_t iw_len, dim_t ow_len, bool is_oc_tail) {
-    const auto dst_width = inp_w(iw_len) + lpad;
-    for (dim_t ind_w = 0; ind_w < dst_width; ind_w++) {
+        dim_t lpad, dim_t ow_len, bool is_oc_tail) {
+    for (dim_t ind_w = 0; ind_w < dst_w_block; ind_w++) {
         auto ow_idx = ind_w - lpad;
-        auto dst_off = (ind_w + jcp.l_ovf) * dst_w_offset;
+        auto dst_off = ind_w * dst_w_offset;
         if (ow_idx < 0 || ow_idx >= ow_len) {
             zero_oc_block(is_oc_tail, dst_off);
         } else {

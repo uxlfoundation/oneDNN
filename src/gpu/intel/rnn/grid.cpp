@@ -1009,7 +1009,7 @@ status_t simple_common_t<aprop>::init(impl::engine_t *engine) {
                     : status::success);
     switch (aprop) {
         case prop_kind::forward:
-            matmul_ok = true
+            matmul_ok = matmul_ok
                     && utils::everyone_is(status::success,
                             conf.is_vanilla_gru
                                     ? create_nested_primitive(
@@ -1019,7 +1019,7 @@ status_t simple_common_t<aprop>::init(impl::engine_t *engine) {
                                     : status::success);
             break;
         case prop_kind::backward:
-            matmul_ok = true
+            matmul_ok = matmul_ok
                     && utils::everyone_is(status::success,
                             create_nested_primitive(matmul_layer_bwd_,
                                     pd()->matmul_layer_bwd_pd_, engine),

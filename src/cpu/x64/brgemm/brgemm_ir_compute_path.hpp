@@ -46,13 +46,6 @@ namespace brgemm_ir {
 //                block stores the rest.
 enum class acc_stores_t { none, block, next_block };
 
-// The previous block and its accumulators, when the first K step of the
-// current block stores some of them. `acc` is empty otherwise.
-struct prev_block_t {
-    out_block_t blk;
-    std::vector<ir::vreg_t> acc;
-};
-
 // A prefetch of the line at byte offset `off` from `ptr`.
 struct prefetch_t {
     ir::vreg_t ptr;
@@ -60,23 +53,62 @@ struct prefetch_t {
     ir::prefetch_kind_t kind;
 };
 
+// The output path of the rows of a block that one call covers, see
+// `compute_path_t::pass_accumulators_to_output_path()`:
+//   rows_blk - the rows of the block the call covers
+//   row_regs - those rows, one register per (M row, N register), in row order
+using output_path_fn_t = std::function<void(
+        const out_block_t &rows_blk, const std::vector<ir::vreg_t> &row_regs)>;
+
+// The previous block, when the K steps of the current block finish its stores.
+//
+//   blk         - the previous block
+//   acc         - its accumulators that the first K step stores
+//                 (`acc_stores_t::next_block`), empty otherwise
+//   rows        - its rows that the K steps pass to the output path, one entry
+//                 per call (`store_conf_t::interleave_output_path`), empty
+//                 otherwise. `compute_path_t::output_path_rows()` lists them.
+//   output_path - the output path of `blk`, called for each entry of `rows`
+//   prefetches  - the prefetches of the lines `blk` stores, as
+//                 `compute_path_t::store_prefetches()` returns them, empty
+//                 without `store_conf_t::prefetch`. The K step that passes an
+//                 entry of `rows` issues the prefetches of its rows.
+struct prev_block_t {
+    out_block_t blk;
+    std::vector<ir::vreg_t> acc;
+    std::vector<out_block_t> rows;
+    output_path_fn_t output_path;
+    std::vector<std::vector<prefetch_t>> prefetches;
+};
+
 // What a K step emits between the operations of its microkernel: the stores,
 // loads, and zeroes of accumulators with `store_conf_t::interleave_acc_stores`,
-// and the prefetches with `store_conf_t::prefetch`.
+// the output path of the previous block with
+// `store_conf_t::interleave_output_path`, and the prefetches with
+// `store_conf_t::prefetch`.
 //
-//   prev       - the previous block, for the first K step of a block only.
-//                That K step stores the rest of the accumulators of `prev`,
-//                then loads or zeroes some accumulators of the current block.
-//   acc_stores - what the K step stores, see `acc_stores_t`
-//   c_ptr      - where the K step loads accumulators from C, `none` when it
-//                zeroes them
-//   store_ptr  - where the accumulators are stored, C or D
-//   prefetches - the prefetches the K step issues, one list per accumulator
+//   prev           - the previous block. The first K step of a block stores
+//                    the rest of the accumulators of `prev`, then loads or
+//                    zeroes some accumulators of the current block. Each K
+//                    step passes its part of the rows of `prev` to the output
+//                    path.
+//   acc_stores     - what the K step stores, see `acc_stores_t`
+//   c_ptr          - where the K step loads accumulators from C, `none` when
+//                    it zeroes them
+//   store_ptr      - where the accumulators are stored, C or D
+//   to_output_path - the output path stores the blocks
+//                    (`uses_output_path()`). The accumulators are then stored
+//                    where it reads their rows
+//                    (`compute_path_t::store_accumulators_for_next_block()`),
+//                    not to `store_ptr`
+//   prefetches     - the prefetches the K step issues, one list per
+//                    accumulator
 struct k_step_interleave_t {
     prev_block_t prev;
     acc_stores_t acc_stores = acc_stores_t::none;
     ir::vreg_t c_ptr = ir::vreg_t::none;
     ir::vreg_t store_ptr = ir::vreg_t::none;
+    bool to_output_path = false;
     std::vector<std::vector<prefetch_t>> prefetches;
 };
 
@@ -141,18 +173,42 @@ struct compute_path_t {
     }
 
     // Passes the accumulators of `blk` to `output_path` as rows in vector
-    // registers, in one or more calls:
-    //   rows_blk - the part of `blk` the call covers
-    //   row_regs - its rows, one register per (M row, N register), in row order
-    // By default the whole block goes in one call, since the vector compute
-    // path keeps its accumulators as rows.
+    // registers, one call for each entry of `output_path_rows()`. By default
+    // the whole block goes in one call, since the vector compute path keeps
+    // its accumulators as rows.
     virtual void pass_accumulators_to_output_path(ir::ir_t &ir,
             const conf_t &cfg, const out_block_t &blk,
             const std::vector<ir::vreg_t> &acc,
-            const std::function<void(const out_block_t &rows_blk,
-                    const std::vector<ir::vreg_t> &row_regs)> &output_path)
-            const {
+            const output_path_fn_t &output_path) const {
         output_path(blk, acc);
+    }
+
+    // Like `pass_accumulators_to_output_path()`, for accumulators that the
+    // last K step of `blk` stored where the output path reads their rows
+    // (`k_step_interleave_t::to_output_path` with `acc_stores_t::block`).
+    virtual void pass_stored_accumulators_to_output_path(ir::ir_t &ir,
+            const conf_t &cfg, const out_block_t &blk,
+            const output_path_fn_t &output_path) const {
+        assert(!"pass_stored_accumulators_to_output_path: not supported by "
+                "the compute path");
+    }
+
+    // Returns the rows of `blk` that each call of
+    // `pass_accumulators_to_output_path()` covers, in the order of the calls.
+    virtual std::vector<out_block_t> output_path_rows(
+            const conf_t &cfg, const out_block_t &blk) const {
+        return {blk};
+    }
+
+    // Stores the accumulators of `blk` where the K steps of the next block
+    // read their rows from, with `store_conf_t::interleave_output_path`, when
+    // the K steps of `blk` do not store them. The K steps of the next block
+    // pass the rows to the output path of `blk`, see `prev_block_t`.
+    virtual void store_accumulators_for_next_block(ir::ir_t &ir,
+            const conf_t &cfg, const out_block_t &blk,
+            const std::vector<ir::vreg_t> &acc) const {
+        assert(!"store_accumulators_for_next_block: not supported by the "
+                "compute path");
     }
 
     // Returns the write prefetches of the lines at `store_ptr` that the

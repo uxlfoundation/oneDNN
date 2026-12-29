@@ -99,6 +99,10 @@ int n_inject_postops_workspace_vecs(cpu_isa_t isa, const post_ops_t &post_ops) {
             post_ops, isa, /*is_fwd=*/true, injector::aux_vecs_t::all);
 }
 
+int n_inject_postops_workspace_gprs(const post_ops_t &post_ops) {
+    return post_ops.find(primitive_kind::eltwise) != -1 ? 1 : 0;
+}
+
 bool inject_postops_needs_base_ptr(
         const post_ops_t &post_ops, const memory_desc_t &dst_md) {
     return post_ops.find(primitive_kind::sum) != -1
@@ -206,7 +210,8 @@ void postops_injector_t::init(jit_generator_t &gen) const {
 void postops_injector_t::inject(const std::vector<int> &acc_phys, int base_phys,
         const std::vector<dim_t> &out_byte_off, int n_elems,
         const std::vector<int> &preloaded_rhs_phys,
-        const std::vector<int> &workspace_phys) {
+        const std::vector<int> &workspace_phys,
+        const std::vector<int> &workspace_gprs_phys) {
     // The binary injector uses each register of `preloaded_rhs_phys` for the
     // argument at its position, even where that argument has to be read from
     // memory.
@@ -215,6 +220,9 @@ void postops_injector_t::inject(const std::vector<int> &acc_phys, int base_phys,
             && "inject_postops: preloaded arguments do not match the chain");
     JIT_ASSERT((base_phys >= 0 || !needs_base_ptr_)
             && "inject_postops: the post-ops need a base pointer");
+    JIT_ASSERT((workspace_gprs_phys.empty()
+                       || (with_eltwise_ && workspace_gprs_phys.size() == 1))
+            && "inject_postops: wrong number of workspace gprs");
 
     injector_utils::vmm_index_set_t vmm_idxs;
     for (int idx : acc_phys)
@@ -224,6 +232,10 @@ void postops_injector_t::inject(const std::vector<int> &acc_phys, int base_phys,
     // argument is among them.
     const injector_utils::vmm_index_set_t vmm_aux_indices(
             workspace_phys.begin(), workspace_phys.end());
+    // The eltwise post-ops keep their table address in the workspace gpr
+    // instead of saving `p_table` of their static params.
+    const int p_table_idx
+            = workspace_gprs_phys.empty() ? -1 : workspace_gprs_phys[0];
 
     if (!needs_rhs_args_) {
         // Chains without a binary, prelu or sum post-op have nothing to address
@@ -231,12 +243,12 @@ void postops_injector_t::inject(const std::vector<int> &acc_phys, int base_phys,
         const binary_injector::rhs_arg_dynamic_params_t no_rhs_args;
         if (is_zmm_)
             cast2tgt<Xbyak::Zmm>(injector_.get())
-                    ->compute_vector_range(
-                            vmm_idxs, no_rhs_args, vmm_aux_indices);
+                    ->compute_vector_range(vmm_idxs, no_rhs_args,
+                            vmm_aux_indices, {}, p_table_idx);
         else
             cast2tgt<Xbyak::Ymm>(injector_.get())
-                    ->compute_vector_range(
-                            vmm_idxs, no_rhs_args, vmm_aux_indices);
+                    ->compute_vector_range(vmm_idxs, no_rhs_args,
+                            vmm_aux_indices, {}, p_table_idx);
         return;
     }
 
@@ -268,10 +280,12 @@ void postops_injector_t::inject(const std::vector<int> &acc_phys, int base_phys,
 
     if (is_zmm_)
         cast2tgt<Xbyak::Zmm>(injector_.get())
-                ->compute_vector_range(vmm_idxs, rhs_args, vmm_aux_indices);
+                ->compute_vector_range(
+                        vmm_idxs, rhs_args, vmm_aux_indices, {}, p_table_idx);
     else
         cast2tgt<Xbyak::Ymm>(injector_.get())
-                ->compute_vector_range(vmm_idxs, rhs_args, vmm_aux_indices);
+                ->compute_vector_range(
+                        vmm_idxs, rhs_args, vmm_aux_indices, {}, p_table_idx);
 }
 
 void postops_injector_t::maybe_prepare_table() {

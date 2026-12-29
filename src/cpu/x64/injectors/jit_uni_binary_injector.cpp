@@ -499,6 +499,28 @@ std::vector<data_type_t> get_preloadable_rhs_arg_dts(const post_ops_t &post_ops,
     return dts;
 }
 
+bool is_per_oc_rhs_preloadable(const post_ops_t::entry_t &post_op,
+        const memory_desc_wrapper &dst_d,
+        const bcast_set_t &supported_strategy_set, cpu_isa_t isa) {
+    if (!post_op.is_binary() || post_op.is_binary_with_ternary_op())
+        return false;
+    if (!is_arithmetic_alg(post_op.binary.alg)) return false;
+
+    const auto src1_desc = get_src1_desc(post_op, dst_d);
+    // In the nspc layout a vector holds consecutive channels of one spatial
+    // point, so the slice depends on the channel position only.
+    if (get_rhs_arg_broadcasting_strategy(
+                src1_desc, dst_d, supported_strategy_set)
+                    != broadcasting_strategy_t::per_oc
+            || injector_utils::get_layout_type(dst_d)
+                    != injector_utils::layout_t::nspc)
+        return false;
+    const auto rhs_dt = src1_desc.data_type;
+    return utils::one_of(rhs_dt, data_type::f32, data_type::s32, data_type::s8,
+                   data_type::u8, data_type::bf16)
+            && is_data_supported(isa, rhs_dt);
+}
+
 template <typename Vmm>
 int jit_uni_binary_injector_t<Vmm>::adjust_temp_vmm_hint(int user_hint,
         const injector_utils::vmm_index_set_t &vmm_idxs,
@@ -3818,24 +3840,8 @@ bool jit_uni_binary_injector_t<Vmm>::preload_scalar_rhs(int vmm_idx,
 template <typename Vmm>
 bool jit_uni_binary_injector_t<Vmm>::is_per_oc_rhs_preloadable(
         const dnnl_post_ops::entry_t &post_op) const {
-    if (!post_op.is_binary() || post_op.is_binary_with_ternary_op())
-        return false;
-    if (!is_arithmetic_alg(post_op.binary.alg)) return false;
-
-    const auto &dst_d = rhs_arg_static_params_.dst_d;
-    const auto src1_desc = get_src1_desc(post_op, dst_d);
-    // In the nspc layout a vector holds consecutive channels of one spatial
-    // point, so the slice depends on the channel position only.
-    if (get_rhs_arg_broadcasting_strategy(
-                src1_desc, dst_d, supported_strategy_set_)
-                    != broadcasting_strategy_t::per_oc
-            || injector_utils::get_layout_type(dst_d)
-                    != injector_utils::layout_t::nspc)
-        return false;
-    const auto rhs_dt = src1_desc.data_type;
-    return utils::one_of(rhs_dt, data_type::f32, data_type::s32, data_type::s8,
-                   data_type::u8, data_type::bf16)
-            && is_data_supported(isa_, rhs_dt);
+    return binary_injector::is_per_oc_rhs_preloadable(post_op,
+            rhs_arg_static_params_.dst_d, supported_strategy_set_, isa_);
 }
 
 template <typename Vmm>

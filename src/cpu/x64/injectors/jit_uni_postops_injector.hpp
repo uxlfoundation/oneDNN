@@ -120,10 +120,14 @@ public:
     // vmm 0 up, skipping only `vmm_idxs` and its own table entries. When it
     // does not save them, the host keeps these vmms and
     // `rhs_arg_params.preloaded_rhs` above the ones it takes.
+    // @p_table_idx: unless -1, the gpr that holds the table address of each
+    // eltwise post-op in place of the `p_table` of the static params, which
+    // needs their `save_state`. The injectors write it and never save it.
     void compute_vector_range(const injector_utils::vmm_index_set_t &vmm_idxs,
             const binary_injector::rhs_arg_dynamic_params_t &rhs_arg_params,
             const injector_utils::vmm_index_set_t &vmm_aux_indices = {},
-            const preloaded_table_t &preloaded_table = {});
+            const preloaded_table_t &preloaded_table = {},
+            int p_table_idx = -1);
     void compute_vector_range(const injector_utils::vmm_index_set_t &vmm_idxs);
 
     // Generates code of post_ops chain injected to host primitive. Applied to

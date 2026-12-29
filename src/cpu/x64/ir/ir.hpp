@@ -310,25 +310,28 @@ struct vreg_info_t {
 // `acc` list. Each `inject_postops` op stores only its index into that table in
 // `imm`.
 //
-//   acc           - accumulators transformed in place by the post-ops
-//   base_ptr      - gpr holding the output base pointer, used by binary
-//                   post-ops to address their right-hand-side argument
-//   out_byte_off  - output byte offset of each accumulator from `base_ptr`,
-//                   parallel to `acc`. Locates each accumulator in the
-//                   destination tensor so binary post-ops address the
-//                   matching right-hand-side slice
-//   n_elems       - number of valid leading elements in each accumulator, the
-//                   same for all of them. It ranges from 1 (a scalar) to the
-//                   vector length (a full register). Binary and sum post-ops
-//                   read no right-hand-side or destination element past it
-//   preloaded_rhs - right-hand-side arguments of binary post-ops already in
-//                   registers (`preload_inject_postops_rhs()`), one for each
-//                   argument in the order of the argument array, `none` for
-//                   one the injector reads from memory. Empty when it reads
-//                   all of them
-//   workspace     - vecs the JIT post-ops injector gets as `vmm_aux_indices`,
-//                   so it borrows no vec registers. Empty without
-//                   `use_workspace`
+//   acc            - accumulators transformed in place by the post-ops
+//   base_ptr       - gpr holding the output base pointer, used by binary
+//                    post-ops to address their right-hand-side argument
+//   out_byte_off   - output byte offset of each accumulator from `base_ptr`,
+//                    parallel to `acc`. Locates each accumulator in the
+//                    destination tensor so binary post-ops address the
+//                    matching right-hand-side slice
+//   n_elems        - number of valid leading elements in each accumulator, the
+//                    same for all of them. It ranges from 1 (a scalar) to the
+//                    vector length (a full register). Binary and sum post-ops
+//                    read no right-hand-side or destination element past it
+//   preloaded_rhs  - right-hand-side arguments of binary post-ops already in
+//                    registers (`preload_inject_postops_rhs()`), one for each
+//                    argument in the order of the argument array, `none` for
+//                    one the injector reads from memory. Empty when it reads
+//                    all of them
+//   workspace      - vecs the JIT post-ops injector gets as `vmm_aux_indices`,
+//                    so it borrows no vec registers. Empty without
+//                    `use_workspace`
+//   workspace_gprs - gprs the JIT post-ops injector writes in place of gprs it
+//                    would save, `n_inject_postops_workspace_gprs()` of them.
+//                    Empty without `use_workspace`
 //
 // `base_ptr` and `out_byte_off` are unused by an eltwise-only chain.
 struct inject_postops_args_t {
@@ -338,6 +341,7 @@ struct inject_postops_args_t {
     int n_elems = 0;
     std::vector<vreg_t> preloaded_rhs;
     std::vector<vreg_t> workspace;
+    std::vector<vreg_t> workspace_gprs;
 };
 
 // An `ir_t` is the operation list plus, for each virtual register, its info
@@ -363,8 +367,12 @@ struct DNNL_API ir_t {
     // each `inject_postops` operation with `use_workspace`, which the JIT
     // post-ops injector takes as `vmm_aux_indices`.
     // `n_inject_postops_workspace_vecs()` returns it.
-    explicit ir_t(int n_inject_postops_workspace_vecs)
-        : n_inject_postops_workspace_vecs_(n_inject_postops_workspace_vecs) {}
+    // `n_inject_postops_workspace_gprs` is the size of their `workspace_gprs`,
+    // which `n_inject_postops_workspace_gprs()` returns.
+    explicit ir_t(int n_inject_postops_workspace_vecs,
+            int n_inject_postops_workspace_gprs = 0)
+        : n_inject_postops_workspace_vecs_(n_inject_postops_workspace_vecs)
+        , n_inject_postops_workspace_gprs_(n_inject_postops_workspace_gprs) {}
 
     const std::vector<vreg_info_t> &vreg_info() const { return vreg_info_; }
     const std::vector<op_t> &ops() const { return ops_; }
@@ -530,6 +538,9 @@ private:
     // Number of workspace vecs of each `inject_postops` operation with
     // `use_workspace`.
     int n_inject_postops_workspace_vecs_ = 0;
+    // Number of workspace gprs of each `inject_postops` operation with
+    // `use_workspace`.
+    int n_inject_postops_workspace_gprs_ = 0;
     // Open loops and conditionals, innermost last. The builder calls use it to
     // check nesting, and `if_end` uses it to find the ifs that `else_if`
     // opened.

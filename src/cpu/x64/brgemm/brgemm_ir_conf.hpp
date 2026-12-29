@@ -224,29 +224,36 @@ struct output_conf_t {
 
 // Store configuration of one kind of call.
 //
-//   to_d                  - the blocks are stored to D through `ptr_D`, to C
-//                           otherwise
-//   stages                - the output stages, in the order they run before
-//                           the store
-//   interleave_acc_stores - the accumulators are stored in the K steps when
-//                           the batch and K levels are unrolled, see
-//                           `block_acc_stores()`
-//   prefetch              - each block prefetches for write the lines it
-//                           stores
-//   convert_acc           - the stores convert the accumulators to the data
-//                           type of the destination
-//   max_postops_rhs_regs  - the most right-hand-side arguments of
-//                           `injector_postops` that `load_stage_regs()` loads
-//                           in registers. The injector reads the others itself
-//   use_workspace         - the allocator provides the workspace registers of
-//                           the `inject_postops` operations of the
-//                           `injector_postops` stage, see
-//                           `ir::ir_t::inject_postops()`. Otherwise the
-//                           injector picks them itself and saves them
+//   to_d                   - the blocks are stored to D through `ptr_D`, to C
+//                            otherwise
+//   stages                 - the output stages, in the order they run before
+//                            the store
+//   interleave_acc_stores  - the accumulators are stored in the K steps when
+//                            the batch and K levels are unrolled, see
+//                            `emit_block()`. On the output path they are
+//                            stored where it reads their rows, which needs
+//                            `interleave_output_path`
+//   interleave_output_path - the output path of a block runs in the K steps
+//                            of the next block when the batch and K levels
+//                            are unrolled, see `emit_block()`
+//   prefetch               - each block prefetches for write the lines it
+//                            stores
+//   convert_acc            - the stores convert the accumulators to the data
+//                            type of the destination
+//   max_postops_rhs_regs   - the most right-hand-side arguments of
+//                            `injector_postops` that `load_stage_regs()`
+//                            loads in registers. The injector reads the
+//                            others itself
+//   use_workspace          - the allocator provides the workspace registers
+//                            of the `inject_postops` operations of the
+//                            `injector_postops` stage, see
+//                            `ir::ir_t::inject_postops()`. Otherwise the
+//                            injector picks them itself and saves them
 struct store_conf_t {
     bool to_d = false;
     std::vector<output_stage_t> stages;
     bool interleave_acc_stores = false;
+    bool interleave_output_path = false;
     bool prefetch = false;
     bool convert_acc = false;
     int max_postops_rhs_regs = 0;

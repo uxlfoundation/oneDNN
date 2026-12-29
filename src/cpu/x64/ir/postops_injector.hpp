@@ -44,7 +44,8 @@
 //   the IR allocator does not reserve them. The save/restore cost is paid
 //   once per call. With `use_workspace` (see `ir_t::inject_postops()`), the
 //   allocator provides the workspace registers, so the injector borrows no
-//   vec registers.
+//   vec registers and keeps the table address of the eltwise post-ops in a
+//   workspace gpr.
 // - It does not do the same for opmasks. On AVX-512 the eltwise injector and
 //   the binary injector each take one as a fixed register and restore neither,
 //   so `generate_kernel()` reserves both and keeps them out of the allocator's
@@ -124,6 +125,11 @@ std::vector<data_type_t> preloaded_rhs_dts(
 DNNL_API int n_inject_postops_workspace_vecs(
         cpu_isa_t isa, const post_ops_t &post_ops);
 
+// Returns the number of workspace gprs an `inject_postops` operation with
+// `use_workspace` needs for `post_ops`, the count to create `ir_t` with: one
+// for the table address of the eltwise post-ops when there are any.
+DNNL_API int n_inject_postops_workspace_gprs(const post_ops_t &post_ops);
+
 // Returns true if an `inject_postops` operation for `post_ops` needs its
 // `base_ptr`: a sum post-op reads the previous destination value through it,
 // and a binary or prelu post-op whose right-hand side is not a scalar
@@ -183,11 +189,14 @@ struct postops_injector_t {
     // It is empty or matches the list that function returns for this chain.
     // `workspace_phys` holds the physical vec registers of the workspace, which
     // the post-ops may overwrite. It is empty or has as many registers as
-    // `n_inject_postops_workspace_vecs()` returns.
+    // `n_inject_postops_workspace_vecs()` returns. `workspace_gprs_phys`
+    // holds the physical gprs of the workspace the same way, for
+    // `n_inject_postops_workspace_gprs()`.
     void DNNL_API inject(const std::vector<int> &acc_phys, int base_phys,
             const std::vector<dim_t> &out_byte_off, int n_elems,
             const std::vector<int> &preloaded_rhs_phys,
-            const std::vector<int> &workspace_phys);
+            const std::vector<int> &workspace_phys,
+            const std::vector<int> &workspace_gprs_phys);
 
     // Emit the post-ops constant table. Call once, after the postamble. Only
     // eltwise and sum post-ops have a table, so this is a no-op without one.

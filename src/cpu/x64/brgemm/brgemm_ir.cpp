@@ -38,12 +38,12 @@
 #include "common/utils.hpp"
 #include "common/verbose.hpp"
 
-#include "cpu/platform.hpp"
 #include "cpu/x64/brgemm/brgemm.hpp"
 #include "cpu/x64/brgemm/brgemm_ir.hpp"
 #include "cpu/x64/brgemm/brgemm_ir_compute_path.hpp"
 #include "cpu/x64/brgemm/brgemm_ir_conf.hpp"
 #include "cpu/x64/cpu_isa_traits.hpp"
+#include "cpu/x64/injectors/jit_uni_eltwise_injector.hpp"
 #include "cpu/x64/injectors/jit_uni_postops_injector.hpp"
 #include "cpu/x64/ir/codegen.hpp"
 #include "cpu/x64/ir/ir.hpp"
@@ -460,19 +460,25 @@ bool has_unrolled_k_steps(const conf_t &cfg, const nest_conf_t &nest_cfg) {
 
 // Returns the part of `interleave` of the batch element or K block that starts
 // at `pos` and has `size` elements, in a level of `level_size` elements. The
-// first one keeps `prev`, the last one keeps `acc_stores`, and each one gets
-// the part of each list of `prefetches` in proportion to its position and size
-// (each of 4 K blocks gets 4 of the 16 prefetches of a tile).
+// first one keeps the accumulators of `prev`, the last one keeps
+// `acc_stores`, and each one gets the part of the rows of `prev` and of each
+// list of `prefetches` in proportion to its position and size (each of 4 K
+// blocks gets 4 of the 16 prefetches of a tile).
 //
 // `pos` counts from the first element of the level, as in an unrolled level.
-// When `has_unrolled_k_steps()` is false, `interleave` has no stores or
+// When `has_unrolled_k_steps()` is false, `interleave` has no stores, rows, or
 // prefetches, so `pos` does not matter.
 k_step_interleave_t k_step_interleave_at(const k_step_interleave_t &interleave,
         dim_t pos, dim_t size, dim_t level_size) {
 
     k_step_interleave_t part = interleave;
-    if (pos != 0) part.prev = {};
+    if (pos != 0) part.prev.acc.clear();
     if (pos + size != level_size) part.acc_stores = acc_stores_t::none;
+
+    const std::vector<out_block_t> &rows = interleave.prev.rows;
+    const dim_t n_rows = (dim_t)rows.size();
+    part.prev.rows.assign(rows.begin() + n_rows * pos / level_size,
+            rows.begin() + n_rows * (pos + size) / level_size);
 
     for (int i = 0; i < (int)interleave.prefetches.size(); i++) {
         const std::vector<prefetch_t> &acc_prefetches
@@ -962,31 +968,69 @@ std::vector<std::vector<ir::vreg_t>> rows_stage_regs(const conf_t &cfg,
     return stage_regs;
 }
 
+// Emits every prefetch of `prefetches`, the lists that
+// `compute_path_t::store_prefetches()` returns.
+void emit_prefetches(
+        ir::ir_t &ir, const std::vector<std::vector<prefetch_t>> &prefetches) {
+    for (const std::vector<prefetch_t> &acc_prefetches : prefetches) {
+        for (const prefetch_t &p : acc_prefetches) {
+            ir.prefetch(p.ptr, p.off, p.kind);
+        }
+    }
+}
+
 // One output block of the loop nest of `nest_cfg`.
 //
 // Creates the accumulators of the block with the compute path and reduces them
 // over the batch. Then they are stored as the store configuration of the nest
 // says. When `uses_output_path()` is true, the output path stores them.
-// Otherwise the compute path stores them to C, in the K steps when
-// `acc_stores` is not `none` and after them when it is.
+// Otherwise the compute path stores them to C, in the K steps with
+// `interleave_acc_stores` and after them without it. On the output path with
+// `interleave_acc_stores`, the K steps store them where the output path reads
+// their rows.
 //
-// With `store_cfg.prefetch`, the block prefetches the lines it stores, in its K
-// steps when `has_unrolled_k_steps()` is true and before the batch level
-// otherwise.
+// `has_next` is true when the K steps of another block follow those of this
+// one (`has_next_block()`). The next block then finishes the stores of this
+// one in its K steps:
+//   - with `interleave_acc_stores`, the accumulators that the last K step of
+//     this block leaves (`acc_stores_t::next_block`)
+//   - on the output path with `interleave_output_path`, all of its rows.
+//     Unless its K steps store them, this block stores its accumulators for
+//     the next one (`store_accumulators_for_next_block()`). It loads what its
+//     output stages read, and the K steps of the next block pass the rows to
+//     its output path.
 //
-// `prev` is the previous block. The first K step of this block stores the rest
-// of the accumulators of `prev`. Returns this block when `acc_stores` is
-// `next_block`, and an empty `prev_block_t` otherwise.
+// With `store_cfg.prefetch`, the block prefetches the lines it stores. Without
+// `has_unrolled_k_steps()` it does so before the batch level, since a K step
+// in a loop would prefetch on every iteration and an empty batch has no K
+// step. Otherwise it does so in its K steps, except on the output path with
+// `interleave_output_path`. There the next block issues the prefetches with
+// the rows it passes (`prev_block_t::prefetches`), and a block without a next
+// block issues them after its K steps, right before its rows. On such nests
+// this measured faster than in the K steps.
+//
+// `prev` is the previous block, whose stores the K steps of this block finish.
+// Returns this block when the next block finishes its stores, and an empty
+// `prev_block_t` otherwise.
 prev_block_t emit_block(ir::ir_t &ir, const conf_t &cfg,
         const nest_conf_t &nest_cfg, const compute_path_t &cp,
-        const m_loop_input_regs_t &regs, const out_block_t &blk,
-        acc_stores_t acc_stores, const prev_block_t &prev) {
+        const m_loop_input_regs_t &regs, const out_block_t &blk, bool has_next,
+        const prev_block_t &prev) {
 
     const store_conf_t &store_cfg = nest_cfg.store;
+    const bool k_steps_unrolled = has_unrolled_k_steps(cfg, nest_cfg);
+
+    acc_stores_t acc_stores = acc_stores_t::none;
+    if (store_cfg.interleave_acc_stores && k_steps_unrolled)
+        acc_stores = has_next ? acc_stores_t::next_block : acc_stores_t::block;
 
     // On the output path C is added to the rows, which is faster than
     // starting the accumulators from C.
     const bool to_output_path = uses_output_path(cp, store_cfg);
+    const bool output_path_in_next
+            = to_output_path && store_cfg.interleave_output_path && has_next;
+    assert(IMPLICATION(to_output_path && store_cfg.interleave_acc_stores,
+            store_cfg.interleave_output_path));
     const bool acc_from_c = cfg.output.beta != 0.0f && cp.loads_accumulators()
             && !to_output_path;
     const std::vector<ir::vreg_t> acc = acc_from_c
@@ -1003,20 +1047,18 @@ prev_block_t emit_block(ir::ir_t &ir, const conf_t &cfg,
     interleave.acc_stores = acc_stores;
     interleave.c_ptr = acc_from_c ? regs.advancing.c_ptr : ir::vreg_t::none;
     interleave.store_ptr = regs.advancing.store_ptr;
+    interleave.to_output_path = to_output_path;
 
-    // A K step in a loop would issue its prefetches on every iteration, and an
-    // empty batch has no K step.
-    if (has_unrolled_k_steps(cfg, nest_cfg)) {
-        interleave.prefetches = std::move(prefetches);
-    } else {
-        for (const std::vector<prefetch_t> &acc_prefetches : prefetches) {
-            for (const prefetch_t &p : acc_prefetches) {
-                ir.prefetch(p.ptr, p.off, p.kind);
-            }
-        }
+    const bool prefetches_after_k_steps = k_steps_unrolled && to_output_path
+            && store_cfg.interleave_output_path && !has_next;
+    if (!k_steps_unrolled) {
+        emit_prefetches(ir, prefetches);
+    } else if (!output_path_in_next && !prefetches_after_k_steps) {
+        interleave.prefetches = prefetches;
     }
 
     emit_batch_level(ir, cfg, nest_cfg, cp, regs, blk, acc, interleave);
+    if (prefetches_after_k_steps) emit_prefetches(ir, prefetches);
 
     if (to_output_path) {
         // For a block passed in parts, what the stages read is loaded once,
@@ -1032,19 +1074,42 @@ prev_block_t emit_block(ir::ir_t &ir, const conf_t &cfg,
             }
         }
 
-        cp.pass_accumulators_to_output_path(ir, cfg, blk, acc,
-                [&](const out_block_t &rows_blk,
-                        const std::vector<ir::vreg_t> &row_regs) {
+        const output_path_fn_t output_path
+                = [&ir, &cfg, &store_cfg, &regs, blk, blk_stage_regs](
+                          const out_block_t &rows_blk,
+                          const std::vector<ir::vreg_t> &row_regs) {
             emit_output_path(ir, cfg, store_cfg, regs, rows_blk, row_regs,
                     rows_stage_regs(
                             cfg, store_cfg, blk, rows_blk, blk_stage_regs));
-        });
+        };
+
+        if (output_path_in_next) {
+            if (acc_stores == acc_stores_t::none)
+                cp.store_accumulators_for_next_block(ir, cfg, blk, acc);
+            prev_block_t next_prev {};
+            next_prev.blk = blk;
+            if (acc_stores == acc_stores_t::next_block) next_prev.acc = acc;
+            next_prev.rows = cp.output_path_rows(cfg, blk);
+            next_prev.output_path = output_path;
+            next_prev.prefetches = std::move(prefetches);
+            return next_prev;
+        }
+        if (acc_stores == acc_stores_t::block) {
+            cp.pass_stored_accumulators_to_output_path(
+                    ir, cfg, blk, output_path);
+        } else {
+            cp.pass_accumulators_to_output_path(ir, cfg, blk, acc, output_path);
+        }
     } else if (acc_stores == acc_stores_t::none) {
         cp.store_accumulators(ir, cfg, blk, acc, regs.advancing.store_ptr);
     }
 
-    if (acc_stores != acc_stores_t::next_block) return {};
-    return {blk, acc};
+    prev_block_t next_prev {};
+    if (acc_stores == acc_stores_t::next_block) {
+        next_prev.blk = blk;
+        next_prev.acc = acc;
+    }
+    return next_prev;
 }
 
 // Returns the block of `bd_block` rows at `bd_start` and `ld_elems` elements of
@@ -1079,34 +1144,28 @@ void emit_mn_step(ir::ir_t &ir, const conf_t &cfg,
     }
 }
 
-// Returns what the last K step of the block that ends at row `bd_end` and N
-// element `ld_end` stores, see `acc_stores_t`.
+// True if the K steps of another block follow those of the block that ends at
+// row `bd_end` and N element `ld_end`, with no loop step between them. The next
+// block can then finish the stores of this one (`emit_block()`).
 //
-// It is `none` without `nest_cfg.store.interleave_acc_stores` or when
-// `has_unrolled_k_steps()` is false. Otherwise it is `next_block` when the
-// next block follows with no loop between them, and `block` otherwise. With N
-// inside M, the next block is the next N block of an unrolled N level, or the
-// first N block of the next M block when both levels are unrolled. The same
-// holds with M inside N. Positions are compared only for unrolled levels,
-// which count them from their first block.
-acc_stores_t block_acc_stores(const conf_t &cfg, const nest_conf_t &nest_cfg,
+// It is false when `has_unrolled_k_steps()` is false. With N inside M, the next
+// block is the next N block of an unrolled N level, or the first N block of the
+// next M block when both levels are unrolled. The same holds with M inside N.
+// Positions are compared only for unrolled levels, which count them from their
+// first block.
+bool has_next_block(const conf_t &cfg, const nest_conf_t &nest_cfg,
         dim_t bd_end, dim_t ld_end) {
 
-    if (!nest_cfg.store.interleave_acc_stores
-            || !has_unrolled_k_steps(cfg, nest_cfg)) {
-        return acc_stores_t::none;
-    }
+    if (!has_unrolled_k_steps(cfg, nest_cfg)) return false;
 
     const bool is_m_unrolled = nest_cfg.m_form == level_form_t::unrolled;
     const bool is_n_unrolled = nest_cfg.n_form == level_form_t::unrolled;
     const bool has_m_next = bd_end < level_size(m_runs(cfg.blocking));
     const bool has_n_next = ld_end < level_size(n_runs(cfg.blocking));
 
-    const bool has_next_block
-            = nest_cfg.innermost_loop == brgemm_ld_loop_innermost
+    return nest_cfg.innermost_loop == brgemm_ld_loop_innermost
             ? is_n_unrolled && (has_n_next || (is_m_unrolled && has_m_next))
             : is_m_unrolled && (has_m_next || (is_n_unrolled && has_n_next));
-    return has_next_block ? acc_stores_t::next_block : acc_stores_t::block;
 }
 
 // Emits the loop nest of `nest_cfg` over the output blocks.
@@ -1146,10 +1205,10 @@ void emit_nest(ir::ir_t &ir, const conf_t &cfg, const nest_conf_t &nest_cfg,
                     [&](dim_t ld_elems, dim_t ld_start) {
                 const out_block_t blk = make_out_block(cfg, bd_block, bd_start,
                         ld_elems, ld_start, ld_tail_mask);
-                const acc_stores_t acc_stores = block_acc_stores(cfg, nest_cfg,
+                const bool has_next = has_next_block(cfg, nest_cfg,
                         bd_start + bd_block, ld_start + ld_elems);
                 prev = emit_block(
-                        ir, cfg, nest_cfg, cp, regs, blk, acc_stores, prev);
+                        ir, cfg, nest_cfg, cp, regs, blk, has_next, prev);
             }, [&](dim_t ld) {
                 emit_mn_step(ir, cfg, store_cfg, regs.advancing, 0, ld);
             });
@@ -1163,10 +1222,10 @@ void emit_nest(ir::ir_t &ir, const conf_t &cfg, const nest_conf_t &nest_cfg,
                     [&](dim_t bd_block, dim_t bd_start) {
                 const out_block_t blk = make_out_block(cfg, bd_block, bd_start,
                         ld_elems, ld_start, ld_tail_mask);
-                const acc_stores_t acc_stores = block_acc_stores(cfg, nest_cfg,
+                const bool has_next = has_next_block(cfg, nest_cfg,
                         bd_start + bd_block, ld_start + ld_elems);
                 prev = emit_block(
-                        ir, cfg, nest_cfg, cp, regs, blk, acc_stores, prev);
+                        ir, cfg, nest_cfg, cp, regs, blk, has_next, prev);
             }, [&](dim_t bd) {
                 emit_mn_step(ir, cfg, store_cfg, regs.advancing, bd, 0);
             });
@@ -1175,8 +1234,8 @@ void emit_nest(ir::ir_t &ir, const conf_t &cfg, const nest_conf_t &nest_cfg,
         });
     }
 
-    // The last block never gets `next_block`, so no stores are left.
-    assert(prev.acc.empty());
+    // The last block has no next block, so no stores are left.
+    assert(prev.acc.empty() && prev.rows.empty());
 }
 
 // Builds IR for BRGEMM.
@@ -1277,14 +1336,14 @@ void set_level_forms(
 }
 
 // Returns how many of the innermost levels that have a loop the nest of
-// `nest_cfg` unrolls within half of L1i, and builds into `looped_ir` the IR of
-// the nest alone with no loop unrolled.
+// `nest_cfg` unrolls within 128 KB of code, and builds into `looped_ir` the IR
+// of the nest alone with no loop unrolled.
 //
 // From `looped_ir`, `ir::n_ops_unrolled()` predicts the op count with the `n`
 // innermost levels that have a loop unrolled, and
 // `ir::n_inject_postops_unrolled()` how many of them are `inject_postops`
 // operations. `n` grows while those at `inject_postops_bytes` each and the
-// other ops at `code_bytes_per_op()` fit in half of L1i. The prediction still
+// other ops at `code_bytes_per_op()` fit in 128 KB. The prediction still
 // counts the pointer steps of the levels it unrolls, so the nest built with
 // `n` levels unrolled is never larger than predicted.
 int n_levels_to_unroll(const conf_t &cfg, nest_conf_t nest_cfg,
@@ -1295,10 +1354,10 @@ int n_levels_to_unroll(const conf_t &cfg, nest_conf_t nest_cfg,
             = make_compute_path(looped_ir, cfg);
     emit_nest(looped_ir, cfg, nest_cfg, *cp);
 
-    const unsigned l1i_size = platform::get_per_core_cache_size(
-            1, platform::cache_type_t::instruction);
-    // TODO: tune the budget. Half of L1i is a safe starting point.
-    const double budget = l1i_size / 2.0;
+    // TMUL code larger than L1i showed no cost in measurements, so the budget
+    // only stops extreme unrolling.
+    // TODO: tune the budget by performance validation.
+    const double budget = 128 * 1024;
     const double bytes_per_op = cp->code_bytes_per_op();
     const int n_loop_levels = n_levels_with_loop(cfg.blocking);
 
@@ -1334,12 +1393,15 @@ size_t max_inject_postops_bytes(
     const int n_workspace_vecs = store_cfg.use_workspace
             ? ir::n_inject_postops_workspace_vecs(isa, cfg.output.post_ops)
             : 0;
+    const int n_workspace_gprs = store_cfg.use_workspace
+            ? ir::n_inject_postops_workspace_gprs(cfg.output.post_ops)
+            : 0;
     return ir::inject_postops_bytes(isa, postops_config(cfg), out_byte_off,
-            store_cfg.max_postops_rhs_regs, n_workspace_vecs);
+            store_cfg.max_postops_rhs_regs, n_workspace_vecs, n_workspace_gprs);
 }
 
 // Builds the IR of `cfg` with as many innermost levels of each nest unrolled
-// as fit in half of L1i.
+// as fit in 128 KB of code.
 //
 // A call runs one nest, so `n_levels_to_unroll()` sizes each nest on its own,
 // and each nest can use the whole budget. The kernel is then built with the
@@ -1604,11 +1666,34 @@ status_t init_output_conf(output_conf_t &output, const brgemm_desc_t &brg) {
         // The binary injector loads an fp8 argument through fp8 converters,
         // which `ir::postops_injector_t` does not create.
         const post_ops_t &post_ops = brg.attr()->post_ops_;
+        const bcast_set_t strategies
+                = binary_injector::get_all_strategies_supported_by_injector();
+        using eltwise_injector_t = jit_uni_eltwise_injector_t<Xbyak::Zmm>;
         for (int i = 0; i < post_ops.len(); i++) {
             const auto &e = post_ops.entry_[i];
             VCONDCHECK_BRGEMM_IR(!e.is_binary()
                             || !one_of(e.binary.src1_desc.data_type, f8_e5m2,
                                     f8_e4m3),
+                    VERBOSE_UNSUPPORTED_POSTOP);
+            // TODO: accept on the TMUL compute path the per-channel arguments
+            // that the uker loads once per block (`n_per_oc_preloadable()`),
+            // once the IR loads them once too. Without that the uker is
+            // faster. On the vector compute path the load once per block of
+            // `jit_brgemm_kernel_t` gains nothing measurable.
+            VCONDCHECK_BRGEMM_IR(!brg.is_tmm
+                            || !binary_injector::is_per_oc_rhs_preloadable(
+                                    e, dst_d, strategies, brg.isa_impl)
+                            || brg.LDD % dst_d.dims()[1] != 0,
+                    VERBOSE_UNSUPPORTED_POSTOP);
+            // TODO: accept on the TMUL compute path the eltwise post-ops whose
+            // table entries the uker loads once per call
+            // (`n_preloadable_table_entries()`), once the IR loads them once
+            // too.
+            VCONDCHECK_BRGEMM_IR(!brg.is_tmm || !e.is_eltwise()
+                            || eltwise_injector_t::n_preloadable_table_entries(
+                                       brg.isa_impl, e.eltwise.alg,
+                                       /*is_fwd=*/true)
+                                    == 0,
                     VERBOSE_UNSUPPORTED_POSTOP);
         }
     }
@@ -1694,9 +1779,19 @@ status_t init_nest_confs(
     // `use_interleave_stores` allows the accumulators of a block to be stored
     // in its K steps and in the first K step of the next block.
     // TODO: interleave blockings other than 4 C tiles once they are measured.
-    conf.nest_without_post_ops.store.interleave_acc_stores = is_tmul
-            && brgattr.use_interleave_stores
+    const bool interleave_acc_stores = is_tmul && brgattr.use_interleave_stores
             && brg.bd_block2 * brg.ld_block2 == 4;
+    conf.nest_without_post_ops.store.interleave_acc_stores
+            = interleave_acc_stores;
+    conf.nest_with_post_ops.store.interleave_acc_stores = interleave_acc_stores;
+    // It also allows the output path of a block to run in the K steps of the
+    // next block, for any blocking.
+    const bool interleave_output_path
+            = is_tmul && brgattr.use_interleave_stores;
+    conf.nest_without_post_ops.store.interleave_output_path
+            = interleave_output_path;
+    conf.nest_with_post_ops.store.interleave_output_path
+            = interleave_output_path;
     conf.nest_without_post_ops.store.convert_acc = brg.dt_c != dt_acc;
 
     conf.nest_with_post_ops.store.to_d = true;
@@ -1759,22 +1854,6 @@ status_t init_nest_confs(
     VCONDCHECK_BRGEMM_IR(
             IMPLICATION(!is_tmul, !conf.nest_with_post_ops.store.convert_acc),
             VERBOSE_UNSUPPORTED_DT);
-
-    // TODO: accept the rows converted to `dt_d` on the TMUL compute path once
-    // their row work is spread over the tile multiplications of the next
-    // block, as the uker does. Without that the uker is faster.
-    VCONDCHECK_BRGEMM_IR(
-            IMPLICATION(is_tmul, !conf.nest_with_post_ops.store.convert_acc),
-            VERBOSE_UNSUPPORTED_FEATURE, "D conversion on tiles");
-
-    // TODO: accept the post-ops on the TMUL compute path with
-    // `use_interleave_stores` once their row work is spread over the tile
-    // multiplications of the next block, as the uker does. Without that the
-    // uker is faster.
-    VCONDCHECK_BRGEMM_IR(IMPLICATION(is_tmul && brgattr.use_interleave_stores,
-                                 !conf.nest_with_post_ops.store.has_stage(
-                                         output_stage_t::injector_postops)),
-            VERBOSE_UNSUPPORTED_FEATURE, "post-ops with interleaved stores");
 
     // Only the TMUL compute path takes a bf16 bias so far.
     VCONDCHECK_BRGEMM_IR(IMPLICATION(!is_tmul && brg.with_bias,
@@ -1876,11 +1955,14 @@ struct jit_brgemm_ir_kernel_t : public brgemm_kernel_t {
         : brgemm_kernel_t(jit_name(), isa), conf_(conf), tiles_(tiles) {}
 
     void generate() override {
-        ir::ir_t ir(ir::n_inject_postops_workspace_vecs(
-                max_cpu_isa(), conf_.output.post_ops));
+        const int n_workspace_vecs = ir::n_inject_postops_workspace_vecs(
+                max_cpu_isa(), conf_.output.post_ops);
+        const int n_workspace_gprs
+                = ir::n_inject_postops_workspace_gprs(conf_.output.post_ops);
+        ir::ir_t ir(n_workspace_vecs, n_workspace_gprs);
 
-        // TMUL kernels pick the `level_form_t` of their levels to fit in L1i.
-        // The others keep the ones that `init_conf()` sets.
+        // TMUL kernels pick the `level_form_t` of their levels to bound their
+        // code size. The others keep the ones that `init_conf()` sets.
         // TODO: give vector kernels a code size budget too, after measuring
         // them. Their compute path then needs `code_bytes_per_op()`.
         if (conf_.compute_path.kind == compute_path_kind_t::tmul) {

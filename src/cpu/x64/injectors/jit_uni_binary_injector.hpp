@@ -80,6 +80,17 @@ std::vector<data_type_t> get_preloadable_rhs_arg_dts(const post_ops_t &post_ops,
         const bcast_set_t &supported_strategy_set);
 
 /*
+ * Checks if the right-hand side of `post_op` is a per-channel vector that
+ * depends only on the channel position of a destination vector, so that
+ * `jit_uni_binary_injector_t::preload_per_oc_rhs()` can load it once for every
+ * destination vector at that position. It needs no injector, so a kernel can
+ * check it before it creates one.
+ */
+bool is_per_oc_rhs_preloadable(const post_ops_t::entry_t &post_op,
+        const memory_desc_wrapper &dst_d,
+        const bcast_set_t &supported_strategy_set, cpu_isa_t isa);
+
+/*
  * Represents params related to all binary post-ops right-hand side arguments
  * (arg1) that don't change during jit_uni_binary_injector_t object lifetime
  * and between compute_vector_range calls.
@@ -341,8 +352,9 @@ public:
             const dnnl_post_ops::entry_t &post_op) const;
 
     /*
-     * Checks if the RHS of `post_op` is a per-channel vector that depends only
-     * on the channel position of a destination vector, see preload_per_oc_rhs.
+     * Same as the free function `is_per_oc_rhs_preloadable()` for the
+     * destination, the broadcasting strategies, and the ISA of this injector,
+     * see preload_per_oc_rhs.
      */
     bool is_per_oc_rhs_preloadable(const dnnl_post_ops::entry_t &post_op) const;
 

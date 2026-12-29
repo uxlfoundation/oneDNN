@@ -633,11 +633,12 @@ TEST(IRBuilderTests, RejectsMalformedControlFlow) {
 // so the test checks that the side table holds exactly what the builder was
 // given. def_use must report each accumulator as read and written in place, the
 // base pointer and each right-hand-side argument in a register as read, and
-// each workspace vec as written only, or liveness across the injected post-ops
-// would be wrong.
+// each workspace vec and gpr as written only, or liveness across the injected
+// post-ops would be wrong.
 TEST(IRBuilderTests, InjectPostopsRecordsArgsAndDefUse) {
     constexpr int n_workspace = 2;
-    ir_t ir(n_workspace);
+    constexpr int n_workspace_gprs = 1;
+    ir_t ir(n_workspace, n_workspace_gprs);
 
     const vreg_t base = ir.new_gpr();
     ir.load_param(base, 0);
@@ -670,6 +671,7 @@ TEST(IRBuilderTests, InjectPostopsRecordsArgsAndDefUse) {
     EXPECT_EQ(args.n_elems, 1);
     EXPECT_EQ(args.preloaded_rhs, std::vector<vreg_t> {rhs});
     ASSERT_EQ(args.workspace.size(), (size_t)n_workspace);
+    ASSERT_EQ(args.workspace_gprs.size(), (size_t)n_workspace_gprs);
 
     // def_use reports every accumulator as read and written, the base pointer
     // and the argument as read, and the workspace as written.
@@ -686,6 +688,11 @@ TEST(IRBuilderTests, InjectPostopsRecordsArgsAndDefUse) {
     EXPECT_NE(std::find(uses.begin(), uses.end(), (int)rhs), uses.end());
     for (vreg_t v : args.workspace) {
         EXPECT_EQ(ir.vreg_info()[(int)v].kind, reg_kind_t::vec);
+        EXPECT_NE(std::find(defs.begin(), defs.end(), (int)v), defs.end());
+        EXPECT_EQ(std::find(uses.begin(), uses.end(), (int)v), uses.end());
+    }
+    for (vreg_t v : args.workspace_gprs) {
+        EXPECT_EQ(ir.vreg_info()[(int)v].kind, reg_kind_t::gpr);
         EXPECT_NE(std::find(defs.begin(), defs.end(), (int)v), defs.end());
         EXPECT_EQ(std::find(uses.begin(), uses.end(), (int)v), uses.end());
     }

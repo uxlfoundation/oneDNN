@@ -1884,15 +1884,48 @@ bool apply_per_k_constraints(
         brgemm_matmul_conf_t &bgmmc, dim_t k_group, dim_t actual_ldd) {
     if (k_group <= 0) return false;
 
+    // Per-K quantization splits K into group-sized blocks and copy_B does not
+    // zero-pad K tails for per-K weights, so extendable_k and fused_copy_a
+    // cannot be used.
+    bgmmc.extendable_k = false;
+    bgmmc.use_fused_copy_a = false;
+
     const dim_t prev_chunk_K = bgmmc.K_blk * bgmmc.brgemm_batch_size;
     if (bgmmc.K_blk > k_group) {
         bgmmc.K_blk = rnd_up(
                 nstl::min(bgmmc.K, k_group), bgmmc.required_k_granularity);
         bgmmc.brgemm_batch_size = 1;
     } else {
+        // When k_group < K, each brgemm call takes one scale per call, so
+        // K_blk * brgemm_batch_size must divide k_group and never cross a
+        // group boundary.
+        if (k_group < bgmmc.K && k_group % bgmmc.K_blk != 0) {
+            const dim_t min_align = bgmmc.blocked_B && bgmmc.is_int4_weights
+                    ? nstl::max<dim_t>(bgmmc.required_k_granularity,
+                              brgemm_matmul_conf_utils_t::
+                                      int4_blocked_B_vnni_granularity())
+                    : static_cast<dim_t>(bgmmc.required_k_granularity);
+            const dim_t step = (k_group % bgmmc.wei_k_blk == 0
+                                       && bgmmc.K_blk >= bgmmc.wei_k_blk)
+                    ? bgmmc.wei_k_blk
+                    : (k_group % min_align == 0 && bgmmc.K_blk >= min_align)
+                    ? min_align
+                    : dim_t {1};
+            for (dim_t d = rnd_dn(bgmmc.K_blk, step); d >= step; d -= step) {
+                if (k_group % d == 0) {
+                    bgmmc.K_blk = d;
+                    break;
+                }
+            }
+        }
         const dim_t max_bs = nstl::max<dim_t>(1, k_group / bgmmc.K_blk);
         if (bgmmc.brgemm_batch_size > max_bs)
             bgmmc.brgemm_batch_size = static_cast<int>(max_bs);
+        if (k_group < bgmmc.K) {
+            while (bgmmc.brgemm_batch_size > 1
+                    && max_bs % bgmmc.brgemm_batch_size != 0)
+                --bgmmc.brgemm_batch_size;
+        }
     }
 
     const dim_t new_chunk_K = bgmmc.K_blk * bgmmc.brgemm_batch_size;
@@ -1995,10 +2028,9 @@ status_t compute_amx_blocking_candidate(brgemm_matmul_conf_t &bgmmc,
                 bgmmc, bm_conf_utils)) {
         //grid heuristic is possible best blocking is set
         matmul_amx_blocking_params_macro_t best_blocking(bgmmc);
-        matmul_amx_blocking_params_macro_t::find_best_blocking(
-                bgmmc, bm_conf_utils, best_blocking);
-
-        if (best_blocking.get_blocking_scores() != 0.0f) {
+        if (matmul_amx_blocking_params_macro_t::find_best_blocking(
+                    bgmmc, bm_conf_utils, best_blocking)
+                && best_blocking.get_blocking_scores() != 0.0f) {
             best_blocking.update_configuration(bgmmc);
             per_k_requires_buffer_c
                     = apply_per_k_constraints(bgmmc, k_group, actual_ldd);
@@ -2093,8 +2125,9 @@ status_t compute_blocking_heuristic_amx(brgemm_matmul_conf_t &bgmmc,
     const bool is_relaxed_acc = utils::one_of(
             attr.acc_mode_, accumulation_mode::relaxed, accumulation_mode::any);
     // The uker accumulates int8 in s32 but stores a narrow dt_c as f32.
+    // Per-K scales also need f32 accumulation across K groups.
     const bool dst_dt_eligible = !bm_conf_utils.is_int8()
-            && !bm_conf_utils.with_int8_grouped_quantization()
+            && !bm_conf_utils.with_int8_grouped_quantization() && k_group == 0
             && utils::one_of(bgmmc.dst_dt, data_type::bf16, data_type::f16);
     // Narrow dt_c is an AMX uker feature, but runtime M falls back to a
     // non-AMX ISA for the smallest M tail and runtime N leaves LDC/LDD as

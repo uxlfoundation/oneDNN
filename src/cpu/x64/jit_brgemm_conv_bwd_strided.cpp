@@ -1696,7 +1696,9 @@ void brgemm_convolution_bwd_strided_base_t::ker_trans(
     // (ghost column reads/writes are in-bounds in the padded buffers).
     const auto iw_remaining
             = jcp.iw - static_cast<dim_t>(btc.iwb) * jcp.iw_block - btc.sw;
-    const auto ker_i_postops = (need_out_buffer && iw_remaining > 0)
+    // A tail block shorter than stride_w has stride sectors without any points.
+    if (iw_remaining <= 0) return;
+    const auto ker_i_postops = need_out_buffer
             ? static_cast<int>(div_up(iw_remaining, jcp.stride_w))
             : full_m;
 

@@ -58,7 +58,7 @@
 # int8 activations
 --reset
 --allow-enum-tags-only=0
---dt=s8:u2:f16,s8:u2:f32
+--dt=s8:u2:f16,s8:u2:f32,u8:u2:f16
 --wtag=acb
 --attr-scales=src:3:f32:1x128+wei:7:f16:128x1
 --attr-zero-points=wei:host_scalar:2:u8,wei:7:u8:128x1
@@ -103,17 +103,71 @@
 --attr-zero-points=wei:7:u8:4x1
 256x512:16x512x96
 
-# Integer src: wei N groups under 32 and K groups under 32
+# Integer src: wei N groups under 16 and K groups under 32, and the smallest
+# groups above them
 --reset
 --allow-enum-tags-only=0
 --dt=s8:u2:f16
 --wtag=acb
---attr-scales=src:3:f16:1x128+wei:7:f16:128x8,src:3:f16:1x128+wei:7:f16:16x1,src:3:f16:1x128+wei:7:f16:128x32
+--attr-scales=src:3:f16:1x128+wei:7:f16:128x8,src:3:f16:1x128+wei:7:f16:16x1,src:3:f16:1x128+wei:7:f16:128x16,src:3:f16:1x128+wei:7:f16:32x1
 --attr-zero-points=,wei:host_scalar:2:u8
 --grouped=0:256:decode
 8x512:256x512x96
 --grouped=0:16:balanced
 256x512:16x512x96
+
+# K group 8 with K = 8 mod 16
+--reset
+--allow-enum-tags-only=0
+--dt=f16:u2:f16
+--wtag=acb
+--attr-scales=wei:7:f16:8x1
+--attr-zero-points=,wei:7:u8:8x1
+--attr-fpmath=f16:true
+--grouped=0:4:balanced
+64x72:4x72x96
+64x520:4x520x96
+--dt=bf16:u2:bf16
+--attr-scales=wei:7:bf16:8x1
+--attr-fpmath=bf16:true
+64x520:4x520x96
+
+# u2 rows aligned to 4 bytes (K = 16 mod 64)
+--reset
+--allow-enum-tags-only=0
+--dt=f16:u2:f16
+--wtag=acb
+--attr-scales=wei:7:f16:16x1
+--attr-zero-points=,wei:7:u8:16x1
+--attr-fpmath=f16:true
+--grouped=0:4:balanced
+64x528:4x528x96
+64x1040:4x1040x96
+--grouped=0:8:decode
+8x528:8x528x96
+--dt=bf16:u2:bf16
+--attr-scales=wei:7:bf16:16x1
+--attr-fpmath=bf16:true
+--grouped=0:4:balanced
+64x528:4x528x96
+
+# A wei N group covering all of N that is not a power of two
+--reset
+--allow-enum-tags-only=0
+--dt=f16:u2:f16
+--wtag=acb
+--attr-scales=wei:7:f16:128x12
+--attr-zero-points=,wei:7:u8:128x12
+--attr-fpmath=f16:true
+--grouped=0:4:balanced
+64x384:4x384x12
+--dt=s8:u2:f16
+--attr-scales=src:3:f16:1x128+wei:7:f16:128x12
+--attr-zero-points=,wei:host_scalar:2:u8
+--attr-fpmath=
+64x384:4x384x12
+--attr-scales=src:3:f16:1x128+wei:7:f16:128x8
+64x384:4x384x8
 
 # Empty first, middle and last groups; K and N not multiples of 16
 --reset

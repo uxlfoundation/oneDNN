@@ -41,6 +41,15 @@
 --axis=2
 --batch=shapes_large_axis
 
+# work-group size over the device limit
+--reset
+--dir=BWD_D
+--sdt=f32
+--ddt=f32
+--stag=acb,aBc16b
+--axis=2
+1x16x16384
+
 # regression
 --reset
 --dir=FWD_I

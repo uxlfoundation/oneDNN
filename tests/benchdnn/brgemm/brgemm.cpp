@@ -301,6 +301,7 @@ struct kernel_args_t {
         , use_mmla_packed_a_(false)
 #endif
         , is_b_data_layout_vnni_(false)
+        , req_s8s8_compensation_(false)
         , original_wei_md_size_(0)
 #else
         brgemm_(nullptr)
@@ -324,6 +325,7 @@ struct kernel_args_t {
     bool use_mmla_packed_a_;
 #endif
     bool is_b_data_layout_vnni_;
+    bool req_s8s8_compensation_;
     size_t original_wei_md_size_;
 #else
     dnnl_brgemm_t brgemm_;
@@ -345,6 +347,7 @@ std::string prepare_src_format_string(const kernel_args_t &kernel_args) {
 #if !defined(DNNL_EXPERIMENTAL_UKERNEL) && defined(brg_aarch64)
     if (kernel_args.use_mmla_ && kernel_args.use_mmla_packed_a_) {
         switch (kernel_args.prb_->src_dt()) {
+            case dnnl_s8:
             case dnnl_u8: return "AB2a8b";
             case dnnl_bf16: return "AB2a4b";
             default: assert(!"unsupported MMLA source data type"); return {};
@@ -465,6 +468,7 @@ int init_kernel(kernel_args_t &kernel_args, res_t *res) {
 
     kernel_args.generate_skip_accumulation_
             = brgemm_attr.generate_skip_accumulation;
+    kernel_args.req_s8s8_compensation_ = brgemm_desc.req_s8s8_compensation;
 #if defined(brg_aarch64)
     kernel_args.use_mmla_ = brgemm_desc.brgattr.use_mmla;
     if (kernel_args.use_mmla_) {
@@ -482,7 +486,7 @@ int init_kernel(kernel_args_t &kernel_args, res_t *res) {
     // MMLA weight packing supports compensation beyond these LDB limits.
     unsupported_comp_ldb = unsupported_comp_ldb && !kernel_args.use_mmla_;
 #endif
-    const bool needs_reorder_comp = prb->src_dt() == dnnl_s8
+    const bool needs_reorder_comp = kernel_args.req_s8s8_compensation_
             || !prb->attr.zero_points.is_def(DNNL_ARG_SRC);
     if (unsupported_comp_ldb && needs_reorder_comp) {
         BENCHDNN_PRINT(2, "%s\n",
@@ -729,13 +733,11 @@ int init_memory_args(
     // zero point reduction values are needed.
     dnnl::impl::memory_extra_desc_t wei_md_extra {};
     wei_md_extra.flags = dnnl::impl::memory_extra_flags::none;
-    if (prb->get_dt(SRC) == dnnl_s8 && prb->get_dt(WEI) == dnnl_s8) {
+    if (kernel_args.req_s8s8_compensation_) {
         wei_md_extra.flags
                 |= dnnl::impl::memory_extra_flags::compensation_conv_s8s8;
         wei_md_extra.compensation_mask = 2; // N dimension
     }
-    static_cast<dnnl_memory_desc_t>(wei_md)->extra = wei_md_extra;
-
     const bool need_src_comp = !prb->attr.zero_points.is_def(DNNL_ARG_SRC);
     if (need_src_comp) {
         wei_md_extra.flags |= dnnl::impl::memory_extra_flags::
@@ -1273,13 +1275,10 @@ int doit(const prb_t *prb, res_t *res) {
             ? (const char *)mem_map.at(DNNL_ARG_BIAS)
             : nullptr;
 
-    const auto &wei_md = mem_map.at(DNNL_ARG_WEIGHTS).md_;
-    const auto &wei_md_extra = static_cast<dnnl_memory_desc_t>(wei_md)->extra;
     // This relies on an internal knowledge of how compensation is implemented.
     const size_t wei_offset_s8s8 = kernel_args.original_wei_md_size_;
     const size_t wei_offset_zp = wei_offset_s8s8
-            + ((wei_md_extra.flags
-                       & dnnl::impl::memory_extra_flags::compensation_conv_s8s8)
+            + (kernel_args.req_s8s8_compensation_
                             ? prb->get_ldb() * sizeof(int32_t)
                             : 0);
     char *src_comp_ptr = const_cast<char *>(wei_ptr) + wei_offset_zp;
@@ -1328,8 +1327,8 @@ int doit(const prb_t *prb, res_t *res) {
     // Note: hardware lacking native s8s8 support expects compensation buffer
     // passed through a scratchpad argument in postops execution call.
     const bool has_scratchpad = mem_map.count(DNNL_ARG_SCRATCHPAD);
-    const bool need_hidden_compensation = !has_scratchpad
-            && prb->get_dt(SRC) == dnnl_s8 && prb->get_dt(WEI) == dnnl_s8;
+    const bool need_hidden_compensation
+            = !has_scratchpad && kernel_args.req_s8s8_compensation_;
     char *scratchpad_ptr = need_hidden_compensation
             ? (const_cast<char *>(wei_ptr) + wei_offset_s8s8)
             : has_scratchpad ? (char *)mem_map.at(DNNL_ARG_SCRATCHPAD)

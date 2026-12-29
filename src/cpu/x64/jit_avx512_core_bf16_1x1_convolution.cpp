@@ -259,8 +259,7 @@ void jit_avx512_core_bf16_1x1_convolution_fwd_t::execute_forward_thr(
                 : g * nb_ic + icb;
         if (pd()->rtus_.reduce_src_) {
             rp.ws = rtus_space + ithr * pd()->rtus_.space_per_thread_
-                    + (is_src_layout_nxc ? ic_off_idx
-                                         : jcp.is * ic_off_idx * jcp.ic_block);
+                    + rtus_ws_offset(jcp, 0, ic_off_idx);
             if (ocb == ocb_start) {
                 rp.src = src + data_blk_off(src_d, n, ic_off_idx, id, ih, iw);
                 (*rtus_driver_)(&rp);
@@ -887,7 +886,7 @@ void jit_avx512_core_bf16_1x1_convolution_bwd_weights_t::
 
                             rp.ws = rtus_space
                                     + ithr * pd()->rtus_.space_per_thread_
-                                    + sp * jcp.ic_block;
+                                    + rtus_ws_offset(jcp, sp, 0);
 
                             if (ndims == 3)
                                 rp.src = local_src

@@ -513,6 +513,10 @@ status_t gen_desc_t::finalize(
         if (!problem_.Ta.isF4() || !problem_.Tb.isF4())
             return reject("quantization group vs outer product");
     }
+    if (problem_.hasCMXScale()
+            && (strategy_.unroll[LoopM] % problem_.cqGroupM
+                    || strategy_.unroll[LoopN] % problem_.cqGroupN))
+        return reject("C MX scale group vs unroll");
 
     // If the M/N group size is equal to M or N, align up to a multiple of unroll size
     // XXX: Increase group size to a large value before aligning to increase reusability

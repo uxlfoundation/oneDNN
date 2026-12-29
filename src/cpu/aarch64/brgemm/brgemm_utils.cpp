@@ -131,8 +131,8 @@ bool can_use_mmla(cpu_isa_t isa, data_type_t dt_a, data_type_t dt_b) {
     if (simd_bytes(isa) != get_sve_length()) return false;
 
     if (everyone_is(data_type::bf16, dt_a, dt_b)) return mayiuse_bf16();
-    // TODO: Enable s8 x s8 with SMMLA and handle padding for signed source ZPs.
-    return dt_a == data_type::u8 && dt_b == data_type::s8 && mayiuse_sve_i8mm();
+    return one_of(dt_a, data_type::u8, data_type::s8) && dt_b == data_type::s8
+            && mayiuse_sve_i8mm();
 }
 
 status_t validate_mmla_compute(const brgemm_desc_t &brg) {

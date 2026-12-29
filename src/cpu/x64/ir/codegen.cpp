@@ -54,14 +54,40 @@ int infer_postops_tail_elems(const ir_t &ir, int vlen_elems) {
 constexpr int eltwise_opmask = 6;
 constexpr int binary_tail_opmask = 7;
 
+// The scratch of the fp8 converters of `post_ops` on `isa`, empty when no
+// binary right-hand side is fp8 (see `postops_injector_t::fp8_cvt_regs()`).
+postops_injector_t::fp8_cvt_regs_t fp8_cvt_regs_of(
+        cpu_isa_t isa, const post_ops_t &post_ops) {
+    if (!postops_injector_t::needs_fp8_cvt(post_ops)) return {};
+    return postops_injector_t::fp8_cvt_regs(isa);
+}
+
+// Registers reserved for the post-ops injector of `cfg`, which writes them and
+// restores none (see `postops_injector_t`): the opmasks above, and the scratch
+// of the fp8 converters when a binary right-hand side is fp8.
+reserved_regs_t reserved_postops_regs(
+        cpu_isa_t isa, const postops_config_t &cfg) {
+    reserved_regs_t reserved;
+    if (!cfg.post_ops) return reserved;
+    reserved.masks = {eltwise_opmask, binary_tail_opmask};
+    const auto fp8_regs = fp8_cvt_regs_of(isa, *cfg.post_ops);
+    if (!fp8_regs.vecs.empty()) {
+        reserved.vecs = fp8_regs.vecs;
+        reserved.masks.push_back(fp8_regs.opmask);
+        reserved.gprs.push_back(fp8_regs.gpr);
+    }
+    return reserved;
+}
+
 // Creates the post-ops injector of `cfg` for `gen`, where a partial accumulator
 // holds `tail_elems` valid elements.
 std::unique_ptr<postops_injector_t> make_postops_injector(
         jit_generator_t &gen, const postops_config_t &cfg, int tail_elems) {
-    return std::unique_ptr<postops_injector_t>(new postops_injector_t(gen,
-            gen.max_cpu_isa(), *cfg.post_ops, *cfg.dst_md, cfg.bcast_set,
-            abi_param1, cfg.rhs_arg_offset, cfg.dst_orig_off, tail_elems,
-            eltwise_opmask, binary_tail_opmask));
+    const cpu_isa_t isa = gen.max_cpu_isa();
+    return std::unique_ptr<postops_injector_t>(new postops_injector_t(gen, isa,
+            *cfg.post_ops, *cfg.dst_md, cfg.bcast_set, abi_param1,
+            cfg.rhs_arg_offset, cfg.dst_orig_off, tail_elems, eltwise_opmask,
+            binary_tail_opmask, fp8_cvt_regs_of(isa, *cfg.post_ops)));
 }
 
 // Generator that `inject_postops_bytes()` emits one `inject_postops` operation
@@ -132,14 +158,12 @@ void generate_kernel(
                 && "generate_kernel: more tiles than the palette has");
     }
 
-    // The opmasks of the post-ops injector.
-    const std::vector<int> reserved_masks = with_postops
-            ? std::vector<int> {eltwise_opmask, binary_tail_opmask}
-            : std::vector<int> {};
+    // The registers of the post-ops injector.
+    const reserved_regs_t reserved = reserved_postops_regs(isa, postops);
 
     // Build the register configuration for code emission.
-    const reg_config_t reg_cfg = make_reg_config(isa, abi_param1.getIdx(),
-            Xbyak::Operand::RSP, reserved_masks, cfg.tiles);
+    const reg_config_t reg_cfg = make_reg_config(
+            isa, abi_param1.getIdx(), Xbyak::Operand::RSP, reserved, cfg.tiles);
 
     // Allocate registers.
     const reg_alloc_result_t alloc = allocate_registers(ir, reg_cfg.pools);
@@ -177,8 +201,8 @@ void generate_kernel(
     // Emit any static data the emitter accumulated.
     emit_data_section(gen, data);
 
-    // Emit the injector's constant table (a no-op unless the chain has eltwise
-    // or sum).
+    // Emit the injector's constant tables (a no-op unless the chain has
+    // eltwise, sum, or an fp8 right-hand side).
     if (injector) injector->maybe_prepare_table();
 
     // Debug output (see `ir/dump.hpp`). Prints nothing unless enabled.

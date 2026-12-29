@@ -333,7 +333,7 @@ void conv_relu_blocked(memory user_src, memory user_wei, memory user_dst,
     /// 18.3 and 2.7 milliseconds (down from 38.3 and 2.9 in
     /// *naive implementation*), respectively.
     /// In this implementation, there is an additional reorder operation that
-    /// executes before and after the the conv + relu. This small cost is worth
+    /// executes before and after the conv + relu. This small cost is worth
     /// the gain from executing in blocked format. If fact, it becomes
     /// negligible when chaining together multiple oneDNN operations in
     /// succession. In these situations, you can do one reorder at the beginning

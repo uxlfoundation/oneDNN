@@ -57,7 +57,7 @@ jit_uni_brgemm_conv_comp_pad_kernel_t<Vmm>::
                                                  : jcp_.oc_block))
     , out_ker_sz_(static_cast<size_t>(out_ow_sz_)
               * (jcp_.exec_type == exec_trans ? jcp_.prop_kind == backward_data
-                                      ? jcp_.iw
+                                      ? jcp_.comp_iw_size
                                       : jcp_.comp_ow_size
                                               : 1))
     , isa_max_regs(isa_num_vregs(jcp_.isa)) {}

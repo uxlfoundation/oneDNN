@@ -2161,6 +2161,10 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
 
     jcp.req_brg_comp_pad = false;
     jcp.req_cal_comp_pad = jcp.src_zero_point || jcp.s8s8_compensation_required;
+    // The compensation is stored as stride_w groups of div_up(iw, stride_w)
+    // points each, so an iw that is not a multiple of stride_w is rounded up.
+    jcp.comp_iw_size
+            = jcp.exec_type == exec_trans ? rnd_up(jcp.iw, jcp.stride_w) : 1;
 
     // Dispatch the shapes to VNNI for better performance
     VDISPATCH_CONV_IC(
@@ -2177,10 +2181,9 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
                                           > 4096),
                 VERBOSE_IMPL_HEURISTIC_FAIL,
                 "skipping amx implementation because of buffer size");
-        const auto comp_buffer_iw = jcp.exec_type == exec_trans ? jcp.iw : 1;
         jcp.ker_ranges_size = precalculate_comp_pad_kernels(jcp);
         jcp.comp_a_buffer_size = static_cast<dim_t>(jcp.ngroups) * jcp.nb_ic
-                * jcp.ker_ranges_size * comp_buffer_iw * jcp.ic_block;
+                * jcp.ker_ranges_size * jcp.comp_iw_size * jcp.ic_block;
         jcp.s8s8_comp_buffer_size = jcp.comp_a_buffer_size;
     }
 

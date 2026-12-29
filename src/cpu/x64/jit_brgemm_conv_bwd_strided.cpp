@@ -698,9 +698,8 @@ status_t brgemm_convolution_bwd_strided_base_t::init(engine_t *engine) {
     wei_kd_sz = KD * wei_kh_sz;
     wei_icb_sz = jcp.nb_ic * wei_kd_sz;
 
-    const auto comp_buffer_iw = jcp.exec_type == exec_trans ? jcp.iw : 1;
     comp_iw_sz = static_cast<dim_t>(jcp.ic_block);
-    comp_kw_sz = comp_buffer_iw * comp_iw_sz;
+    comp_kw_sz = jcp.comp_iw_size * comp_iw_sz;
     comp_ker_sz = jcp.ker_ranges_size * comp_kw_sz;
     comp_icb_sz = jcp.nb_ic * comp_ker_sz;
 
@@ -1078,11 +1077,10 @@ void brgemm_convolution_bwd_strided_base_t::cal_compensation(
 
     if (!jcp.req_cal_comp_pad) return;
 
-    const auto comp_buffer_iw = jcp.exec_type == exec_trans ? jcp.iw : 1;
     const auto work_amount
             = static_cast<dim_t>(jcp.ngroups) * jcp.nb_ic * jcp.ker_ranges_size;
     const auto is_small_shape = work_amount <= jcp.nthr
-            && (work_amount * jcp.ic_block * jcp.ocp * comp_buffer_iw
+            && (work_amount * jcp.ic_block * jcp.ocp * jcp.comp_iw_size
                     <= platform::get_per_core_cache_size(1));
     const int nthr = is_small_shape ? 1 : jcp.nthr;
 
@@ -1141,12 +1139,11 @@ void brgemm_convolution_bwd_strided_base_t::cal_compensation(
                 const auto center_iwb = nb_iw / 2;
                 for (int sw = 0; sw < SW; sw++) {
                     const auto center_comp_iw = sw * nb_iw + center_iwb;
-                    if (center_comp_iw >= jcp.iw) continue;
                     const auto center_offs
                             = buffer_offs + center_comp_iw * ic_block;
                     for (int iwb = 0; iwb < nb_iw; iwb++) {
                         const auto comp_iw = sw * nb_iw + iwb;
-                        if (comp_iw >= jcp.iw || iwb == center_iwb) continue;
+                        if (iwb == center_iwb) continue;
                         const auto dst_offs = buffer_offs + comp_iw * ic_block;
                         std::memcpy(&s8s8_comp_buffer[dst_offs],
                                 &s8s8_comp_buffer[center_offs],

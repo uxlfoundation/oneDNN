@@ -408,6 +408,8 @@ struct GEMMStrategy : public GEMMStrategyPOD
     bool fixedWGK() const { return forceFixedWGK || kInterleave || (kParallelLocal && wgPadFactor > 1); }
 
     bool linearOrder() const { return cWalkOrder != WalkOrder::HW2D; }
+    bool needsGroupCounts() const { return linearOrder() || scramble[LoopM] || scramble[LoopN]; }
+    bool needsGroupStartM() const { return scramble[LoopM] && !linearOrder(); }
 
     bool legalAAlignment(const GEMMProblem &problem, int align) { return problem.isLegalAAlignment(align, unroll[LoopM]); }
     bool legalBAlignment(const GEMMProblem &problem, int align) { return problem.isLegalBAlignment(align, unroll[LoopN]); }

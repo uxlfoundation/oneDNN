@@ -130,6 +130,8 @@ struct CommonDriverInfo {
     bool nondeterministic()   const { return flags & FlagNondeterministic; }
     bool scrambleM()          const { return flags & FlagScrambleM; }
     bool scrambleN()          const { return flags & FlagScrambleN; }
+    bool needsGroupCounts()   const { return isLinearOrder() || scrambleM() || scrambleN(); }
+    bool needsGroupStartM()   const { return scrambleM() && !isLinearOrder(); }
     int extraWGs()            const { return (flags & FlagExtraWG) ? 1 : 0; }
     bool needsSeparateASums() const { return flags & FlagSeparateASums; }
     bool needsSeparateBSums() const { return flags & FlagSeparateBSums; }

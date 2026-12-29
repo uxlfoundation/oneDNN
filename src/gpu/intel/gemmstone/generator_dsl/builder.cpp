@@ -488,7 +488,7 @@ struct generator_dsl_t {
             return {};
         }
 
-        if (strategy.cWalkOrder != WalkOrder::HW2D) {
+        if (strategy.needsGroupCounts()) {
             dsl_warning() << "Unsupported walk order";
             return {};
         }

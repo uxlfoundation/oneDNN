@@ -334,7 +334,8 @@ status_t gen_t::launch_nocopy(const exec_ctx_t &ctx,
     gws[2] *= pd()->desc()->batch();
 
     jit::linear_order_args(arg_list, argn, lws, gws, m, n, k, disable_hilbert,
-            *nocopy_info(), pd()->kernel_desc()->aux_params(), pd()->dev_info_);
+            *nocopy_info(), pd()->kernel_desc()->aux_params(), pd()->dev_info_,
+            problem);
 
     if (nocopy_info()->perKSLM > 0) {
         size_t slm = nocopy_info()->slm;
@@ -352,8 +353,22 @@ status_t gen_t::launch_nocopy(const exec_ctx_t &ctx,
     lws[0] *= nocopy_info()->subgroupSize;
     gws[0] *= nocopy_info()->subgroupSize;
 
-    auto nd_range = compute::nd_range_t(gws, lws);
-    auto status = parallel_for(ctx, nd_range, nocopy_kernel_, arg_list);
+    // Scrambled HW walk: launch the m blocks here, the remap covers all of m.
+    int m_index = info->isNMK() ? 1 : 0;
+    size_t gws_m = gws[m_index], block = gws_m;
+    if (info->needsGroupStartM())
+        block = lws[m_index]
+                * utils::div_up(info->blocking[gemmstone::LoopM],
+                        info->wgTile(gemmstone::LoopM));
+
+    auto status = status::success;
+    for (size_t start = 0; start < gws_m && !status; start += block) {
+        if (info->needsGroupStartM())
+            arg_list.set(argn, uint32_t(start / lws[m_index]));
+        gws[m_index] = std::min(block, gws_m - start);
+        auto nd_range = compute::nd_range_t(gws, lws);
+        status = parallel_for(ctx, nd_range, nocopy_kernel_, arg_list);
+    }
 
     if (zero_pool
             && (nocopy_info()->fusedBeta() || nocopy_info()->fusedPostOps()))
@@ -634,6 +649,9 @@ status_t gen_t::execute(const exec_ctx_t &ctx) const {
 
     if (k_parallel_fixed)
         block_k = into<int32_t>(pd()->kernel_desc()->aux_params()->k0);
+
+    // launch_nocopy() splits m, here only keep it in the block 2D limit.
+    if (nocopy_info()->needsGroupStartM()) block_m = 1 << 24;
 
     block_m = utils::rnd_up(block_m, nocopy_info()->wgTile(gemmstone::LoopM));
     block_n = utils::rnd_up(block_n, nocopy_info()->wgTile(gemmstone::LoopN));

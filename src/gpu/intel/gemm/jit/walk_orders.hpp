@@ -38,7 +38,8 @@ inline void linear_order_args(compute::kernel_arg_list_t &arg_list, int &argn,
         int32_t n, int32_t k, bool disable_hilbert,
         const gemmstone::CommonDriverInfo &info,
         const gemmstone::EvaluateAuxOutput *aux,
-        const compute::device_info_t *dev_info) {
+        const compute::device_info_t *dev_info,
+        const gemmstone::GEMMProblem *problem = nullptr) {
     using namespace gemmstone;
 
     if (info.kParallel() && info.fusedBeta()) {
@@ -46,7 +47,7 @@ inline void linear_order_args(compute::kernel_arg_list_t &arg_list, int &argn,
         arg_list.set(argn++, groups_k);
     }
 
-    if (!info.isLinearOrder()) return;
+    if (!info.needsGroupCounts()) return;
 
     int m_index = info.isNMK() ? 1 : 0;
     int n_index = info.isNMK() ? 0 : 1;
@@ -62,6 +63,25 @@ inline void linear_order_args(compute::kernel_arg_list_t &arg_list, int &argn,
 
     arg_list.set(argn++, groups_m);
     arg_list.set(argn++, groups_n);
+
+    if (info.scrambleM()) {
+        // Scrambled walk: g -> (g * stride) % count, on blocks of 2^shift WGs.
+        // Blocks: 32+ bytes of a row per resident block, count * stride < 2^31.
+        bool a_rows = problem->A.layout == MatrixLayout::N;
+        uint32_t strip = info.wgTile(LoopM)
+                * (a_rows ? problem->Ta_ext : problem->Tc_ext);
+        uint32_t resident = concurrent_tg / groups_n, shift = 0;
+        while ((strip << shift) < 32 * (resident >> shift)
+                || (groups_m >> shift) > 65535)
+            shift++;
+        // A memory channel has 16 KB of a row: step by that plus one block.
+        uint32_t count = std::max(groups_m >> shift, 1u);
+        uint32_t stride = 16384 / (strip << shift) + 1;
+        while (math::gcd(stride, count) > 1)
+            stride++;
+        arg_list.set(argn++, uint32_reciprocal(count));
+        arg_list.set(argn++, stride | (shift << 16));
+    }
 
     if (info.isSimpleLinear()) {
         uint32_t gcmn_recip
@@ -155,6 +175,8 @@ inline void linear_order_args(compute::kernel_arg_list_t &arg_list, int &argn,
         arg_list.set(argn++, slice);
         arg_list.set(argn++, thresh);
     }
+
+    if (!info.isLinearOrder()) return;
 
     if (info.kParallelVariable()) {
         uint32_t k_parallel_start = utils::rnd_dn(group_count, concurrent_tg);

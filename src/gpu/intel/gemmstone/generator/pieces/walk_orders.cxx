@@ -469,7 +469,7 @@ void Generator<hw>::gemmReorderGlobalIDs(const GEMMProblem &problem, const GEMMS
     auto &gidN = state.inputs.groupIDN;
     auto &gidMN = state.groupIDMN;
 
-    if (strategy.cWalkOrder == WalkOrder::HW2D)
+    if (!strategy.needsGroupCounts())
         return;
 
     if (state.nextGroupIDM.isValid() && state.nextGroupIDN.isValid()) {
@@ -478,25 +478,40 @@ void Generator<hw>::gemmReorderGlobalIDs(const GEMMProblem &problem, const GEMMS
         return;
     }
 
+    auto hwM = gidM, hwN = gidN;
     gidM = state.ra.alloc_sub<uint32_t>();
     gidN = state.ra.alloc_sub<uint32_t>();
 
-    gemmLinearOrder(gidMN, gidM, gidN, Subregister(), Subregister(), problem, strategy, state);
-
-    if (strategy.scramble[LoopM]) {
-        Subregister tmp = state.ra.allocSub<uint32_t>();
-        emul(1, gidM, gidM, state.inputs.wgStride[LoopM], strategy, state);
-        divDown(tmp, gidM, state.inputs.groupCountM, state.inputs.gcMRecip, state.flagAP, strategy, state);
-        emad(1, gidM, gidM, -tmp, state.inputs.groupCountM, strategy, state);
-        state.ra.safeRelease(tmp);
+    if (strategy.linearOrder())
+        gemmLinearOrder(gidMN, gidM, gidN, Subregister(), Subregister(), problem, strategy, state);
+    else {
+        mov(1, gidM, hwM);
+        mov(1, gidN, hwN);
     }
+    if (strategy.needsGroupStartM())
+        add(1, gidM, gidM, state.inputs.groupStartM);
 
-    if (strategy.scramble[LoopN]) {
-        Subregister tmp = state.ra.allocSub<uint32_t>();
-        emul(1, gidN, gidN, state.inputs.wgStride[LoopN], strategy, state);
-        divDown(tmp, gidN, state.inputs.groupCountN, state.inputs.gcNRecip, state.flagAP, strategy, state);
-        emad(1, gidN, gidN, -tmp, state.inputs.groupCountN, strategy, state);
+    // wgStride = stride | (shift << 16): remap whole blocks of 2^shift WGs, WGs past the last one stay.
+    for (LoopType l : {LoopM, LoopN}) if (strategy.scramble[l]) {
+        auto &gid = (l == LoopM) ? gidM : gidN;
+        auto &wgStride = state.inputs.wgStride[l];
+        auto count = state.ra.allocSub<uint32_t>();
+        auto block = state.ra.allocSub<uint32_t>();
+        auto next = state.ra.allocSub<uint32_t>();
+        auto tmp = state.ra.allocSub<uint32_t>();
+        shr(1, count, (l == LoopM) ? state.inputs.groupCountM : state.inputs.groupCountN, wgStride.uw(1));
+        shr(1, block, gid, wgStride.uw(1));
+        emul(1, next, block, wgStride.uw(), strategy, state);
+        divDown(tmp, next, count, (l == LoopM) ? state.inputs.gcMRecip : state.inputs.gcNRecip, state.flagAP, strategy, state);
+        emad(1, next, next, -tmp, count, strategy, state);
+        cmp(1 | lt | state.flagAP, block, count);
+        add(1, next, next, -block);
+        shl(1, next, next, wgStride.uw(1));
+        add(1 | state.flagAP, gid, gid, next);
         state.ra.safeRelease(tmp);
+        state.ra.safeRelease(next);
+        state.ra.safeRelease(block);
+        state.ra.safeRelease(count);
     }
 
     if (!strategy.persistentLoop()) {
@@ -505,6 +520,7 @@ void Generator<hw>::gemmReorderGlobalIDs(const GEMMProblem &problem, const GEMMS
         state.ra.safeRelease(state.inputs.gcMNRecip);
         state.ra.safeRelease(state.inputs.gcMRecip);
         state.ra.safeRelease(state.inputs.gcNRecip);
+        state.ra.safeRelease(state.inputs.groupStartM);
         state.ra.safeRelease(state.inputs.wgStride[LoopM]);
         state.ra.safeRelease(state.inputs.wgStride[LoopN]);
     }

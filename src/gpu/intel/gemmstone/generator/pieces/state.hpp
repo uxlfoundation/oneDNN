@@ -182,6 +182,7 @@ struct GEMMState : public CommonState {
         ngen::Subregister groupCountM, groupCountN, groupCountK;    // ud
         ngen::Subregister groupCountMN;                     // ud
         ngen::Subregister gcMNRecip, gcMRecip, gcNRecip;    // ud
+        ngen::Subregister groupStartM;                      // ud
         ngen::Subregister wgStride[2];                      // ud
         ngen::Subregister groupStride;                      // ud
         ngen::Subregister kvConfig, kRecip;                 // ud

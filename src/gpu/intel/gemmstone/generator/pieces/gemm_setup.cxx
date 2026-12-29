@@ -2933,7 +2933,7 @@ void Generator<hw>::gemmInitInterface(GEMMProblem &problem, GEMMStrategy &strate
     state.inputs.flags = interface.getArgumentIfExists("flags");
     state.inputs.slmBase = interface.getArgumentIfExists("slm_base");
 
-    if (strategy.linearOrder()) {
+    if (strategy.needsGroupCounts()) {
         state.inputs.groupCountM = interface.getArgument("group_count_m");
         state.inputs.groupCountN = interface.getArgument("group_count_n");
         if (strategy.scramble[LoopM])
@@ -2952,9 +2952,11 @@ void Generator<hw>::gemmInitInterface(GEMMProblem &problem, GEMMStrategy &strate
         state.inputs.bthresh = interface.getArgument("bthresh");
     }
     if (strategy.scramble[LoopM])
-        state.inputs.wgStride[LoopM] = interface.getArgument("wg_stride_m").uw();
+        state.inputs.wgStride[LoopM] = interface.getArgument("wg_stride_m");
+    if (strategy.needsGroupStartM())
+        state.inputs.groupStartM = interface.getArgument("group_start_m");
     if (strategy.scramble[LoopN])
-        state.inputs.wgStride[LoopN] = interface.getArgument("wg_stride_n").uw();
+        state.inputs.wgStride[LoopN] = interface.getArgument("wg_stride_n");
     if (strategy.persistent)
         state.inputs.groupCountMN = interface.getArgumentIfExists("group_count");
     if (strategy.persistent || strategy.kParallelVariable)
@@ -3221,13 +3223,19 @@ void Generator<hw>::gemmInitInterface(GEMMProblem &problem, GEMMStrategy &strate
         state.ra.claim(state.inputs.groupIDK);
     }
 
-    if (strategy.linearOrder()) {
+    if (strategy.needsGroupCounts()) {
         state.ra.claim(state.inputs.groupCountM);
         state.ra.claim(state.inputs.groupCountN);
-        if (strategy.scramble[LoopM])
+        if (strategy.scramble[LoopM]) {
             state.ra.claim(state.inputs.gcMRecip);
-        if (strategy.scramble[LoopN])
+            state.ra.claim(state.inputs.wgStride[LoopM]);
+            if (strategy.needsGroupStartM())
+                state.ra.claim(state.inputs.groupStartM);
+        }
+        if (strategy.scramble[LoopN]) {
             state.ra.claim(state.inputs.gcNRecip);
+            state.ra.claim(state.inputs.wgStride[LoopN]);
+        }
     }
 
     if (one_of(strategy.cWalkOrder, {WalkOrder::SimpleLinear, WalkOrder::NestedLinear}))

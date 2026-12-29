@@ -282,7 +282,7 @@ void GEMMStrategy::preflight(HW hw, const GEMMProblem &problem)
     if (systolic)
         extendedAtomicFMA &= ((unroll[globalCM ? LoopN : LoopM]) % 8 == 0);
 
-    if ((scramble[LoopM] || scramble[LoopN] || tlbWarmup) && !linearOrder())
+    if (tlbWarmup && !linearOrder())
         cWalkOrder = WalkOrder::SimpleLinear;
 
     // Default SIMD setting.

@@ -3291,7 +3291,7 @@ TestResult gemmDriver(DriverPhase phase, DriverRT &driver,
             rtSetArg(ctx, lastArg++, k0, "k0");
         if (info.fusedBeta() || info.fusedPostOps())
             rtSetArg(ctx, lastArg++, statusBuffer, "status");
-        if (info.isLinearOrder()) {
+        if (info.needsGroupCounts()) {
             argGroupCountM = lastArg++;
             argGroupCountN = lastArg++;
         }
@@ -3315,6 +3315,8 @@ TestResult gemmDriver(DriverPhase phase, DriverRT &driver,
             argWGStrideM = lastArg++;
         if (info.scrambleN())
             argWGStrideN = lastArg++;
+        if (info.needsGroupStartM())
+            rtSetArg(ctx, lastArg++, uint32_t(0), "groupStartM");
         if (info.kParallelVariable()) {             // kv block: k0 now lives here (frontend order)
             argK0 = lastArg++;
             argKVConfig = lastArg++;
@@ -3705,6 +3707,11 @@ success:
                                 groups = concurrentGroups;
                         }
 
+                        globalWS[0] = localWS[0] * (groups + info.extraWGs());
+                        globalWS[1] = localWS[1];
+                    }
+
+                    if (info.needsGroupCounts()) {
                         rtSetArg(ctx, argGroupCountM, gcM, "gcM");
                         rtSetArg(ctx, argGroupCountN, gcN, "gcN");
 
@@ -3726,9 +3733,6 @@ success:
                             rtSetArg(ctx, argGCNRecip, irecip(gcN), "gcNRecip");
                             rtSetArg(ctx, argWGStrideN, wgStrideN, "wgStrideN");
                         }
-
-                        globalWS[0] = localWS[0] * (groups + info.extraWGs());
-                        globalWS[1] = localWS[1];
                     }
 
                     ShowBlockInfo = false;

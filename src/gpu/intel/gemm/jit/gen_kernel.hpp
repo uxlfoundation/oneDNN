@@ -141,6 +141,7 @@ protected:
 
     /* optional information to fine-tune kernel */
     int m_ = -1, n_ = -1, k_ = -1;
+    dim_t ldc_ = -1;
     int eu_count_ = -1;
     bool disable_systolic_ = false;
     bool relaxed_acc_ = false;

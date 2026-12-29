@@ -425,6 +425,14 @@ status_t gen_desc_t::finalize(
     if (strategy_.barrierFreq > 0 && k_ >= 0 && k_ < 2 * launch.barrierFreq)
         strategy_.barrierFreq = 0;
 
+    // SCRAMBLE: 0 = off, 1 = if rows of C alias in memory channels, 2 = always.
+    int scramble = gpu_utils::dev_getenv("SCRAMBLE", 0);
+    dim_t pitch = ldc_ * problem_.Tc_ext;
+    bool aliased = pitch % (40 << 10) == 0 || pitch % (64 << 10) == 0;
+    // Systolic kernels have no ldc here.
+    if (ldc_ > 0 && (scramble == 2 || (scramble == 1 && aliased)))
+        strategy_.scramble[LoopM] = true;
+
     // Disable linear ordering and persistent threads if the GEMM doesn't fill the GPU.
     if (m_ >= 0 && n_ >= 0 && eu_count_ >= 0) {
         int wg_tile_m = strategy_.wg[LoopM] * strategy_.unroll[LoopM];
@@ -579,6 +587,7 @@ gen_nocopy_desc_t::select_kernel(const compute::device_info_t &dev_info,
     m_ = into<int>(m);
     n_ = into<int>(n);
     k_ = into<int>(k);
+    ldc_ = ldc;
     eu_count_ = dev_info.eu_count();
     disable_systolic_ = !dev_info.mayiuse_systolic();
     relaxed_acc_ = mode & mode_relaxed_acc;
@@ -1195,9 +1204,13 @@ void gen_kernel_t::init_interface() {
                 GlobalAccessType::Stateless);
     if (strategy.fuseBeta && strategy.kParallel)
         interface_.newArgument("group_count_k", DataType::ud);
-    if (strategy.linearOrder()) {
+    if (strategy.needsGroupCounts()) {
         interface_.newArgument("group_count_m", DataType::ud);
         interface_.newArgument("group_count_n", DataType::ud);
+        if (strategy.scramble[LoopM]) {
+            interface_.newArgument("group_count_m_recip", DataType::ud);
+            interface_.newArgument("wg_stride_m", DataType::ud);
+        }
     }
     if (strategy.cWalkOrder == WalkOrder::SimpleLinear)
         interface_.newArgument("group_count_recip", DataType::ud);
@@ -1230,6 +1243,8 @@ void gen_kernel_t::init_interface() {
         interface_.newArgument("offset_Ag", DataType::q);
     if (problem.needsBGroupSums())
         interface_.newArgument("offset_Bg", DataType::q);
+    if (strategy.needsGroupStartM())
+        interface_.newArgument("group_start_m", DataType::ud);
 
     if (desc()->hw_ >= HW::XeHPG) interface_.allowArgumentRearrangement(false);
     interface_.externalName(kernel_name());

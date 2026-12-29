@@ -717,7 +717,7 @@ void generateLevel3Kernel(BLASInterface *generator, Level3KernelArgs &args, cons
         interface.newArgument("k0", DataType::d);
     if (strategy0.fuseBeta || strategy0.fusePostOps)
         interface.newArgument("status", ExternalArgumentType::GlobalPtr, GlobalAccessType::Stateless);
-    if (strategy0.linearOrder()) {
+    if (strategy0.needsGroupCounts()) {
         interface.newArgument("group_count_m", DataType::ud);
         interface.newArgument("group_count_n", DataType::ud);
     }
@@ -741,6 +741,8 @@ void generateLevel3Kernel(BLASInterface *generator, Level3KernelArgs &args, cons
         interface.newArgument("wg_stride_m", DataType::ud);
     if (strategy0.scramble[LoopN])
         interface.newArgument("wg_stride_n", DataType::ud);
+    if (strategy0.needsGroupStartM())
+        interface.newArgument("group_start_m", DataType::ud);
     if (strategy0.kParallelVariable) {
         interface.newArgument("k0", DataType::ud);
         interface.newArgument("kv_config", DataType::ud);

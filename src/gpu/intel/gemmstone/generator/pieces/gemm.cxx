@@ -491,7 +491,7 @@ void Generator<hw>::gemm(GEMMProblem &problem, GEMMStrategy &strategy, GEMMState
         if (!strategy.persistentLoop())
             state.ra.safeRelease(state.inputs.localSizeK);
     }
-    if (strategy.linearOrder() || strategy.persistentLoop()) {
+    if (strategy.needsGroupCounts() || strategy.persistentLoop()) {
         state.ra.safeRelease(state.inputs.groupIDM);
         state.ra.safeRelease(state.inputs.groupIDN);
         state.ra.claim(state.nextGroupIDM);

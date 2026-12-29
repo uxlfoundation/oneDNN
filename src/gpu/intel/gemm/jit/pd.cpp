@@ -926,13 +926,6 @@ status_t pd_t::init_GEMMProblem(
         if (problem.aqGroupK == 0) problem.aqGroupK = problem.bqGroupK;
         if (problem.bqGroupK == 0) problem.bqGroupK = problem.aqGroupK;
     }
-    // Disable bdpas with unsupported k dim.
-    // TODO: Enable 2D block, masking scale loads.
-    if (problem.nativeBDPAS()) {
-        if (((!problem.Ta.isF4() || !problem.Tb.isF4()) || k % 64 == 0))
-            problem.bdpasEnabled = true;
-    }
-
     if (swap_ab_) {
         // problem.A and problem.B are already swapped + transposed
         // TODO: use problem.transpose() instead

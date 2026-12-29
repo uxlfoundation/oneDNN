@@ -211,7 +211,6 @@ struct GEMMProblem : public CommonProblem {
     bool sumA = false, sumB = false;                // If true, calculate A row sums/B column sums and store in CO.
     bool hasGroupSumsA = false;
     bool hasGroupSumsB = false;
-    bool bdpasEnabled = false;                             // bdpas enabled for problem.
     bool cMXScale = false;
 #ifdef GEMMSTONE_STANDALONE
     struct MockSettings {
@@ -333,7 +332,7 @@ struct GEMMProblem : public CommonProblem {
             || (bScale2D() && !preferBDPAS() && bqGroupK % 64 != 0));
     }
     bool preferBDPAS() const {
-        bool useBDPAS = (bdpasEnabled && nativeBDPAS() && (aScale2D() || bScale2D()));
+        bool useBDPAS = (nativeBDPAS() && (aScale2D() || bScale2D()));
         if (aScale2D()) useBDPAS &= (Ta_scale == Type::f8_e8m0) && (aqGroupK % 32 == 0);
         if (bScale2D()) useBDPAS &= (Tb_scale == Type::f8_e8m0) && (bqGroupK % 32 == 0);
         return useBDPAS;
@@ -391,7 +390,6 @@ struct GEMMProblem : public CommonProblem {
         s.append(AO, BO, CO);
         s.append(A_scale, B_scale, C_scale);
         s.append(checkBeta0);
-        s.append(bdpasEnabled);
         s.append(cMXScale);
         s.append(aOffset, bOffset);
         s.append(aOffsetAfterScale, bOffsetAfterScale);

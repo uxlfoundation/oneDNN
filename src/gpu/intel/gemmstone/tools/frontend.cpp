@@ -586,11 +586,6 @@ void generateLevel3Kernel(BLASInterface *generator, Level3KernelArgs &args, cons
     problem.product = product;
     createLevel3Problem(problem, args, fargs, hw);
 
-    // Nothing else enables bdpas here, so turn it on whenever the hardware
-    // supports it natively.
-    if (problem.nativeBDPAS())
-        problem.bdpasEnabled = true;
-
     auto Tc = problem.Tc, Ts = problem.Ts;
     auto Ta_ext = problem.Ta_ext, Tb_ext = problem.Tb_ext, Tc_ext = problem.Tc_ext;
     auto ALayout = args.A.layout;

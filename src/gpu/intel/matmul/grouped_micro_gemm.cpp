@@ -444,6 +444,14 @@ status_t grouped_micro_gemm_t::pd_t::init_k_axis(const impl::engine_t *engine) {
     return status::success;
 }
 
+namespace {
+// Weights group along n as the microkernel takes it. A group covering all of N
+// is the only one, so it is rounded up to a power of two like the k groups.
+int ukernel_wei_group_n(int group, dim_t N) {
+    return group >= N ? static_cast<int>(utils::rnd_up_pow2(N)) : group;
+}
+} // namespace
+
 status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
     using namespace data_type;
 
@@ -669,15 +677,15 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
             ": k groups must be at least %d (src %d, wei %d)",
             min_k_group, src_groups[1], wei_groups[1]);
     // It also gives wrong results for weights groups along n of 2 to 8.
+    const int wei_ugroup_n = ukernel_wei_group_n(wei_groups[2], N());
     VDISPATCH_MATMUL(IMPLICATION(int_late_scales,
-                             wei_groups[2] <= 1 || wei_groups[2] >= N()
-                                     || wei_groups[2] >= 16),
+                             wei_ugroup_n <= 1 || wei_ugroup_n >= 16),
             VERBOSE_UNSUPPORTED_SCALES_CFG
             ": with integer src, wei n group (%d) must be 1 or at least 16",
             wei_groups[2]);
-    // Microkernel tiles are powers of two, and a group along their m or n
-    // dimension must divide them or be a multiple of them. The tile is
-    // selected after this check, so only powers of two are safe.
+    // The m and n tiles of the microkernels selected here are powers of two,
+    // and a group along them must divide them or be a multiple of them. The
+    // tile is selected after this check, so only powers of two are safe.
     const auto pow2_or_whole = [](int group, dim_t dim) {
         return group <= 1 || group >= dim || math::is_pow2(group);
     };
@@ -880,7 +888,7 @@ void init_ukernel_problem(const grouped_micro_gemm_t::pd_t &pd,
     }
 
     if (opts.scaleA || opts.offsetA) {
-        problem.aqGroupM = conf.wei_group_n;
+        problem.aqGroupM = ukernel_wei_group_n(conf.wei_group_n, pd.N());
         problem.aqGroupK = utils::rnd_up_pow2(conf.wei_group_k);
     }
 

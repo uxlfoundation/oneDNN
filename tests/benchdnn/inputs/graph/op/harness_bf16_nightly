@@ -59,7 +59,7 @@
 --reset --dt=bf16 --in-shapes=1:1 --case=op/f32/greaterequal.json
 
 # Quantization ops
---reset --case=op/bf16/dynamicdq_u4.json
+--reset --dt=0:u4+2:u4 --case=op/bf16/dynamicdq_s4.json
 
 # BatchNorm
 --reset --dt=bf16 --in-shapes=0:2x192 --case=op/f32/bnorm_fwd_d.json

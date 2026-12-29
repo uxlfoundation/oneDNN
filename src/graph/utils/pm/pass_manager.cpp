@@ -105,7 +105,8 @@ impl::status_t pass_manager_t::run_passes(graph_t &agraph, std::istream *fs,
             // if valid, use passes defined in the given json string
             for (auto &pass : passes) {
                 if (pass->get_enable()) {
-                    auto &new_pass = get_pass_ptr(pass->get_pass_name());
+                    auto new_pass = get_pass_ptr(pass->get_pass_name());
+                    if (!new_pass) continue;
                     if (typeid(new_pass) == typeid(pass)) {
                         new_pass->set_priority(pass->get_priority());
                         new_passes.push_back(new_pass);

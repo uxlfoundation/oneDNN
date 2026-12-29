@@ -57,9 +57,11 @@ public:
     // will be executed before passes with low priority
     void sort_passes();
 
-    pass_base_ptr &get_pass_ptr(const std::string &pass_name) {
+    // Returns the pass registered under the given name, or an empty pointer
+    // if there is no such pass.
+    pass_base_ptr get_pass_ptr(const std::string &pass_name) const {
         auto it = passes_map_.find(pass_name);
-        assert(it != passes_map_.end() && "pass not exists!");
+        if (it == passes_map_.end()) return nullptr;
         return it->second;
     }
 
@@ -91,8 +93,8 @@ public:
         return pass_registry_.get_passes();
     }
 
-    // get pass by pass_name
-    pass_base_ptr &get_pass_ptr(const std::string &pass_name) {
+    // get pass by pass_name, empty if the name is not registered
+    pass_base_ptr get_pass_ptr(const std::string &pass_name) const {
         return pass_registry_.get_pass_ptr(pass_name);
     }
     // print all passes info to json,  e.g. pass name, pass enabled,

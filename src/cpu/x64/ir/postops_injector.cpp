@@ -124,7 +124,7 @@ std::vector<vreg_t> preload_inject_postops_rhs(
         const vreg_t ptr = ir.new_gpr();
         ir.load(ptr, args, (dim_t)(i * sizeof(const void *)));
         rhs[i] = ir.new_vec(data_type::f32);
-        ir.vload_bcast(rhs[i], ptr, 0, dts[i]);
+        ir.vload_bcast(rhs[i], ptr, 0, dts[i], 1, 1);
     }
     return rhs;
 }

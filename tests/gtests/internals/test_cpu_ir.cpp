@@ -934,7 +934,7 @@ TEST(AllocatorTests, SpillsMasksOnAvx2) {
         ir.vstore(ptr, 32 * r, v[r], data_type::f32);
 
     const vreg_t x = ir.new_vec(data_type::f32);
-    ir.vload_masked(x, ptr, 0, mask, data_type::f32);
+    ir.vload_masked(x, ptr, 0, mask, data_type::f32, 1);
     ir.vstore(ptr, 0, x, data_type::f32);
 
     reg_pools_t pools = make_reg_config(avx2, /*param_reg=*/0,
@@ -962,8 +962,8 @@ TEST(AllocatorTests, NeverSpillsAvx512Masks) {
     ir.set_mask_imm(m1, 5);
 
     const vreg_t x = ir.new_vec(data_type::f32);
-    ir.vload_masked(x, ptr, 0, m1, data_type::f32);
-    ir.vload_masked(x, ptr, 0, m0, data_type::f32);
+    ir.vload_masked(x, ptr, 0, m1, data_type::f32, 1);
+    ir.vload_masked(x, ptr, 0, m0, data_type::f32, 1);
     ir.vstore(ptr, 0, x, data_type::f32);
 
     reg_pools_t pools = make_reg_config(avx512_core, /*param_reg=*/0,
@@ -1216,9 +1216,9 @@ TEST(IntegrationTests, MaskedAccessCoversActiveElementsOnly) {
     ir.set_mask_imm(mask, tail);
 
     const vreg_t a = ir.new_vec(data_type::f32);
-    ir.vload_masked(a, a_ptr, 0, mask, data_type::f32);
+    ir.vload_masked(a, a_ptr, 0, mask, data_type::f32, 1);
     const vreg_t b = ir.new_vec(data_type::f32);
-    ir.vload_masked(b, b_ptr, 0, mask, data_type::f32);
+    ir.vload_masked(b, b_ptr, 0, mask, data_type::f32, 1);
 
     // Reduce first. An inactive element has to read as zero, or the values
     // past `tail` would land in the dot product.
@@ -1872,7 +1872,7 @@ TEST(DumpTests, KernelDumpShowsAllocation) {
     ir.load_param(step, 8);
     ir.set_mask_imm(mask, 3);
     const int begin = ir.loop_begin_imm(cnt, 2);
-    ir.vload_masked(x, ptr, 0, mask, f32);
+    ir.vload_masked(x, ptr, 0, mask, f32, 1);
     ir.add_reg(ptr, step);
     ir.loop_end(cnt, begin);
 

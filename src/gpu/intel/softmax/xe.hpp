@@ -305,6 +305,10 @@ struct xe_bwd_t : public primitive_t {
             } else {
                 group_size = subgroup_size;
             }
+            const size_t max_lws = intel_engine->device_info()->max_wg_size(
+                    /*grf_per_thread=*/128, subgroup_size);
+            VDISPATCH_SOFTMAX(group_size <= max_lws,
+                    "unsupported group_size, %zu <= %zu", group_size, max_lws);
             lws[0] = group_size;
             gws[0] = utils::array_product(
                              &diff_src_md(0)->padded_dims[0], ndims() - 1)

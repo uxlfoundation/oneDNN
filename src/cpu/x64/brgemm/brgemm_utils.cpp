@@ -625,6 +625,36 @@ status_t brgemm_blocking_tmm(brgemm_desc_t *brg) {
         // or dimensions with tails
         const bool weak_ldb = brg->ld_block < 8 || brg->ldb_tail > 0;
         const bool weak_bdb = brg->bd_block < 8 || brg->bdb_tail > 0;
+        // When try_2x2_decomposition picks an exact divisor of BD in [8, 10]
+        // (for example bd_block=8 for BD=136), 2x2 runs nearly twice as many
+        // M tiles as full 16-row tiles. Switching to 1x2 with bd_block=16 cuts
+        // A loads and TMULs and is faster when the B panel fits in L1.
+        const bool load_nt_B
+                = (brg->brgattr.hint_load_nt_B != brgemm_hint_nt_undef)
+                ? (brg->brgattr.hint_load_nt_B == brgemm_hint_nt_true)
+                : brg->load_nt_B;
+        const dim_t b_panel_n
+                = (brg->innermost_loop == brgemm_bd_loop_innermost)
+                ? nstl::min<dim_t>(LD, 32)
+                : LD;
+        const size_t b_row_bytes = b_panel_n > 0
+                ? static_cast<size_t>(b_panel_n)
+                        * static_cast<size_t>(brg->typesize_B)
+                : 0;
+        const size_t max_bs
+                = static_cast<size_t>(nstl::max<dim_t>(1, brg->brgattr.max_bs));
+        const bool b_panel_fits_l1 = !load_nt_B && b_row_bytes > 0
+                && brg->reduce_dim > 0
+                && static_cast<size_t>(brg->reduce_dim) <= L1 / b_row_bytes
+                && max_bs <= (L1 / b_row_bytes)
+                                / static_cast<size_t>(brg->reduce_dim);
+        const bool has_blk_hints = brg->brgattr.hint_bd_block != 0
+                || brg->brgattr.hint_bd_block2 != 0
+                || brg->brgattr.hint_ld_block != 0
+                || brg->brgattr.hint_ld_block2 != 0;
+        const bool narrow_bdb_with_l1_b = brg->bd_block <= 10 && LD > 16
+                && brg->brgattr.bd_mask_level == 0 && !has_blk_hints
+                && b_panel_fits_l1;
         const bool ldb_tail_only = ldb_tail_16 && !bdb_block_tail;
         const bool bdb_tail_only = bdb_block_tail && !ldb_tail_16;
         if (ldb_tail_only && LD > 64 && brg->ld_block < 8) {
@@ -643,7 +673,8 @@ status_t brgemm_blocking_tmm(brgemm_desc_t *brg) {
                     nstl::min<dim_t>(ldb_tail_16 ? ((brg->ldb > 4) ? 3 : 4) : 5,
                             div_up(LD, 16)));
             recalc_blocking(brg, 0, 0, 1, ld_block2);
-        } else if (bdb_tail_only && weak_bdb && BD > 64) {
+        } else if (bdb_tail_only && (weak_bdb || narrow_bdb_with_l1_b)
+                && BD > 64) {
             recalc_blocking(brg, 16, 16, 1, 2);
         } else if (bdb_tail_only && weak_bdb && BD_R16 == 64) {
             recalc_blocking(brg, 16, 16, 4, 1);
@@ -694,6 +725,23 @@ status_t brgemm_blocking_tmm(brgemm_desc_t *brg) {
                                         : brg->bd_block2,
             brg->brgattr.hint_ld_block2 ? brg->brgattr.hint_ld_block2
                                         : brg->ld_block2);
+
+    // Validate hinted blocking against the AMX tile budget without calling
+    // get_num_A_tiles()/get_num_B_tiles(), which assert on out-of-budget inputs.
+    const int num_c_tiles = brg->get_num_C_tiles();
+    const int req_a_tiles = (brg->bdb_tail && brg->bdb > 1) ? 2 : 1;
+    const int req_b_tiles = (brg->ldb_tail && brg->ldb > 1) ? 2 : 1;
+    const int max_a_tiles = brgemm_desc_t::AMX_TILES_NUM - num_c_tiles - 1;
+    const int num_a_tiles = nstl::min(brg->get_bd_block2(), max_a_tiles);
+    const int max_b_tiles
+            = brgemm_desc_t::AMX_TILES_NUM - num_c_tiles - num_a_tiles;
+    const int num_b_tiles = nstl::min(brg->get_ld_block2(), max_b_tiles);
+    if (brg->get_bd_block2() >= 6 || num_c_tiles >= 6
+            || num_a_tiles < req_a_tiles || num_b_tiles < req_b_tiles
+            || num_c_tiles + num_a_tiles + num_b_tiles
+                    > brgemm_desc_t::AMX_TILES_NUM) {
+        return status::unimplemented;
+    }
 
     if (brg->brgattr.hint_load_nt_A != brgemm_hint_nt_undef)
         brg->load_nt_A = (brg->brgattr.hint_load_nt_A == brgemm_hint_nt_true);

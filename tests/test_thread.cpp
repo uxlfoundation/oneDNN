@@ -319,6 +319,7 @@ public:
     bool get_in_parallel() const override { return false; }
     uint64_t get_flags() const override { return ASYNCHRONOUS; }
     void parallel_for(int n, const std::function<void(int, int)> &fn) override {
+        if (n <= 0) return;
 
         // Start a new profiling event unless one is already pending since the
         // last get_event() call. Subsequent dispatches join the pending event
@@ -336,9 +337,14 @@ public:
         // If we are using oneDNN with async support, we need to schedule the
         // parallel loop using the done_event_. This allows us to return
         // immediately and not block the caller thread.
-        auto parallelize = [this, n, fn, event](tsl::Chain) {
+        // Cap num_workers at n (matching XLA's OneDnnThreadPool) to avoid
+        // Worker::Parallelize packing work into ceil(n / 8) partitions when
+        // num_workers > num_work_items.
+        const size_t num_workers = std::min<size_t>(
+                static_cast<size_t>(n), thread_pool_->NumThreads());
+        auto parallelize = [this, n, num_workers, fn, event](tsl::Chain) {
             return xla::cpu::Worker::Parallelize(thread_pool_.get(),
-                    thread_pool_->NumThreads(), n, [fn, n, event](size_t i) {
+                    num_workers, n, [fn, n, event](size_t i) {
                 event->stamp_start(
                         std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now()

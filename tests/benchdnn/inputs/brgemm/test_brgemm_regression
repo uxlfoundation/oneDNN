@@ -49,3 +49,11 @@
 # GEMV with strided output. The plain case exercises the LDC path, while the
 # sum post-op checks LDD.
 --reset --ld=4:1:2 --attr-post-ops=,sum 33x4:4x1
+
+# AMX narrow-BD 1x2 rewrite with L1-resident B and blocking hints must stay within 8 tiles (and reject 6+ C-tile hints cleanly)
+--reset --dt=bf16:bf16:f32,u8:s8:s32
+--brgemm-attr=use_uker:1+hint_load_nt_B:1,use_uker:1+hint_load_nt_B:1+hint_bd_block2:2
+136x256:256x32 414x256:256x64
+--reset --dt=bf16:bf16:f32
+--brgemm-attr=use_uker:1+hint_bd_block2:3+hint_ld_block2:2
+128x256:256x32

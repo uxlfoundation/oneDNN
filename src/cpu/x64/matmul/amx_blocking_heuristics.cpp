@@ -129,14 +129,16 @@ bool matmul_amx_blocking_params_macro_t::is_supported(
             bm_conf_utils.check_b_layout_blocked_by_n(bgmmc.wei_tag),
             bm_conf_utils.check_b_layout_blocked_32_by_n(bgmmc.wei_tag));
 
-    // fp8 x fp8 blocking is tuned for ACE only; fp8 weights also go through
-    // the xf16 up-convert path.
+    // Native fp8 x fp8 macro blocking is supported on ACE and avx10_2_amx_2;
+    // fp8 weights also go through the xf16 up-convert path.
+    const bool is_native_amx_f8
+            = is_superset(bgmmc.isa, avx10_2_amx_2) && bm_conf_utils.is_f8();
     bool a_fp8_ok
             = IMPLICATION(one_of(bgmmc.orig_src_dt, dnnl_f8_e4m3, dnnl_f8_e5m2),
-                    bgmmc.is_ace);
+                    bgmmc.is_ace || is_native_amx_f8);
     bool b_fp8_ok
             = IMPLICATION(one_of(bgmmc.orig_wei_dt, dnnl_f8_e4m3, dnnl_f8_e5m2),
-                    bgmmc.is_ace || bgmmc.is_xf16_fp8);
+                    bgmmc.is_ace || is_native_amx_f8 || bgmmc.is_xf16_fp8);
 
     return bgmmc.orig_src_dt == bgmmc.src_dt
             && (bgmmc.orig_wei_dt == bgmmc.wei_dt || bgmmc.is_xf16_fp8)
@@ -207,8 +209,13 @@ bool matmul_amx_blocking_params_macro_t::maybe_small_dims_heuristics(
         best_blocking.need_buf_c_ = false;
         best_blocking.need_buf_a_ = best_blocking.use_buffer_a;
 
-        // extendable_k requires A to be contiguous along K (LDA == K).
-        best_blocking.extendable_k_ = bgmmc.K % best_blocking.wei_k_blk != 0
+        // extendable_k requires A to be contiguous along K (LDA == K) and
+        // copy_B to zero-pad K tails (disabled for per-K quantization).
+        const bool can_pad_b_k = !bgmmc.is_wei_zp_per_k
+                && !bgmmc.is_wei_scale_per_k && !bgmmc.is_src_zp_per_k
+                && !bgmmc.is_src_scale_per_k;
+        best_blocking.extendable_k_ = can_pad_b_k
+                && bgmmc.K % best_blocking.wei_k_blk != 0
                 && !best_blocking.skip_extendable_k()
                 && best_blocking.get_actual_lda() == bgmmc.K;
 
@@ -250,7 +257,7 @@ bool matmul_amx_blocking_params_macro_t::maybe_small_dims_heuristics(
         if (bgmmc.use_buffer_b) {
             const size_t brg_b_size = best_blocking.n_decomposition * bgmmc.K;
             const size_t brg_a_size = best_blocking.M * bgmmc.K;
-            if (brg_a_size > L2_threshold()) { return false; }
+            if (brg_a_size >= L2_threshold()) { return false; }
             best_blocking.k_chunk_size_
                     = div_up(2 * brg_b_size, L2_threshold() - brg_a_size);
             best_blocking.K_blk = rnd_up(
@@ -276,6 +283,11 @@ bool matmul_amx_blocking_params_macro_t::maybe_small_dims_heuristics(
                 1, static_cast<int>(div_up(bgmmc.M, m_per_core)), 1, 1);
         best_blocking.set_tmul_sizes();
         best_blocking.set_decomposition();
+
+        const dim_t m_per_core_actual
+                = rnd_up(m_per_core, best_blocking.m_decomposition);
+        best_blocking.set_core_divs(
+                1, static_cast<int>(div_up(bgmmc.M, m_per_core_actual)), 1, 1);
 
         if (best_blocking.nthr_m_
                 < core_utilization_threshold * best_blocking.nthr) {
@@ -368,9 +380,31 @@ bool matmul_amx_blocking_params_macro_t::find_best_blocking(
 
     best_blocking = matmul_amx_blocking_params_macro_t(bgmmc);
 
+    // macro_t never copies A into a zero-padded buffer. Fall back to micro_t
+    // when K cannot be tiled safely without buffer_a: either K is not a
+    // multiple of required_k_granularity without extendable_k/fused_copy_a, or
+    // A has a padded row stride (LDA != K) with a non-wei_k_blk K tail that
+    // requires extending K.
+    auto invalid_a_k_tail = [&]() {
+        if (best_blocking.need_buf_a_ || best_blocking.use_fused_copy_a_)
+            return false;
+        if (!best_blocking.extendable_k_
+                && bgmmc.K % best_blocking.required_k_granularity != 0)
+            return true;
+        return best_blocking.get_actual_lda() != bgmmc.K
+                && bgmmc.K % best_blocking.wei_k_blk != 0
+                && !best_blocking.skip_extendable_k();
+    };
+
     matmul_amx_blocking_params_macro_t current_blocking(bgmmc);
 
-    if (maybe_small_dims_heuristics(bgmmc, best_blocking)) { return true; }
+    if (maybe_small_dims_heuristics(bgmmc, best_blocking)) {
+        if (invalid_a_k_tail()) {
+            best_blocking.efficiency_score_ = 0.0f;
+            return false;
+        }
+        return true;
+    }
 
     for (int nthr_to_check = bgmmc.nthr; nthr_to_check > 0; nthr_to_check--) {
         current_blocking.nthr_ = nthr_to_check;
@@ -415,6 +449,84 @@ bool matmul_amx_blocking_params_macro_t::find_best_blocking(
         if (current_blocking.set_blocking_parameters(true, true)
                 && current_blocking > best_blocking) {
             best_blocking = current_blocking;
+        }
+    }
+
+    if (invalid_a_k_tail()) {
+        best_blocking.efficiency_score_ = 0.0f;
+        return false;
+    }
+
+    // For single-K-block cases where A, B, C, and D fit in L1, widen the outer
+    // block up to 64 rows (horizontal) or 64 columns (vertical) to cut brgemm
+    // call count without overflowing L1 or changing how work splits across
+    // threads. Applied after candidate selection so it does not skew the strip
+    // model.
+    if (best_blocking.efficiency_score_ > 0.0f && !best_blocking.is_ace
+            && best_blocking.k_blk_ == best_blocking.K
+            && best_blocking.nthr_k_ == 1) {
+        const size_t c_l1 = static_cast<size_t>(best_blocking.m_decomposition)
+                * best_blocking.n_decomposition * best_blocking.acc_dt_sz;
+        const size_t d_post = static_cast<size_t>(best_blocking.m_decomposition)
+                * rnd_up(best_blocking.n_decomposition * best_blocking.c_dt_sz,
+                        64);
+        if (best_blocking.is_horizontal && !best_blocking.is_b_nt_
+                && best_blocking.m_blk_ == best_blocking.m_decomposition) {
+            dim_t new_m_blk = 0;
+            if (best_blocking.m_decomposition == 32
+                    && best_blocking.m_per_thread >= 64) {
+                new_m_blk = 64;
+            } else if (best_blocking.nthr_m_ == 1
+                    && best_blocking.m_per_thread
+                            > best_blocking.m_decomposition
+                    && best_blocking.m_per_thread <= 64) {
+                new_m_blk = best_blocking.m_per_thread;
+            }
+            const size_t a_l1 = static_cast<size_t>(best_blocking.k_blk_)
+                    * best_blocking.m_decomposition * best_blocking.gemm_dt_sz;
+            const size_t b_l1 = static_cast<size_t>(rnd_up(best_blocking.k_blk_,
+                                        best_blocking.wei_k_blk))
+                    * rnd_up(
+                            best_blocking.n_blk_, best_blocking.n_decomposition)
+                    * best_blocking.gemm_dt_sz;
+            if (new_m_blk > 0
+                    && (best_blocking.nthr_m_ == 1
+                            || rnd_up(best_blocking.m_per_thread, new_m_blk)
+                                    == rnd_up(best_blocking.m_per_thread,
+                                            best_blocking.m_decomposition))
+                    && a_l1 + b_l1 + 2 * c_l1 + d_post <= L1_threshold()) {
+                best_blocking.m_blk_ = new_m_blk;
+                best_blocking.m_chunk_size_
+                        = div_up(best_blocking.m_per_thread, new_m_blk);
+                best_blocking.m_chunk_elems_ = nstl::min(
+                        best_blocking.m_per_thread,
+                        best_blocking.m_blk_ * best_blocking.m_chunk_size_);
+                best_blocking.need_prefetch_a_
+                        = (best_blocking.m_per_thread / best_blocking.m_blk_)
+                        >= 2;
+            }
+        } else if (!best_blocking.is_horizontal && best_blocking.nthr_n_ == 1
+                && best_blocking.n_blk_ == best_blocking.n_decomposition
+                && best_blocking.n_per_thread > best_blocking.n_blk_
+                && best_blocking.n_per_thread
+                        <= 2 * best_blocking.n_decomposition
+                && (best_blocking.n_per_thread == best_blocking.N
+                        || best_blocking.n_per_thread % best_blocking.wei_n_blk
+                                == 0)) {
+            const size_t a_l1 = static_cast<size_t>(best_blocking.k_blk_)
+                    * best_blocking.m_blk_ * best_blocking.gemm_dt_sz;
+            const size_t b_l1 = static_cast<size_t>(rnd_up(best_blocking.k_blk_,
+                                        best_blocking.wei_k_blk))
+                    * rnd_up(best_blocking.n_per_thread,
+                            best_blocking.n_decomposition)
+                    * best_blocking.gemm_dt_sz;
+            if (a_l1 + b_l1 + 2 * c_l1 + d_post <= L1_threshold()) {
+                best_blocking.n_blk_ = best_blocking.n_per_thread;
+                best_blocking.n_chunk_size_ = 1;
+                best_blocking.n_chunk_elems_ = best_blocking.n_per_thread;
+                best_blocking.need_prefetch_b_ = false;
+                best_blocking.is_a_nt_ = false;
+            }
         }
     }
     return true;
@@ -1266,10 +1378,29 @@ bool matmul_amx_blocking_params_macro_t::set_blocking_parameters(
         n_chunk_size_ = 1;
         m_blk_ = m_decomposition;
         m_chunk_size_ = div_up(m_per_thread, m_blk_);
+
+        // Each M block in a horizontal chunk reads the same B panel
+        // (b_k_elems x n_blk_). When that panel fits in L1 alongside A, C, and
+        // D, load B into L1 (T0) instead of bypassing L1 (NT) so later M blocks
+        // reuse B from L1.
+        const dim_t b_k_elems
+                = nstl::min(rnd_up(k_blk_, wei_k_blk) * k_chunk_size_,
+                        rnd_up(K, wei_k_blk));
+        const size_t b_l1_final = static_cast<size_t>(b_k_elems)
+                * rnd_up(n_blk_, n_decomposition) * gemm_dt_sz;
+        const bool b_fits_l1 = m_chunk_size_ >= 2
+                && a_l1_final + b_l1_final + 2 * c_l1 + d_post
+                        <= L1_threshold();
+        if (b_fits_l1) is_b_nt_ = false;
+
         need_prefetch_a_ = (m_per_thread / m_blk_) >= 2;
         need_prefetch_b_ = false;
+        // Both fused_copy_a and extendable_k rely on copy_B zero-padding K
+        // tails to wei_k_blk, which is disabled for per-K quantization.
+        const bool can_pad_b_k = !is_wei_zp_per_k && !is_wei_scale_per_k
+                && !is_src_zp_per_k && !is_src_scale_per_k;
         // use fused copy A if A is unaligned and reused at least 2 times and not completely write bound.
-        use_fused_copy_a_ = (K % wei_k_blk != 0)
+        use_fused_copy_a_ = can_pad_b_k && (K % wei_k_blk != 0)
                 && (n_blk_ >= n_decomposition * 3)
                 && ((size_t)k_blk_ >= (64 / gemm_dt_sz) * 4);
 
@@ -1278,8 +1409,9 @@ bool matmul_amx_blocking_params_macro_t::set_blocking_parameters(
         // contiguous along K (leading dimension equal to K). A padded LDA
         // would make the kernel stride rows by the padded value while reading
         // the extended K, corrupting the result.
-        extendable_k_ = K % wei_k_blk != 0 && !skip_extendable_k()
-                && !use_fused_copy_a_ && get_actual_lda() == K;
+        extendable_k_ = can_pad_b_k && K % wei_k_blk != 0
+                && !skip_extendable_k() && !use_fused_copy_a_
+                && get_actual_lda() == K;
 
     } else {
         is_a_nt_ = true;
@@ -1304,6 +1436,20 @@ bool matmul_amx_blocking_params_macro_t::set_blocking_parameters(
             is_b_nt_ = b_l1 > platform::get_per_core_cache_size(1);
         }
 
+        // When vertical splits K into multiple chunks that together cover all
+        // of K and the full B panel still fits in L1, merge them into one K
+        // block to avoid reading and writing partial C between K chunks.
+        if (!is_ace && nthr_k_ == 1 && best_k_v >= 2
+                && best_k_v >= div_up(K, k_blk_v)
+                && (K % wei_k_blk == 0 || get_actual_lda() == K)) {
+            const size_t b_l1_merged = static_cast<size_t>(rnd_up(K, wei_k_blk))
+                    * n_decomposition * gemm_dt_sz;
+            if (b_l1_merged <= L1_threshold()) {
+                k_blk_v = K;
+                best_k_v = 1;
+            }
+        }
+
         k_blk_ = k_blk_v;
         k_chunk_size_ = best_k_v;
         n_blk_ = n_decomposition;
@@ -1314,9 +1460,12 @@ bool matmul_amx_blocking_params_macro_t::set_blocking_parameters(
         need_prefetch_b_ = ((n_per_thread / n_blk_) >= 2) && !use_buffer_b;
         use_fused_copy_a_ = false;
 
-        // extendable_k requires A to be contiguous along K.
-        extendable_k_ = K % wei_k_blk != 0 && !skip_extendable_k()
-                && get_actual_lda() == K;
+        // extendable_k requires A to be contiguous along K and copy_B to
+        // zero-pad K tails (disabled for per-K quantization).
+        const bool can_pad_b_k = !is_wei_zp_per_k && !is_wei_scale_per_k
+                && !is_src_zp_per_k && !is_src_scale_per_k;
+        extendable_k_ = can_pad_b_k && K % wei_k_blk != 0
+                && !skip_extendable_k() && get_actual_lda() == K;
     }
 
     brgemm_batch_size_ = 1;
@@ -1561,7 +1710,9 @@ void matmul_amx_blocking_params_micro_t::set_blocking_parameters(int nthr_k,
         // TODO: review extendable_k_ condition to cover more cases
         extendable_k_ = (K % wei_k_blk != 0) && (brgemm_k_elems > wei_k_blk)
                 && wei_zp_type == none && !apply_scales_in_buffer_b
-                && !use_buffer_a && !packed_sparse_weights && current_lda_ == K;
+                && !is_wei_zp_per_k && !is_wei_scale_per_k && !is_src_zp_per_k
+                && !is_src_scale_per_k && !use_buffer_a
+                && !packed_sparse_weights && current_lda_ == K;
 
         if (extendable_k_) {
             if (brgemm_k_elems >= K) {

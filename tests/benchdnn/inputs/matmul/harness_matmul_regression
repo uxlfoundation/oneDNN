@@ -112,3 +112,11 @@
 # weights zero points varying over batch were applied from the first batch only
 # TODO: CPU is unimplemented. Enable once support is added.
 # --reset --dt=f16:u8:f32 --attr-zero-points=wei:per_tensor:s32:64x1 2x16x64:2x64x32_n"wei_zp_batch_vector"
+# AMX macro_t K_blk must divide per-K scale group size, and per-K scales cannot use narrow bf16/f16 dst as C buffer.
+--reset --impl=brg --dt=s8:s8:f32,f8_e4m3:f8_e4m3:f32 --attr-scales=wei:per_ocic:f32:1024x1 1024x2048:2048x1024_n"amx_macro_per_k_divisor"
+--reset --impl=brg --dt=f8_e4m3:f8_e5m2:bf16 --attr-scales=wei:per_ocic:f32:96x1 --attr-acc-mode=relaxed 197x768:768x768_n"amx_fp8_per_k_relaxed_acc"
+# AMX macro_t with padded A row stride (LDA != K) and unaligned K must not read padding past K.
+--reset --impl=brg --dt=bf16:bf16:f32,s8:s8:f32,f8_e4m3:f8_e4m3:f32 --strides=1030x1:: 64x1025:1025x128_n"amx_padded_a_unaligned_k"
+--reset --impl=brg --dt=bf16:bf16:f32,s8:s8:f32,f8_e4m3:f8_e4m3:f32 --strides=1024x1:: 200x37:37x48_n"amx_padded_a_small_unaligned_k"
+--reset --impl=brg --dt=f8_e4m3:f8_e4m3:f32 --wtag=ab --strides=320x1:: --attr-scales=wei:per_ocic:f32:96x1 128x288:288x128_n"amx_fp8_per_k_padded_a"
+--reset --impl=brg --dt=f8_e4m3:f8_e4m3:f8_e4m3 --wtag=ba 32x49152:49152x64_n"amx_fp8_small_m_l2_boundary"

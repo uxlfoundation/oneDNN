@@ -33,6 +33,10 @@
     VCONDCHECK(primitive, create, check, primitive, (cond), \
             status::invalid_arguments, __VA_ARGS__)
 
+#define VCHECK_ATTR_UNIMPL(cond, ...) \
+    VCONDCHECK(primitive, create, check, primitive, (cond), \
+            status::unimplemented, __VA_ARGS__)
+
 namespace dnnl {
 namespace impl {
 
@@ -532,7 +536,8 @@ struct dnnl_post_ops {
     }
 
     dnnl::impl::status_t validate_binary(dnnl::impl::engine_kind_t engine_kind,
-            const dnnl::impl::memory_desc_t *dst_desc) const;
+            const dnnl::impl::memory_desc_t *dst_desc,
+            bool allow_ternary = false) const;
 
     bool contain(dnnl::impl::primitive_kind_t kind, int index) const {
         return find(kind, index, index + 1) == index;

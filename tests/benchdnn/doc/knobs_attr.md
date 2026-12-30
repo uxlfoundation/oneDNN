@@ -344,9 +344,9 @@ details.
 - `sub`
 - `select`
 
-For the `select` algorithm, the operation also requires a third conditional
-tensor to be specified. A different format is thus used for providing the
-arguments for both the tensors:
+The `select` post-op is supported only by matmul primitives. The `select`
+algorithm also requires a third, conditional tensor, so its two tensor arguments
+use a different format:
 
 ```
 --attr-post-ops=select:DT[.S1_MASK_INPUT[.S1_TAG[.S1_STRIDES]]][:S2_MASK_INPUT[.S2_TAG[.S2_STRIDES]]]

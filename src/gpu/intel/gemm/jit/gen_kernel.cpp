@@ -291,9 +291,15 @@ void gen_desc_t::prepare(
             block_2d_a |= (*c == kcatalog::ReqBlock2DA);
             block_2d_b |= (*c == kcatalog::ReqBlock2DB);
         }
-        if (block_2d_a && st.legalAAlignment(problem, 16))
+        // Override types are FP-converted: check the external types.
+        GEMMProblem check = problem;
+        if (check.Ta.isFP() && check.Ta_ext.bits() < check.Ta.bits())
+            check.Ta = check.Ta_ext;
+        if (check.Tb.isFP() && check.Tb_ext.bits() < check.Tb.bits())
+            check.Tb = check.Tb_ext;
+        if (block_2d_a && st.legalAAlignment(check, 16))
             problem.A.setAlignment(nstl::max<int>(problem.A.alignment, 16));
-        if (block_2d_b && st.legalBAlignment(problem, 16))
+        if (block_2d_b && st.legalBAlignment(check, 16))
             problem.B.setAlignment(nstl::max<int>(problem.B.alignment, 16));
     }
 

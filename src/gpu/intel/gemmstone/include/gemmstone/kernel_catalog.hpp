@@ -89,7 +89,7 @@ enum RestrictionTags : char {
     ReqCustom1 = 'D',        ReqNoCustom1 = 'd',
     ReqXe2Block2D = 'G',     ReqNoXe2Block2D = 'g',
     ReqScale2D = 'K',        ReqNoScale2D = 'k',
-    ReqScaleBDPAS = 'U',     ReqNoScaleBDPAS = 'u',
+    ReqBDPAS = 'U',          ReqNoBDPAS = 'u',
 };
 
 enum HWTags : char {

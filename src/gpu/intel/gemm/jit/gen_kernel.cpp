@@ -312,8 +312,9 @@ void gen_desc_t::prepare(
         st.namedBarriers[1] = 0;
     }
 
-    // Always use variable beta for global k-parallel kernels.
-    if (st.kParallel && !st.fuseBeta) problem.beta = Scalar();
+    // Unfused global k-parallelism needs variable beta, unless beta is 1.
+    if (st.kParallel && !st.fuseBeta && !problem.beta1())
+        problem.beta = Scalar();
 
     st.relaxedAccumulation |= relaxed_acc_;
     st.systolicAvailable &= !disable_systolic_;
@@ -362,8 +363,10 @@ GEMMStrategy gen_desc_t::resolve_row_strategy(const kcatalog::Entry &entry,
 
     // Probe k0; decisions only shrink, so one correction is stable.
     auto probe = resolve_launch(st, entry, tags, eval_params);
-    if (probe.variable_beta) problem_.beta = Scalar();
     set_decisions(st, launch_decisions(probe.strategy, k_, probe.aux));
+    // Unfused global k-parallel rows always use variable beta.
+    if (probe.variable_beta || (st.kParallel && !st.fuseBeta))
+        problem_.beta = Scalar();
     return st;
 }
 
@@ -463,7 +466,8 @@ status_t gen_desc_t::finalize(
                 if (strategy_.kParallelVariable)
                     strategy_.cWalkOrder = WalkOrder::SimpleLinear;
                 else if (strategy_.kParallel
-                        && (strategy_.fuseBeta || strategy_.fusePostOps)) {
+                        && (strategy_.fuseBeta || strategy_.fusePostOps
+                                || problem_.beta1())) {
                     strategy_.persistent = false;
                     strategy_.cWalkOrder = WalkOrder::SimpleLinear;
                 } else {

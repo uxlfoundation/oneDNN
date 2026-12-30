@@ -221,16 +221,16 @@ status_t brgemm_t::execute(const void *A_ptr, const void *B_ptr,
     }
 
     if (get_verbose(verbose_t::exec_profile, component_t::ukernel)) {
-        double start_ms = get_msec();
+        const verbose_timer_t timer;
         brgemm_kernel_execute(brgemm_kernel_, batch_size, A_ptr, B_ptr,
                 v_batch_element, C_ptr, scratchpad_ptr,
                 /* dynamic_values = */ nullptr);
-        double duration_ms = get_msec() - start_ms;
+        const double duration_ms = timer.elapsed_ms();
 
         stringstream_t ss;
         ss << "cpu,brgemm,,undef," << verbose_info_;
-        VPROF(start_ms, ukernel, exec, VERBOSE_profile, ss.str().c_str(),
-                duration_ms);
+        VPROF(timer.start_stamp_ms(), ukernel, exec, VERBOSE_profile,
+                ss.str().c_str(), duration_ms);
     } else {
         brgemm_kernel_execute(brgemm_kernel_, batch_size, A_ptr, B_ptr,
                 v_batch_element, C_ptr, scratchpad_ptr,
@@ -300,17 +300,17 @@ status_t brgemm_t::execute(const void *A_ptr, const void *B_ptr,
     }
 
     if (get_verbose(verbose_t::exec_profile, component_t::ukernel)) {
-        double start_ms = get_msec();
+        const verbose_timer_t timer;
         brgemm_kernel_execute_postops(brgemm_kernel_, batch_size, A_ptr, B_ptr,
                 v_batch_element, const_cast<void *>(C_ptr), D_ptr,
                 post_ops_data, scratchpad_ptr,
                 /* dynamic_values = */ nullptr);
-        double duration_ms = get_msec() - start_ms;
+        const double duration_ms = timer.elapsed_ms();
 
         stringstream_t ss;
         ss << "cpu,brgemm,,undef," << verbose_info_;
-        VPROF(start_ms, ukernel, exec, VERBOSE_profile, ss.str().c_str(),
-                duration_ms);
+        VPROF(timer.start_stamp_ms(), ukernel, exec, VERBOSE_profile,
+                ss.str().c_str(), duration_ms);
     } else {
         brgemm_kernel_execute_postops(brgemm_kernel_, batch_size, A_ptr, B_ptr,
                 v_batch_element, const_cast<void *>(C_ptr), D_ptr,

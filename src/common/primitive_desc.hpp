@@ -490,10 +490,10 @@ struct primitive_desc_t {
         // of further nested primitives which may not hit the primitive cache.
         const bool force_create_from_blob = static_cast<bool>(cache_blob);
         if (get_verbose(verbose_t::debuginfo) >= 1) {
-            double start_ms = get_msec();
+            const verbose_timer_t timer;
             CHECK(create_primitive(
                     primitive, engine, cache_blob, force_create_from_blob));
-            double duration_ms = get_msec() - start_ms;
+            const double duration_ms = timer.elapsed_ms();
 
             // Since the primitive_hit has a higher fetching priority,
             // it shouldn't be overrided by a persistent_hit.
@@ -501,8 +501,8 @@ struct primitive_desc_t {
                 primitive.second = cache_state_t::persistent_hit;
             const char *str = cache_state2str(primitive.second);
 
-            VPROF(start_ms, primitive, create_nested, str, info(engine),
-                    duration_ms);
+            VPROF(timer.start_stamp_ms(), primitive, create_nested, str,
+                    info(engine), duration_ms);
         } else {
             CHECK(create_primitive(
                     primitive, engine, cache_blob, force_create_from_blob));

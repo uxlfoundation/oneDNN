@@ -203,12 +203,12 @@ status_t dnnl_graph_partition_compile(partition_t *partition,
 
     if (get_verbose(dnnl::impl::verbose_t::create_profile,
                 dnnl::impl::component_t::graph)) {
-        double start_ms = dnnl::impl::get_msec();
+        const dnnl::impl::verbose_timer_t timer;
         CHECK(partition->compile(cp, in, out, engine));
-        double duration_ms = dnnl::impl::get_msec() - start_ms;
+        const double duration_ms = timer.elapsed_ms();
 
         const char *cache_status = cache_state2str(cp.second);
-        VPROF(start_ms, graph, compile, cache_status,
+        VPROF(timer.start_stamp_ms(), graph, compile, cache_status,
                 compiled_partition->info(), duration_ms);
     } else {
         CHECK(partition->compile(cp, in, out, engine));
@@ -322,13 +322,13 @@ status_t dnnl_graph_compiled_partition_execute_v2(
                 dnnl::impl::component_t::graph)) {
         const bool block_on_wait = stream->is_syncable();
         if (block_on_wait) stream->wait();
-        double start_ms = dnnl::impl::get_msec();
+        const dnnl::impl::verbose_timer_t timer;
         CHECK(compiled_partition->execute(stream, ins, outs, scratchpad));
         if (block_on_wait) stream->wait();
-        double duration_ms = dnnl::impl::get_msec() - start_ms;
+        const double duration_ms = timer.elapsed_ms();
         auto info = compiled_partition->exec_info(scratchpad != nullptr);
-        VPROF(start_ms, graph, exec, VERBOSE_profile, info.c_str(),
-                duration_ms);
+        VPROF(timer.start_stamp_ms(), graph, exec, VERBOSE_profile,
+                info.c_str(), duration_ms);
     } else {
         CHECK(compiled_partition->execute(stream, ins, outs, scratchpad));
     }
@@ -375,7 +375,7 @@ status_t dnnl_graph_sycl_interop_compiled_partition_execute_v2(
                 dnnl::impl::component_t::graph)) {
         bool use_profiler = stream->is_verbose_profiler_enabled();
         if (!use_profiler) stream->wait();
-        double start_ms = dnnl::impl::get_msec();
+        const dnnl::impl::verbose_timer_t timer;
         if (deps != nullptr) {
             const auto &sycl_deps = *(const std::vector<::sycl::event> *)deps;
             CHECK(compiled_partition->execute_sycl(stream, ins, outs,
@@ -388,11 +388,11 @@ status_t dnnl_graph_sycl_interop_compiled_partition_execute_v2(
         auto info = compiled_partition->exec_info(scratchpad != nullptr);
         if (!use_profiler) {
             stream->wait();
-            double duration_ms = dnnl::impl::get_msec() - start_ms;
-            VPROF(start_ms, graph, exec, VERBOSE_profile, info.c_str(),
-                    duration_ms);
+            const double duration_ms = timer.elapsed_ms();
+            VPROF(timer.start_stamp_ms(), graph, exec, VERBOSE_profile,
+                    info.c_str(), duration_ms);
         } else {
-            CHECK(stream->run_verbose_profiler(info, start_ms,
+            CHECK(stream->run_verbose_profiler(info, timer.start_stamp_ms(),
                     static_cast<uint64_t>(dnnl::impl::component_t::graph)));
         }
     } else {
@@ -471,7 +471,7 @@ status_t dnnl_graph_ocl_interop_compiled_partition_execute_v2(
                 dnnl::impl::component_t::graph)) {
         bool use_profiler = stream->is_verbose_profiler_enabled();
         if (!use_profiler) stream->wait();
-        double start_ms = dnnl::impl::get_msec();
+        const dnnl::impl::verbose_timer_t timer;
         CHECK(compiled_partition->execute_ocl(
                 stream, ins, outs, scratchpad, wrapped_deps, ret_event));
         // Transfer ownership to caller.
@@ -479,11 +479,11 @@ status_t dnnl_graph_ocl_interop_compiled_partition_execute_v2(
         auto info = compiled_partition->exec_info(scratchpad != nullptr);
         if (!use_profiler) {
             stream->wait();
-            double duration_ms = dnnl::impl::get_msec() - start_ms;
-            VPROF(start_ms, graph, exec, VERBOSE_profile, info.c_str(),
-                    duration_ms);
+            const double duration_ms = timer.elapsed_ms();
+            VPROF(timer.start_stamp_ms(), graph, exec, VERBOSE_profile,
+                    info.c_str(), duration_ms);
         } else {
-            CHECK(stream->run_verbose_profiler(info, start_ms,
+            CHECK(stream->run_verbose_profiler(info, timer.start_stamp_ms(),
                     static_cast<uint64_t>(dnnl::impl::component_t::graph)));
         }
     } else {

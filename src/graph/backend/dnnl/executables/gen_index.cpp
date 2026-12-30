@@ -93,12 +93,12 @@ void genindex_executable_t::execute(const stream &stream,
                 dnnl::impl::component_t::graph)) {
         const bool block_on_wait = stream.get()->is_syncable();
         if (block_on_wait) stream.get()->wait();
-        double start_ms = dnnl::impl::get_msec();
+        const dnnl::impl::verbose_timer_t timer;
         execute_impl(stream, args);
         if (block_on_wait) stream.get()->wait();
-        double duration_ms = dnnl::impl::get_msec() - start_ms;
-        VPROF(start_ms, graph, exec, VERBOSE_profile, info_.c_str(),
-                duration_ms);
+        const double duration_ms = timer.elapsed_ms();
+        VPROF(timer.start_stamp_ms(), graph, exec, VERBOSE_profile,
+                info_.c_str(), duration_ms);
     } else {
         execute_impl(stream, args);
     }
@@ -125,7 +125,7 @@ std::optional<::sycl::event> genindex_executable_t::execute_sycl_impl(
     }
 #if (DNNL_GPU_RUNTIME != DNNL_RUNTIME_NONE) \
         && (DNNL_GPU_VENDOR == DNNL_VENDOR_INTEL)
-    double start_ms = dnnl::impl::get_msec();
+    const double start_ms = dnnl::impl::get_timestamp_msec();
     auto compute_stream
             = dnnl::impl::utils::downcast<gpu::intel::stream_t *>(stream.get());
     compute::range_t gws = {static_cast<size_t>(nelems_)};
@@ -163,12 +163,12 @@ std::optional<::sycl::event> genindex_executable_t::execute_sycl(
                 dnnl::impl::component_t::graph)) {
         if (!stream.get()->is_verbose_profiler_enabled()) {
             stream.get()->wait();
-            double start_ms = dnnl::impl::get_msec();
+            const dnnl::impl::verbose_timer_t timer;
             execute_sycl_impl(stream, args, deps);
             stream.get()->wait();
-            double duration_ms = dnnl::impl::get_msec() - start_ms;
-            VPROF(start_ms, graph, exec, VERBOSE_profile, info_.c_str(),
-                    duration_ms);
+            const double duration_ms = timer.elapsed_ms();
+            VPROF(timer.start_stamp_ms(), graph, exec, VERBOSE_profile,
+                    info_.c_str(), duration_ms);
         } else {
             execute_sycl_impl(stream, args, deps);
         }
@@ -185,7 +185,7 @@ ocl_event_t genindex_executable_t::execute_ocl_impl(const stream &stream,
         const std::unordered_map<int, memory> &args,
         const std::vector<ocl_event_t> &deps) const {
 #if DNNL_GPU_VENDOR == DNNL_VENDOR_INTEL
-    double start_ms = dnnl::impl::get_msec();
+    const double start_ms = dnnl::impl::get_timestamp_msec();
     auto compute_stream
             = dnnl::impl::utils::downcast<gpu::intel::stream_t *>(stream.get());
 
@@ -234,12 +234,12 @@ ocl_event_t genindex_executable_t::execute_ocl(const stream &stream,
                 dnnl::impl::component_t::graph)) {
         if (!stream.get()->is_verbose_profiler_enabled()) {
             stream.get()->wait();
-            double start_ms = dnnl::impl::get_msec();
+            const dnnl::impl::verbose_timer_t timer;
             execute_ocl_impl(stream, args, deps);
             stream.get()->wait();
-            double duration_ms = dnnl::impl::get_msec() - start_ms;
-            VPROF(start_ms, graph, exec, VERBOSE_profile, info_.c_str(),
-                    duration_ms);
+            const double duration_ms = timer.elapsed_ms();
+            VPROF(timer.start_stamp_ms(), graph, exec, VERBOSE_profile,
+                    info_.c_str(), duration_ms);
         } else {
             execute_ocl_impl(stream, args, deps);
         }

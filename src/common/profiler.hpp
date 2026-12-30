@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <assert.h>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <iomanip>
 #include <sstream>
@@ -36,7 +37,7 @@
 namespace dnnl {
 namespace impl {
 
-static double get_msec() {
+inline double get_timestamp_msec() {
 #ifdef _WIN32
     static LARGE_INTEGER frequency;
     if (frequency.QuadPart == 0) QueryPerformanceFrequency(&frequency);
@@ -51,6 +52,12 @@ static double get_msec() {
     return 1e+3 * static_cast<double>(time.tv_sec)
             + 1e-3 * static_cast<double>(time.tv_usec);
 #endif
+}
+
+inline double get_monotonic_msec() {
+    return std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count();
 }
 
 // Record custom profiling information within a single thread.
@@ -101,21 +108,21 @@ struct profiler_t {
     void start() {
         _run_data.clear();
         _state = RUNNING;
-        _start_time = get_msec();
+        _start_time = get_monotonic_msec();
         optimization_barrier();
     }
 
     // Recording data
     void stamp(const char *name) {
         optimization_barrier();
-        _run_data.emplace_back(name, get_msec());
+        _run_data.emplace_back(name, get_monotonic_msec());
         assert(_state == RUNNING);
         optimization_barrier();
     }
 
     void stop(const char *name) {
         optimization_barrier();
-        _run_data.emplace_back(name, get_msec());
+        _run_data.emplace_back(name, get_monotonic_msec());
         stop();
     }
 

@@ -72,16 +72,16 @@ status_t stream_t::zero_pad(const memory_t *memory, const exec_ctx_t &ctx) {
     // XXX: re-consider, once zeropad appears in other places in the library.
     if (get_verbose(verbose_t::exec_profile)) {
         CHECK(this->wait());
-        double start_ms = get_msec();
+        const verbose_timer_t timer;
         CHECK(zero_pad_primitive->execute(zero_pad_ctx));
         status_t status = this->wait();
-        double duration_ms = get_msec() - start_ms;
+        const double duration_ms = timer.elapsed_ms();
         std::stringstream info;
         info << "gpu,zero_pad," << zero_pad_primitive->pd()->name() << ",undef,"
              << md2fmt_str("data", memory->md(), format_kind::undef) << ",,,"
              << md2dim_str(memory->md());
-        VPROF(start_ms, primitive, exec, VERBOSE_profile, info.str().c_str(),
-                duration_ms);
+        VPROF(timer.start_stamp_ms(), primitive, exec, VERBOSE_profile,
+                info.str().c_str(), duration_ms);
 
         return status;
     } else {

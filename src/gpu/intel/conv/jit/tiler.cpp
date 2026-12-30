@@ -1496,11 +1496,11 @@ public:
     tiler_impl_t(const config_t &cfg) {
         double init_time_ms = 0;
 #ifdef DNNL_DEV_MODE
-        init_time_ms = get_msec();
+        init_time_ms = get_monotonic_msec();
 #endif
         init(cfg);
 #ifdef DNNL_DEV_MODE
-        init_time_ms = get_msec() - init_time_ms;
+        init_time_ms = get_monotonic_msec() - init_time_ms;
 #endif
         print_info(init_time_ms);
     }

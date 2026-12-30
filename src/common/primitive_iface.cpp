@@ -82,10 +82,10 @@ status_t primitive_create(primitive_iface_t **primitive_iface,
 
     if (get_verbose(verbose_t::create_profile,
                 prim_kind2_comp_kind(primitive_desc_iface->impl()->kind()))) {
-        double start_ms = get_msec();
+        const verbose_timer_t timer;
         CHECK(primitive_desc_iface->create_primitive_iface(
                 p_iface, cache_blob));
-        double duration_ms = get_msec() - start_ms;
+        const double duration_ms = timer.elapsed_ms();
 
         // Since the primitive_hit has a higher fetching priority,
         // it shouldn't be overrided by a persistent_hit.
@@ -93,8 +93,8 @@ status_t primitive_create(primitive_iface_t **primitive_iface,
             p_iface.second = cache_state_t::persistent_hit;
         const char *str = cache_state2str(p_iface.second);
 
-        VPROF(start_ms, primitive, create, str, p_iface.first->pd()->info(),
-                duration_ms);
+        VPROF(timer.start_stamp_ms(), primitive, create, str,
+                p_iface.first->pd()->info(), duration_ms);
     } else {
         CHECK(primitive_desc_iface->create_primitive_iface(
                 p_iface, cache_blob));
@@ -111,8 +111,8 @@ status_t primitive_create(primitive_iface_t **primitive_iface,
                 primitive_desc_iface->engine(), false);
         if ((p_iface.second == cache_state_t::miss) || (pd_info && *pd_info)) {
 #if defined(DNNL_ENABLE_ITT_TASKS)
-            const __itt_id task_id
-                    = itt::make_itt_id(p_iface.first->pd()->info(), get_msec());
+            const __itt_id task_id = itt::make_itt_id(
+                    p_iface.first->pd()->info(), get_timestamp_msec());
             itt::primitive_add_metadata_and_id(
                     p_iface.first->pd()->info(), VERBOSE_create, &task_id);
 #endif
@@ -146,7 +146,8 @@ status_t primitive_execute(
             // ITT task IDs are uniquely assigned using pd->info() and
             // timestamps - the timestamps helps distinguish between different
             // instances of the same configuration
-            const __itt_id task_id = itt::make_itt_id(pd_info, get_msec());
+            const __itt_id task_id
+                    = itt::make_itt_id(pd_info, get_timestamp_msec());
             itt::primitive_add_metadata_and_id(pd_info, VERBOSE_exec, &task_id);
 #endif
         }
@@ -196,16 +197,17 @@ status_t primitive_execute(
                 && stream->is_syncable();
 
         if (block_on_wait) stream->wait();
-        double start_ms = get_msec();
+        const verbose_timer_t timer;
         status = stream->enqueue_primitive(primitive_iface, ctx);
         if (block_on_wait) stream->wait();
 
         if (stream->is_verbose_profiler_enabled()) {
-            CHECK(stream->run_verbose_profiler(pd_info, start_ms, 0));
+            CHECK(stream->run_verbose_profiler(
+                    pd_info, timer.start_stamp_ms(), 0));
         } else {
-            double duration_ms = get_msec() - start_ms;
-            VPROF(start_ms, primitive, exec, VERBOSE_profile, pd_info.c_str(),
-                    duration_ms);
+            const double duration_ms = timer.elapsed_ms();
+            VPROF(timer.start_stamp_ms(), primitive, exec, VERBOSE_profile,
+                    pd_info.c_str(), duration_ms);
         }
     } else {
         status = stream->enqueue_primitive(primitive_iface, ctx);

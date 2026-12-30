@@ -890,14 +890,23 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         scale = native_recip(iscale);
 #else
         scale = into_float(*scale_ptr);
-        iscale = native_recip(scale);
+        iscale = scale == 0.f ? 1.f : native_recip(scale);
 #endif
 #endif
 #endif
     }
 
+    bool skip_kq = false;
+#if WITH_ATTN_SCALE && !INVERT_SCALE
+    /* Zero scaling cannot be deferred past masking: -INFINITY * 0 is NaN. */
+    if (scale == 0.f) {
+        skip_kq = true;
+        scale = 1.f;
+    }
+#endif
+
 #if PREFETCH_K0
-    if (k0end > 0) {
+    if (k0end > 0 && !skip_kq) {
         /* Prefetch first K tile. */
         cooperative_prefetch_2d_k(
                 /* ptr */ K,
@@ -1025,39 +1034,47 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
             }
         }
 
-        /* Calculate S = (K^T) * Q */
-#if KQ_F16_ACC
-        s_tile_type S_tile_f16
-#else
-        s_tile_type S_tile
-#endif
-                = ugemm_kq(K, ldk, Q_slm, D_MAX_KQ_PADDED, k0end,
-                        ugemm_kq_wg_tile_n, d_qk, k0, 0, 0, sg_i_kq, sg_j_kq,
-                        ugemm_slm
-#if KEY_SCALES == QUANTIZE_2D
-                        ,
-                        K_scales
-#endif
-#if KEY_ZERO_POINTS
-                        ,
-                        K_zp
-#endif
-#if (KEY_SCALES == QUANTIZE_2D) || KEY_ZERO_POINTS
-                        ,
-                        ldkq
-#endif
-                );
-
 #if KQ_F16_ACC
         s_tile_type_float S_tile;
-        tile_copy_reblock(S_tile_f16, &S_tile);
+#else
+        s_tile_type S_tile;
+#endif
+        if (skip_kq) {
+            tile_fill(S_tile, 0.f);
+        } else {
+            /* Calculate S = (K^T) * Q */
+#if KQ_F16_ACC
+            s_tile_type S_tile_f16
+#else
+            S_tile
+#endif
+                    = ugemm_kq(K, ldk, Q_slm, D_MAX_KQ_PADDED, k0end,
+                            ugemm_kq_wg_tile_n, d_qk, k0, 0, 0, sg_i_kq,
+                            sg_j_kq, ugemm_slm
+#if KEY_SCALES == QUANTIZE_2D
+                            ,
+                            K_scales
+#endif
+#if KEY_ZERO_POINTS
+                            ,
+                            K_zp
+#endif
+#if (KEY_SCALES == QUANTIZE_2D) || KEY_ZERO_POINTS
+                            ,
+                            ldkq
+#endif
+                    );
+
+#if KQ_F16_ACC
+            tile_copy_reblock(S_tile_f16, &S_tile);
 #endif
 
 #if QRY_SCALES || (KEY_SCALES == QUANTIZE_COMMON)
 #define qk_descale_op(x) ((x) * qk_descale)
-        tile_elementwise(S_tile, qk_descale_op);
+            tile_elementwise(S_tile, qk_descale_op);
 #undef qk_descale_op
 #endif
+        }
 
         /* Apply attention mask */
 #if WITH_ATTN_MASK
@@ -1248,7 +1265,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 
 #if PREFETCH_K
         /* Prefetch next K tile. */
-        if (!last) {
+        if (!last && !skip_kq) {
 #if TRANSPOSE_K
             const uint stride_k = ldk;
 #else

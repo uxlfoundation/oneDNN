@@ -3015,6 +3015,34 @@ using sdpa_bwd_test = sdpa_test_t<sdpa_dims_t>;
 using sdpa_bwd_test_datatypes = sdpa_test_t<sdpa_dims_t_tuple>;
 using sdpa_bwd_perf_test = sdpa_test_t<sdpa_dims_t>;
 
+class sdpa_zero_scale_test_t : public sdpa_test {};
+
+GPU_TEST_P(sdpa_zero_scale_test_t, compare) {
+    invert_scale = false;
+    const float zero = 0.f;
+    write_to_dnnl_memory(&zero, t.m_scale_prim, eng, strm);
+    if (p.stype == scale_type::host_side)
+        t.m_scale = memory(memory::desc::host_scalar(mdt::f32), zero);
+    else
+        t.m_scale = t.m_scale_prim;
+    compare();
+}
+
+static sdpa_dims_t zero_scale_case(mdt dt, mask_type mask) {
+    const bool host = dt == mdt::f32;
+    const int d = host ? 4 : 64;
+    return {2, 4, 4, host ? 4 : 129, host ? 4 : 32, d, d, d, dt, dt, mdt::undef,
+            mdt::undef, dt, mdt::undef, mdt::undef, dt,
+            quantize_type::no_quantization, with_key_transposed, mask,
+            host ? scale_type::host_side : scale_type::device_side};
+}
+
+INSTANTIATE_TEST_SUITE_P(ZeroScale, sdpa_zero_scale_test_t,
+        testing::Values(zero_scale_case(mdt::f32, mask_type::no_mask),
+                zero_scale_case(mdt::f32, mask_type::twoD),
+                zero_scale_case(mdt::f16, mask_type::twoD),
+                zero_scale_case(mdt::bf16, mask_type::causal_tl)));
+
 // clang-format off
 
 INSTANTIATE_TEST_SUITE_P(ScaleTypes_f16, sdpa_test_datatypes,

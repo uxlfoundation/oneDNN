@@ -1153,6 +1153,81 @@ bool fwd_select(
     return true;
 }
 
+bool bwd_prefer_fused(const bwd_problem_t &p, compute::gpu_arch_t arch,
+        bool integrated) {
+    using arch_t = compute::gpu_arch_t;
+    const bool xe3 = arch == arch_t::xe3 && integrated;
+    if (!xe3 && arch != arch_t::xe3p) return true;
+
+    const dim_t q = p.queries, k = p.keys, h = p.head_size;
+    const dim_t bh = p.batch_heads;
+    // The primitive-based graph materializes the attention matrix. Only
+    // consider it inside the short-sequence range measured with benchdnn.
+    if (std::max(q, k) > 512) return true;
+
+    const bool xe3p_integrated = arch == arch_t::xe3p && integrated;
+    const dim_t area = q * k;
+    if (p.causal) {
+        // The unfused path also has to construct the causal mask.
+        if (xe3p_integrated) return h <= 64 || area >= 64 * 64;
+        if (bh < 8) return xe3 && h <= 64 && q == 64 && k == 64;
+        return h <= 64 || area >= (xe3 ? 128 * 128 : 64 * 64);
+    }
+
+    if (h <= 32)
+        return xe3p_integrated || bh >= 8 || k <= 32 || (xe3 && k > 256);
+
+    // Integrated Xe3p needs fewer independent heads to amortize fusion.
+    // Partially occupied D128 tiles need more work than full tiles.
+    if (xe3p_integrated) {
+        if (h <= 64) return bh >= 8 || (q >= 48 && k <= 2 * q);
+        if (std::max(q, k) > 128 || (k >= 96 && k % 16 != 0)) return true;
+        if (k <= 32) return k == 32 && bh >= 16;
+        if (h < 128) return bh >= (h <= 80 ? 16 : 32);
+        if (k <= 64) return bh >= 8;
+        return bh >= (p.interleaved && k == 128 ? 4 : 32);
+    }
+
+    // Unaligned GEMMs move the crossover down, except when a short
+    // final tile leaves most of the fused work-group idle.
+    if (q % 16 != 0 && k % 16 != 0) {
+        if (k >= 192) return true;
+        if (k >= 96) {
+            if (k % 64 <= 32 && bh < 16) return false;
+            if (h <= 64) return true;
+            if (bh >= 128) return xe3 && k >= 128;
+            return xe3 || bh >= 16;
+        }
+        if (k >= 64) return bh >= 16 && bh <= 64;
+        if (k < 32) return h <= 64 && bh <= 32;
+    }
+
+    // With a single key tile dQ can be stored directly. Otherwise the
+    // cost of reducing dQ trades off against the size of the score matrix.
+    if (h <= 64) {
+        if (k <= 64) {
+            if (q < 64) {
+                if (xe3 || bh < 64) return false;
+                return q >= 48 || bh <= (p.interleaved ? 256 : 128);
+            }
+            if (xe3) return bh >= 8;
+            return bh >= (q > 64 ? 16 : 32);
+        }
+        if (bh < 8) return false;
+        if (xe3)
+            return area >= 320 * 320 || (bh >= 64 && area >= 128 * 128)
+                    || (p.unmasked_f16 && area >= 256 * 256);
+        return area >= 192 * 192 || (bh >= 128 && area >= 96 * 96)
+                || (q <= 64 && area >= 64 * 256);
+    }
+
+    if (h < 128) return area >= 256 * 256;
+    if (xe3)
+        return bh >= 192 && (std::min(q, k) >= 128 || (q == 32 && k == 32));
+    return (bh >= 128 && k >= 192 && area >= 192 * 192)
+            || (bh >= 16 && area >= 384 * 384);
+}
+
 } // namespace sdpa
 } // namespace intel
 } // namespace gpu

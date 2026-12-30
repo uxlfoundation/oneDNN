@@ -751,6 +751,17 @@ status_t micro_bwd_t::pd_t::init_conf_microkernels(
 
     bool use_fma_config = !use_systolic_ukernel_;
     const dim_t batch_heads = d->batch() * d->num_q_heads();
+    // The crossover was measured for FP16/BF16 MHA without dropout.
+    if (!is_f32 && d->num_q_heads() == d->num_kv_heads()
+            && attr()->dropout_.has_default_values()) {
+        const memory_desc_wrapper qry_mdw(d->qry_md());
+        const auto &strides = qry_mdw.strides();
+        const bwd_problem_t problem {queries, d->keys(), d->head_size(),
+                batch_heads, with_causal_mask(), strides[1] < strides[2],
+                d->qry_md()->data_type == data_type::f16 && !with_attn_mask()};
+        VDISPATCH_SDPA(bwd_prefer_fused(problem, arch_, is_integrated),
+                "Prefer primitive-based SDPA backward for this problem.");
+    }
     config = choose_bwd_config(arch_, d->head_size(), d->queries(), d->keys(),
             batch_heads, thin_q, quantized, is_integrated, use_fma_config,
             is_f32, with_causal_mask());

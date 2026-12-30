@@ -4134,8 +4134,8 @@ TEST(sdpa_probs_scales, Validation) {
             dnnl_unimplemented);
 }
 
-// Device-free tests of the forward SDPA tile selector: tiler, cost model and
-// lookup table. select.cpp is compiled in here, after every other test, so
+// Device-free tests of backward dispatch and forward SDPA tile selection.
+// select.cpp is compiled in here, after every other test, so
 // the library internals it pulls in stay out of the tests above.
 
 #include "src/gpu/intel/sdpa/select.cpp"
@@ -4147,6 +4147,27 @@ namespace {
 namespace sdpa = dnnl::impl::gpu::intel::sdpa;
 using dnnl::impl::dim_t;
 using dnnl::impl::gpu::intel::compute::gpu_arch_t;
+
+TEST(sdpa_select, backward_parallelism_and_device) {
+    sdpa::bwd_problem_t p {128, 128, 128, 16, false, true, false};
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3, true));
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, true));
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, false));
+    p.batch_heads = 256;
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3, true));
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, false));
+}
+
+TEST(sdpa_select, backward_mask_and_long_sequence) {
+    sdpa::bwd_problem_t p {256, 256, 128, 24, false, false, false};
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, false));
+    p.causal = true;
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, false));
+    p.causal = false;
+    p.queries = p.keys = 8192;
+    p.batch_heads = 192;
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, false));
+}
 
 // Arc A750: 28 Xe-cores of 16 EUs, 32-byte GRF, SIMD8 subgroups
 sdpa::fwd_hw_t dg2_hw() {

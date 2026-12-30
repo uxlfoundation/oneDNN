@@ -14,7 +14,8 @@
 * limitations under the License.
 *******************************************************************************/
 
-// Forward SDPA tile selection: problem/hardware description, a lookup
+// Backward SDPA dispatch and forward tile selection.
+// Forward selection uses a problem/hardware description, a lookup
 // table on the full key that micro.cpp consults before the hand-tuned
 // table, and a tiler plus cost model that enumerate and rank valid configs
 // for the sdpa_tuner sweeps. Plain data and pure functions,
@@ -35,6 +36,15 @@ namespace impl {
 namespace gpu {
 namespace intel {
 namespace sdpa {
+
+// Features used for the fused vs. primitive-based backward crossover.
+struct bwd_problem_t {
+    dim_t queries, keys, head_size, batch_heads;
+    bool causal, interleaved, unmasked_f16;
+};
+
+bool bwd_prefer_fused(const bwd_problem_t &p, compute::gpu_arch_t arch,
+        bool integrated);
 
 // Queries at or below this count are thin (decode-like)
 constexpr int fwd_thin_q_threshold = 16;

@@ -660,14 +660,18 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
             VERBOSE_UNSUPPORTED_SCALES_CFG
             ": k groups must be powers of two (src %d, wei %d)",
             src_groups[1], wei_groups[1]);
-    // The microkernel can't be generated for some k groups under 8, such as
-    // 2 on xe_hpg. Integer src and weights on xe_hpc and newer apply the
-    // scales to the accumulators after each k group, and that microkernel
-    // can't be generated for k groups under 32.
+    // The microkernel can't be generated for k groups of 2, nor of 4 with
+    // sub-byte weights and zero points. Integer src and weights on xe_hpc and
+    // newer apply the scales to the accumulators after each k group, and that
+    // microkernel can't be generated for k groups under 32.
+    const bool int_src = utils::one_of(src_dt, s8, u8);
     const bool int_late_scales
-            = dev_info->gpu_arch() >= compute::gpu_arch_t::xe_hpc
-            && utils::one_of(src_dt, s8, u8) && types::is_integral_dt(wei_dt);
-    const int min_k_group = int_late_scales ? 32 : 8;
+            = dev_info->gpu_arch() >= compute::gpu_arch_t::xe_hpc && int_src
+            && types::is_integral_dt(wei_dt);
+    const bool subbyte_wei_zp
+            = types::data_type_bits(wei_dt) < 8 && wei_quant().with_zp();
+    const int min_k_group
+            = int_late_scales ? 32 : (int_src || subbyte_wei_zp ? 8 : 4);
     const auto min_or_whole_k = [&](int group) {
         return group <= 0 || group >= K() || group >= min_k_group;
     };

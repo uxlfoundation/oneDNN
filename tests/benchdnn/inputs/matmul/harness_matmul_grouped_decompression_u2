@@ -143,13 +143,33 @@
 --grouped=0:4:balanced
 64x528:4x528x96
 64x1040:4x1040x96
---grouped=0:8:decode
-8x528:8x528x96
+--grouped=0:16:decode
+8x528:16x528x96
 --dt=bf16:u2:bf16
 --attr-scales=wei:7:bf16:16x1
 --attr-fpmath=bf16:true
 --grouped=0:4:balanced
 64x528:4x528x96
+--attr-scales=wei:7:bf16:8x1
+--attr-zero-points=wei:7:u8:8x1
+64x512:4x512x96
+
+# Packed zero points, without and with N groups
+--reset
+--allow-enum-tags-only=0
+--dt=f16:u2:f16
+--wtag=acb
+--attr-fpmath=f16:true
+--grouped=0:4:balanced
+--attr-scales=wei:7:f16:128x1
+--attr-zero-points=wei:7:u4:128x1
+64x384:4x384x96
+--attr-scales=wei:7:f16:128x16
+--attr-zero-points=wei:7:u4:128x16,wei:7:s4:128x16
+64x384:4x384x96
+--attr-scales=wei:7:f16:128x12
+--attr-zero-points=wei:7:u4:128x12
+64x512:4x512x12
 
 # A wei N group covering all of N that is not a power of two
 --reset

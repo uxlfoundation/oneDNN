@@ -57,6 +57,12 @@ static int check_norm() {
 }
 
 static int check_diff_norm() {
+    // The inputs and their difference are finite, but their squares overflow f32.
+    diff_norm_t large;
+    large.update(1e26f, 5e25f);
+    large.done();
+    SELF_CHECK_EQ(large.rel_diff(norm_t::L2), 0.5f);
+
     diff_norm_t n0, n1;
 
 #define N 10

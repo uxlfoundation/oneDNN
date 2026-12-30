@@ -1342,12 +1342,13 @@ status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
     conf.is_training = is_training;
     // Only specialize square training problems whose final PV call
     // consumes a full KV block. Causal masks can shorten that call.
-    conf.fixed_k_training = arch() == compute::gpu_arch_t::xe2 && is_training
-            && conf.kv_group_size == 1 && conf.transpose_k
-            && conf.use_systolic_ukernel && !conf.kq_f16_accumulate
-            && !conf.vs_f16_accumulate && !conf.with_causal_mask
-            && !conf.with_attn_mask && !conf.dropout && !conf.remainder_q
-            && !conf.prefetch_remainder && Q == desc()->keys()
+    conf.fixed_k_training = arch() == compute::gpu_arch_t::xe2
+            && !device.is_integrated() && is_training && conf.kv_group_size == 1
+            && conf.transpose_k && conf.use_systolic_ukernel
+            && !conf.kq_f16_accumulate && !conf.vs_f16_accumulate
+            && !conf.with_causal_mask && !conf.with_attn_mask && !conf.dropout
+            && !conf.remainder_q && !conf.prefetch_remainder
+            && Q == desc()->keys()
             && utils::one_of(conf.qry_data_t, data_type::bf16, data_type::f16)
             && utils::everyone_is(conf.qry_data_t, conf.key_data_t,
                     conf.val_data_t, conf.dst_data_t)
@@ -1635,11 +1636,21 @@ status_t micro_fwd_params_t::get_kernel_ctx(
     reqs_vs.push_back(StrategyRequirement::WGM == config.wg_m_vs);
     reqs_vs.push_back(StrategyRequirement::WGN == config.wg_n_vs);
 
-    const bool fixed_k = fixed_k_training && hw_info.euCount == 160
-            && config.unroll_m_kq == 32 && config.unroll_n_kq == 32
-            && config.unroll_m_vs == 32 && config.unroll_n_vs == 16
-            && utils::one_of(sizes_vs.k, 64, 128);
+    const bool fixed_k = fixed_k_training && config.unroll_m_kq == 32
+            && config.unroll_n_kq == 32 && config.unroll_m_vs == 32
+            && config.unroll_n_vs == 16 && utils::one_of(sizes_vs.k, 64, 128);
     kernel_ctx.define_int("FIXED_K_TRAINING", fixed_k);
+    // Four QK subgroups produce 32 queries; the same four PV subgroups
+    // consume them as two pairs of 16. Other query tiles are independent.
+    const bool query_barriers = fixed_k && qry_data_t == data_type::bf16
+            && sizes_kq.k == 64 && config.wg_m_kq == 4 && config.wg_m_vs == 2
+            && utils::one_of(config.wg_n_kq, 2, 4)
+            && config.wg_n_vs == 2 * config.wg_n_kq;
+    if (query_barriers) kernel_ctx.add_option("-cl-std=CL2.0");
+    kernel_ctx.define_int("QUERY_BARRIERS", query_barriers);
+    // The fixed training guard requires square, power-of-two sequences,
+    // so the rounded query count is also the exact key count.
+    kernel_ctx.define_int("TRAINING_KEYS", query_barriers ? sizes_kq.n : 0);
 
     /* Ask microkernel provider for microkernel */
     auto kq_strat_override = [&](gemmstone::GEMMStrategy &strat) {

@@ -749,7 +749,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
     }
 
     /* Calculate the number of keys to process */
-    int k0begin = 0, k0end = k;
+    int k0begin = 0, k0end = TRAINING_KEYS ? TRAINING_KEYS : k;
 #if SPLIT_KV
     int tiles = div_up(k, ugemm_kq_wg_tile_m);
     k0begin = (long)tiles * split / kv_splits * ugemm_kq_wg_tile_m;
@@ -821,7 +821,15 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
     local char *ugemm_slm = (local char *)(&slm[Q_slm_size + S_slm_size
             + S_sum_slm_size + S_max_slm_size]);
 
-    const bool need_sum_barrier = (ugemm_vs_barrier_count == 0);
+#if QUERY_BARRIERS && defined(cl_khr_subgroup_named_barrier) \
+        && !ugemm_kq_barrier_count && !ugemm_vs_barrier_count \
+        && !ugemm_kq_slm_size && !ugemm_vs_slm_size
+#define USE_QUERY_BARRIERS 1
+#else
+#define USE_QUERY_BARRIERS 0
+#endif
+    const bool need_sum_barrier
+            = !USE_QUERY_BARRIERS && (ugemm_vs_barrier_count == 0);
 
     /* Convert to half precision and store */
     const size_t k_offset = KEY_BATCH(b1, b0_kv);
@@ -1027,6 +1035,22 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
             + sg_i0_kq;
 #endif
 
+#if USE_QUERY_BARRIERS
+    // Keep Q staging workgroup-wide. Within the loop, each quartet owns
+    // disjoint maxima, probabilities and sums for its 32 query rows.
+    local NamedBarrier_t *nb0 = named_barrier_init(4);
+    local NamedBarrier_t *nb1 = named_barrier_init(4);
+    local NamedBarrier_t *nb2 = named_barrier_init(4);
+    local NamedBarrier_t *nb3 = named_barrier_init(4);
+#define query_barrier() \
+    do { \
+        if (sg_j_kq == 0) work_group_named_barrier(nb0, CLK_LOCAL_MEM_FENCE); \
+        if (sg_j_kq == 1) work_group_named_barrier(nb1, CLK_LOCAL_MEM_FENCE); \
+        if (sg_j_kq == 2) work_group_named_barrier(nb2, CLK_LOCAL_MEM_FENCE); \
+        if (sg_j_kq == 3) work_group_named_barrier(nb3, CLK_LOCAL_MEM_FENCE); \
+    } while (0)
+#endif
+
     /* Main loop over k blocks */
     for (int k0 = k0begin; k0 < k0end; k0 += ugemm_kq_wg_tile_m) {
         bool first = (k0 == k0begin);
@@ -1142,7 +1166,9 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         tile_vreduce_max(S_tile, &S_max_tile);
         tile_atomic_max_full(
                 S_max_tile, S_max_slm, ugemm_kq_wg_tile_n, sg_j0_kq, 0);
+#if !USE_QUERY_BARRIERS
         intel_work_group_barrier_arrive(CLK_LOCAL_MEM_FENCE);
+#endif
 
         int k_chunk = min(k0end - k0, ugemm_kq_wg_tile_m);
 #if PREFETCH_V
@@ -1190,7 +1216,11 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
 
         /* Read back WG-wide maxima */
+#if USE_QUERY_BARRIERS
+        query_barrier();
+#else
         intel_work_group_barrier_wait(CLK_LOCAL_MEM_FENCE);
+#endif
         tile_load_full(&S_max_tile, S_max_slm, ugemm_kq_wg_tile_n, sg_j0_kq, 0);
 
 #if SOFTMAX_INF_AS_ZERO || (SPLIT_KV && (WITH_ATTN_MASK || WITH_CAUSAL_MASK))
@@ -1256,7 +1286,9 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
                 ugemm_vs_sg_tile_n, ugemm_kq_wg_tile_m, sg_j0_kq, sg_i0_kq);
 #endif
 
+#if !USE_QUERY_BARRIERS
         intel_work_group_barrier_arrive(CLK_LOCAL_MEM_FENCE);
+#endif
 
         /* Rescale existing accumulator and sums to match new maxima */
         if (!first) {
@@ -1381,13 +1413,18 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 #endif
 
         /* Wait for S stores */
+#if USE_QUERY_BARRIERS
+        // The final iteration also publishes the sums before this barrier.
+        query_barrier();
+#else
         intel_work_group_barrier_wait(CLK_LOCAL_MEM_FENCE);
 
         /* Last iteration: signal column sums are ready */
         if (last && need_sum_barrier)
             intel_work_group_barrier_arrive(CLK_LOCAL_MEM_FENCE);
+#endif
 
-            /* Accumulate A += V * S */
+        /* Accumulate A += V * S */
 #if VS_F16_ACC
         a_tile_type A_tile1_f16
 #else

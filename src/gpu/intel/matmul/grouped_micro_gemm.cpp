@@ -488,6 +488,9 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
             utils::one_of(dst_dt, f32, f16, bf16), VERBOSE_UNSUPPORTED_DT_CFG);
     VDISPATCH_MATMUL(IMPLICATION(wei_dt == u3, src_dt == f16),
             VERBOSE_UNSUPPORTED_DT_CFG);
+    VDISPATCH_MATMUL(IMPLICATION(wei_dt == u2,
+                             utils::one_of(src_dt, f32, f16, bf16, s8, u8)),
+            VERBOSE_UNSUPPORTED_DT_CFG);
 
     const auto *dev_info
             = utils::downcast<const intel::engine_t *>(engine)->device_info();

@@ -40,11 +40,13 @@ namespace sdpa {
 // Features used for the fused vs. primitive-based backward crossover.
 struct bwd_problem_t {
     dim_t queries, keys, head_size, batch_heads;
-    bool causal, interleaved, unmasked_f16;
+    bool causal, interleaved, unmasked_f16, f16_or_bf16_mha_no_dropout;
+
+    bool thin_q() const { return queries <= 16; }
 };
 
-bool bwd_prefer_fused(const bwd_problem_t &p, compute::gpu_arch_t arch,
-        bool integrated);
+bool bwd_prefer_fused(const bwd_problem_t &p, const bwd_config_t &config,
+        compute::gpu_arch_t arch, bool integrated);
 
 // Queries at or below this count are thin (decode-like)
 constexpr int fwd_thin_q_threshold = 16;

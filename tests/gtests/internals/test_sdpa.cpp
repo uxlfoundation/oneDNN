@@ -4148,25 +4148,76 @@ namespace sdpa = dnnl::impl::gpu::intel::sdpa;
 using dnnl::impl::dim_t;
 using dnnl::impl::gpu::intel::compute::gpu_arch_t;
 
-TEST(sdpa_select, backward_parallelism_and_device) {
-    sdpa::bwd_problem_t p {128, 128, 128, 16, false, true, false};
-    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3, true));
-    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, true));
-    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, false));
+TEST(sdpa_select, backward_xe_hpc_small_problems) {
+    sdpa::bwd_config_t config {16, 16, 16, 16, 16, 16, 4, 4, 4, 4, 4, 4};
+    sdpa::bwd_problem_t p {64, 64, 64, 255, false, false, false, false};
+    auto fused = [&]() {
+        return sdpa::bwd_prefer_fused(p, config, gpu_arch_t::xe_hpc, false);
+    };
+    EXPECT_FALSE(fused());
     p.batch_heads = 256;
-    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3, true));
-    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, false));
+    EXPECT_TRUE(fused());
+    config.wg_n_BcBr = 8;
+    EXPECT_FALSE(fused());
+    config.wg_n_BcBr = 4;
+    p.keys = 128;
+    p.batch_heads = 1023;
+    EXPECT_FALSE(fused());
+    p.batch_heads = 1024;
+    EXPECT_TRUE(fused());
+    p.queries = 63;
+    EXPECT_FALSE(fused());
+}
+
+TEST(sdpa_select, backward_xe_hpc_area_and_causal) {
+    const sdpa::bwd_config_t config {16, 16, 16, 32, 32, 32, 2, 4, 8, 1, 4, 2};
+    sdpa::bwd_problem_t p {127, 192, 128, 1, false, false, false, true};
+    auto fused = [&]() {
+        return sdpa::bwd_prefer_fused(p, config, gpu_arch_t::xe_hpc, false);
+    };
+    EXPECT_FALSE(fused());
+    p.queries = 128;
+    EXPECT_TRUE(fused());
+    p.causal = true;
+    p.queries = 16;
+    EXPECT_FALSE(fused());
+    p.queries = 17;
+    EXPECT_TRUE(fused());
+}
+
+TEST(sdpa_select, backward_xe2_short_sequence) {
+    sdpa::bwd_problem_t p {128, 64, 64, 16, false, false, false, false};
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe2, false));
+    p.keys = 65;
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe2, false));
+    p.queries = 64;
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe2, false));
+    p.causal = true;
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe2, false));
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe2, true));
+}
+
+TEST(sdpa_select, backward_parallelism_and_device) {
+    sdpa::bwd_problem_t p {128, 128, 128, 16, false, true, false, true};
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe3, true));
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe3p, true));
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe3p, false));
+    p.batch_heads = 256;
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe3, true));
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe3p, false));
+    p.f16_or_bf16_mha_no_dropout = false;
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe3p, false));
 }
 
 TEST(sdpa_select, backward_mask_and_long_sequence) {
-    sdpa::bwd_problem_t p {256, 256, 128, 24, false, false, false};
-    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, false));
+    sdpa::bwd_problem_t p {256, 256, 128, 24, false, false, false, true};
+    EXPECT_FALSE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe3p, false));
     p.causal = true;
-    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, false));
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe3p, false));
     p.causal = false;
     p.queries = p.keys = 8192;
     p.batch_heads = 192;
-    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, gpu_arch_t::xe3p, false));
+    EXPECT_TRUE(sdpa::bwd_prefer_fused(p, {}, gpu_arch_t::xe3p, false));
 }
 
 // Arc A750: 28 Xe-cores of 16 EUs, 32-byte GRF, SIMD8 subgroups

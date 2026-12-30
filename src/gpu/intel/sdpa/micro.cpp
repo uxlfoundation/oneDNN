@@ -738,37 +738,37 @@ status_t micro_bwd_t::pd_t::init_conf_microkernels(
             "Microkernels not supported by the OpenCL driver.");
 
     /* Retrieve pre-tuned kernel configuration */
-    bwd_config_t *config = nullptr;
-    const dim_t thin_q_threshold = 16;
     auto queries = d->queries();
     // TODO: q=1 batch group optimizations
     // if (queries == 1) { queries = (d->q_desc.dims[1] / d->num_kv_heads()); }
 
-    bool thin_q = (queries <= thin_q_threshold);
     bool quantized = false;
     bool is_integrated = intel_engine->device_info()->is_integrated();
-    bool is_f32 = (desc()->qry_md()->data_type == data_type::f32);
+    const memory_desc_wrapper qry_mdw(d->qry_md());
+    const auto &strides = qry_mdw.strides();
+    const bool is_f32 = qry_mdw.data_type() == data_type::f32;
+    const bwd_problem_t bwd_problem {queries, d->keys(), d->head_size(),
+            d->batch() * d->num_q_heads(), with_causal_mask(),
+            strides[1] < strides[2],
+            qry_mdw.data_type() == data_type::f16 && !with_attn_mask(),
+            !is_f32 && d->num_q_heads() == d->num_kv_heads()
+                    && attr()->dropout_.has_default_values()};
 
+    // Untuned discrete Xe3 uses both Xe2 tiles and Xe2 dispatch rules.
+    using arch_t = compute::gpu_arch_t;
+    const auto config_arch
+            = !is_integrated && arch_ == arch_t::xe3 ? arch_t::xe2 : arch_;
+    const bool thin_q = bwd_problem.thin_q();
     bool use_fma_config = !use_systolic_ukernel_;
-    const dim_t batch_heads = d->batch() * d->num_q_heads();
-    // The crossover was measured for FP16/BF16 MHA without dropout.
-    if (!is_f32 && d->num_q_heads() == d->num_kv_heads()
-            && attr()->dropout_.has_default_values()) {
-        const memory_desc_wrapper qry_mdw(d->qry_md());
-        const auto &strides = qry_mdw.strides();
-        const bwd_problem_t problem {queries, d->keys(), d->head_size(),
-                batch_heads, with_causal_mask(), strides[1] < strides[2],
-                d->qry_md()->data_type == data_type::f16 && !with_attn_mask()};
-        VDISPATCH_SDPA(bwd_prefer_fused(problem, arch_, is_integrated),
-                "Prefer primitive-based SDPA backward for this problem.");
-    }
-    config = choose_bwd_config(arch_, d->head_size(), d->queries(), d->keys(),
-            batch_heads, thin_q, quantized, is_integrated, use_fma_config,
-            is_f32, with_causal_mask());
+    auto *config = choose_bwd_config(config_arch, d->head_size(), d->keys(),
+            thin_q, quantized, is_integrated, use_fma_config, is_f32);
 
     VDISPATCH_SDPA(config != nullptr,
             "No suitable kernel configuration found for the given problem "
             "size and attributes.");
+    VDISPATCH_SDPA(
+            bwd_prefer_fused(bwd_problem, *config, config_arch, is_integrated),
+            "Prefer primitive-based SDPA backward for this problem.");
 
     CHECK(update_config_from_devenv_values(config));
 
@@ -907,7 +907,6 @@ status_t micro_bwd_t::pd_t::init_conf_microkernels(
     problem_kq.B.layout = MatrixLayout::N;
     problem_kq.C.layout = MatrixLayout::N;
     const memory_desc_wrapper key_mdw(desc()->key_md());
-    const memory_desc_wrapper qry_mdw(desc()->qry_md());
     auto ldk = gemm_desc_t::get_ld(*desc()->key_md());
     auto ldq = gemm_desc_t::get_ld(*desc()->qry_md());
 

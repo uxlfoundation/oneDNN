@@ -1153,13 +1153,36 @@ bool fwd_select(
     return true;
 }
 
-bool bwd_prefer_fused(const bwd_problem_t &p, compute::gpu_arch_t arch,
-        bool integrated) {
+static bool xe_hpc_bwd_prefer_fused(
+        const bwd_problem_t &p, const bwd_config_t &config) {
+    if (p.head_size <= 32 || p.queries * p.keys >= 128 * 192) return true;
+    if (p.thin_q()) return false;
+    if (p.causal) return true;
+
+    // Direct dQ and fully occupied tiles lower the crossover for
+    // sufficiently parallel Xe HPC configurations.
+    const dim_t tile_d = dim_t(config.unroll_m_DBc) * config.wg_m_DBc;
+    if (p.head_size > 64 || p.head_size != tile_d) return false;
+    const dim_t tile_k = dim_t(config.unroll_m_BcBr) * config.wg_m_BcBr;
+    const dim_t tile_q = dim_t(config.unroll_n_BcBr) * config.wg_n_BcBr;
+    const bool direct_dq
+            = p.keys <= tile_k && tile_q <= 64 && p.batch_heads >= 256;
+    const bool full_tiles = p.keys % tile_k == 0 && p.queries % tile_q == 0
+            && p.batch_heads * (p.keys / tile_k) >= 2048;
+    return direct_dq || full_tiles;
+}
+
+bool bwd_prefer_fused(const bwd_problem_t &p, const bwd_config_t &config,
+        compute::gpu_arch_t arch, bool integrated) {
     using arch_t = compute::gpu_arch_t;
+    const dim_t q = p.queries, k = p.keys, h = p.head_size;
+    if (arch == arch_t::xe_hpc) return xe_hpc_bwd_prefer_fused(p, config);
+    if (arch == arch_t::xe2)
+        return !integrated && (p.causal || h < 64 || std::min(q, k) > h);
+
     const bool xe3 = arch == arch_t::xe3 && integrated;
     if (!xe3 && arch != arch_t::xe3p) return true;
-
-    const dim_t q = p.queries, k = p.keys, h = p.head_size;
+    if (!p.f16_or_bf16_mha_no_dropout) return true;
     const dim_t bh = p.batch_heads;
     // The primitive-based graph materializes the attention matrix. Only
     // consider it inside the short-sequence range measured with benchdnn.

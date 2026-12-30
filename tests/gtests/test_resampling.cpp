@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <limits>
 #include <memory>
 
 #include "dnnl_test_common.hpp"
@@ -515,4 +516,30 @@ INSTANTIATE_TEST_SUITE_P(TestResampleForwardBlockedNN, resampling_test_float,
                         memory::format_tag::nCdhw16c,
                         EXPAND_SIZES_3D(
                                 5, 5, 5, 10, 15, 10, 5, 7, 2.f, 0.5f, 0.5f)}));
+
+TEST(resampling_factors_test_t, TestsResampleBadFactors) {
+    SKIP_IF_HIP(true, "Resampling operator is not supported by hip backend");
+
+    auto eng = get_test_engine();
+    const memory::desc src_desc(
+            {1, 16, 8, 8}, memory::data_type::f32, memory::format_tag::nchw);
+
+    // A factor that is not positive, or that scales a spatial dimension out
+    // of the dim_t range, cannot describe a destination tensor.
+    const std::vector<std::vector<float>> bad_factors = {{2.f, 0.f},
+            {2.f, -2.f}, {2.f, std::numeric_limits<float>::quiet_NaN()},
+            {2.f, std::numeric_limits<float>::infinity()}, {2.f, 1e30f}};
+    for (const auto &factors : bad_factors) {
+        EXPECT_ANY_THROW(resampling_forward::primitive_desc(eng,
+                prop_kind::forward_inference, algorithm::resampling_linear,
+                factors, src_desc));
+    }
+
+    // Valid factors are unaffected.
+    resampling_forward::primitive_desc pd(eng, prop_kind::forward_inference,
+            algorithm::resampling_linear, std::vector<float> {2.f, 0.5f},
+            src_desc);
+    EXPECT_EQ(pd.dst_desc().get_dims(), (memory::dims {1, 16, 16, 4}));
+}
+
 } // namespace dnnl

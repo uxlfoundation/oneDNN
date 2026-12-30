@@ -67,6 +67,22 @@ status_t resampling_desc_init(resampling_desc_t *resampling_desc,
                                .has_runtime_dims_or_strides()),
             VERBOSE_RUNTIMEDIM_UNSUPPORTED);
 
+    // The destination dimensions are derived from the user provided factors,
+    // so every factor has to be positive and the scaled source dimension has
+    // to stay representable as a dim_t. Otherwise the conversion to dim_t in
+    // fill_dst_md() is undefined and the destination descriptor ends up with
+    // a dimension that was never valid.
+    if (dst_desc == nullptr) {
+        for (int i = 0; i < src_desc->ndims - 2; i++) {
+            const double scaled_dim = static_cast<double>(src_desc->dims[2 + i])
+                    * static_cast<double>(factors[i]);
+            VCHECK_RS(factors[i] > 0.f
+                            && scaled_dim < static_cast<double>(
+                                       nstl::numeric_limits<dim_t>::max()),
+                    VERBOSE_BAD_PARAM, "factors");
+        }
+    }
+
     auto fill_dst_md = [](const memory_desc_t *i_md, const float *factors,
                                memory_desc_t *o_md) {
         o_md->ndims = i_md->ndims;

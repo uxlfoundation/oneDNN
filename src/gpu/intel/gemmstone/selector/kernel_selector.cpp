@@ -514,7 +514,7 @@ MatchParamsBase::MatchParamsBase(ngen::HW hw, bool systolicAvailable, const ngen
     if (one_of(hw, {ngen::HW::Xe2, ngen::HW::Xe3, ngen::HW::Xe3p})) *tagPtr++ = ReqXe2Block2D;
 
     if (problem.aScale2D() || problem.bScale2D()) *tagPtr++ = ReqScale2D;
-    if (problem.preferBDPAS()) *tagPtr++ = ReqScaleBDPAS;
+    if (problem.preferBDPAS()) *tagPtr++ = ReqBDPAS;
 
     assert(tagPtr < temp.data() + temp.size());  // leave room for the string terminator
 

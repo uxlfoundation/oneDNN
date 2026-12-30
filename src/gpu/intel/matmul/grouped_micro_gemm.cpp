@@ -683,6 +683,13 @@ status_t grouped_micro_gemm_t::pd_t::init_m_axis(const impl::engine_t *engine) {
             VERBOSE_UNSUPPORTED_SCALES_CFG
             ": with integer src, wei n group (%d) must be 1 or at least 16",
             wei_groups[2]);
+    // Packed (s4, u4) wei zero points give wrong results with n groups.
+    VDISPATCH_MATMUL(
+            IMPLICATION(wei_quant().with_zp() && wei_quant().zp_mask() != 0
+                            && utils::one_of(wei_quant().zp_dt(), s4, u4),
+                    wei_groups[2] <= 1),
+            VERBOSE_UNSUPPORTED_ZP_CFG ": %s wei zero points with n group (%d)",
+            dnnl_dt2str(wei_quant().zp_dt()), wei_groups[2]);
     // u2 weights with k groups give wrong results when K is not a multiple of
     // 16 (k group 8, K = 8 mod 16).
     VDISPATCH_MATMUL(IMPLICATION(wei_dt == u2 && wei_groups[1] > 0

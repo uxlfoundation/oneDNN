@@ -272,6 +272,13 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
     if (saveK && !incomingK)
         mov(1, state.K, kInput);
 
+    bool deferZeroC = false;
+    int globalLoads = 0;
+    auto zeroC = [&]() {
+        deferZeroC = false;
+        for (int buf = 0; buf < state.C_buffers; buf++)
+            zeroMatrix(state.C_regs[buf], strategy);
+    };
     if (state.firstKLoopSegment) {
         // Zero out A/B sums if needed.
         if (calcASums) zeroMatrix(state.As_regs, strategy);
@@ -290,8 +297,10 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
                 readCheckInitMatrix(state.C_regs[buf], strategy);
             else
 #endif
-            for (int buf = 0; buf < state.C_buffers; buf++)
-                zeroMatrix(state.C_regs[buf], strategy);
+            if (strategy.fixedK > 0)
+                deferZeroC = true;
+            else
+                zeroC();
         }
 
         if (strategy.fuseBeta && !strategy.altFusedBeta)
@@ -656,6 +665,9 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
             disableRSWA();
             kLoopActivateABRemainder(false, true, false, problem, strategy, state);
             gemmALoad(A_regs(h), state.A_layout, state.A_addrs, problem, strategy, state);
+            if (deferZeroC && strategy.A.base.getModel() == AddressModel::ModelA64
+                    && ++globalLoads == A_copies)
+                zeroC();
             restoreRSWA();
         }},
         {reqLoadARem, [&](Iteration h) {
@@ -674,6 +686,9 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
             disableRSWA();
             kLoopActivateABRemainder(false, false, true, problem, strategy, state);
             gemmBLoad(B_regs(h), state.B_layout, state.B_addrs, problem, strategy, state);
+            if (deferZeroC && strategy.B.base.getModel() == AddressModel::ModelA64
+                    && ++globalLoads == B_copies)
+                zeroC();
             restoreRSWA();
         }},
         {reqLoadBRem, [&](Iteration h) {
@@ -1414,6 +1429,9 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
                 accumulateSumPeriodic(false, regsB, layoutB, h, hb0, hb0 + kb_sum);
         }
 
+        // A fully unrolled microkernel can hide initialization behind
+        // global loads, but C must be ready even with no load lookahead.
+        if (deferZeroC) zeroC();
         outerProduct(h, ka, kb, oc, opRemActive(h), layoutA, layoutB, regsA, regsB, problem, strategy, state);
     });
 
@@ -1858,7 +1876,10 @@ void Generator<hw>::kLoop(KLoop type, const GEMMProblem &problem, GEMMStrategy &
             if (lateKLoopCheck)
                 state.raVFlag.unlock(state.flagAP);
             syncall();  /* Avoid unnecessary SWSB dependencies entering loop. */
-            ls.materialize();
+            if (strategy.fixedK > 0)
+                ls.materialize(strategy.fixedK, strategy.fixedK);
+            else
+                ls.materialize();
 
     // Release barrier header from short k loop.
     state.ra.safeRelease(barrierHeader);

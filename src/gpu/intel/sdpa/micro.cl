@@ -1050,7 +1050,7 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 
         /* Prepare k mask: NaN in bounds, -inf out of bounds */
         kmask_tile_type_float k_mask;
-        bool needs_k_mask = remainder_k;
+        bool needs_k_mask = !FIXED_K_TRAINING && remainder_k;
 #if WITH_CAUSAL_MASK
         /* for q==1 with GQA batching, all queries are at sequence position 0,
            use uniform k_mask instead of varying per-column */
@@ -1201,7 +1201,11 @@ micro_sdpa(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         tile_vbroadcast_sub(&S_tile, S_max_tile);
 
 /* Scale + exponentiate */
-#define scaled_exp(x) native_vexp2(x *scale * 1.442695f)
+#if FIXED_K_TRAINING
+#define scaled_exp(x) native_vexp2((x) * (scale * 1.442695f))
+#else
+#define scaled_exp(x) native_vexp2((x) * scale * 1.442695f)
+#endif
         tile_elementwise(S_tile, scaled_exp);
 #undef scaled_exp
 

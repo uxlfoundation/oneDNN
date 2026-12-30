@@ -356,7 +356,6 @@ constexpr auto discrete = fwd_device_t::discrete;
 constexpr auto integrated = fwd_device_t::integrated;
 constexpr auto inference = fwd_prop_t::inference;
 constexpr auto training = fwd_prop_t::training;
-// No training entries have been swept yet
 static_assert(training != inference, "distinct propagation tags");
 constexpr auto plain_k = fwd_k_layout_t::plain_k;
 constexpr auto transposed_k = fwd_k_layout_t::transposed_k;

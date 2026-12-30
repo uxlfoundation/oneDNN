@@ -3565,6 +3565,56 @@ INSTANTIATE_TEST_SUITE_P(bwd_smoke, sdpa_bwd_test_datatypes,
         &print_to_string2);
 // clang-format on
 
+TEST(sdpa_training, FullKVBlocks) {
+    using namespace dnnl::impl;
+    SKIP_IF(engine::get_count(engine::kind::gpu) == 0,
+            "SDPA tests require gpus.");
+    dnnl::engine eng(engine::kind::gpu, 0);
+    dnnl::stream strm(eng);
+    constexpr int heads = 16, seq = 1024, d = 64;
+    memory::desc md({2, heads, seq, d}, mdt::bf16, memory::format_tag::abcd);
+    memory::desc k_md({2, heads, d, seq}, mdt::bf16, memory::format_tag::abdc);
+    memory::desc scale_md({1}, mdt::f32, memory::format_tag::a);
+    sdpa::primitive_desc pd;
+    try {
+        pd = sdpa::primitive_desc(eng, md, k_md, md, nullptr, scale_md, md,
+                false, heads, to_attn_mask_type(mask_type::no_mask),
+                alg_kind::softmax_accurate, prop_kind::forward_training);
+    } catch (const dnnl::error &e) {
+        if (e.status == dnnl_unimplemented) GTEST_SKIP() << e.what();
+        throw;
+    }
+
+    memory q(md, eng), k(k_md, eng), v(md, eng), dst(md, eng),
+            scale(scale_md, eng), ws(pd.workspace_desc(), eng);
+    // Uniform attention must retain contributions from both end blocks.
+    std::vector<bfloat16_t> data(2 * heads * seq * d, 0.f);
+    write_to_dnnl_memory(data.data(), q, eng, strm);
+    write_to_dnnl_memory(data.data(), k, eng, strm);
+    for (int h = 0; h < 2 * heads; ++h) {
+        for (int j = 0; j < d; ++j) {
+            data[h * seq * d + j] = float(seq / 4);
+            data[((h + 1) * seq - 1) * d + j] = float(3 * seq / 4);
+        }
+    }
+    write_to_dnnl_memory(data.data(), v, eng, strm);
+    const float factor = 0.125f;
+    write_to_dnnl_memory(&factor, scale, eng, strm);
+    sdpa(pd).execute(strm,
+            {{DNNL_ARG_QUERIES, q}, {DNNL_ARG_KEYS, k}, {DNNL_ARG_VALUES, v},
+                    {DNNL_ARG_SCALE, scale}, {DNNL_ARG_DST, dst},
+                    {DNNL_ARG_WORKSPACE, ws}});
+    strm.wait();
+    auto *lse = ws.map_data<float>();
+    auto *out = dst.map_data<bfloat16_t>();
+    for (int i = 0; i < 2 * heads * seq; ++i) {
+        EXPECT_NEAR(lse[i], std::log(float(seq)), 1e-5f) << i;
+        EXPECT_EQ(float(out[i * d + i % d]), 1.f) << i;
+    }
+    dst.unmap_data(out);
+    ws.unmap_data(lse);
+}
+
 // An in-primitive Q descale must match folding the same scale into Q on the host
 static void test_query_descale_equivalence(
         memory::dim mb, memory::dim H_q, memory::dim H_kv, memory::dim S_q) {

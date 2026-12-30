@@ -210,6 +210,13 @@ struct verbose_t {
 
     static uint32_t make_debuginfo(uint32_t level) { return level << 24; }
     static uint32_t get_debuginfo(uint32_t flag) { return flag >> 24; }
+
+    // A process that creates device-less engines may have no driver loaded,
+    // so the header must not enumerate runtime devices in it. The call must
+    // precede any verbose output to take effect since the header is printed
+    // once.
+    static void disable_device_enumeration();
+    static bool device_enumeration_enabled();
 };
 
 struct component_t {
@@ -275,6 +282,10 @@ static inline uint32_t get_verbose_dev_mode(
 }
 
 bool get_verbose_timestamp();
+
+// Engine information known only after the engine is created must follow the
+// header, which is otherwise printed by the first verbose message.
+void print_header() noexcept;
 
 // Helpers to print verbose outputs to the console and the logfiles.
 // when logging is disabled, data is printed only to stdout.

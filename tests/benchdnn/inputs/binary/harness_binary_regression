@@ -16,3 +16,16 @@
 
 # Permuted src0 tag (acbd) with scalar broadcast should not assert (MFDNN-14988)
 --reset --allow-enum-tags-only=0 --alg=mul --sdt=f32:f32 --ddt=f32 --stag=acbd:abcd --dtag=acbd 128x12x1x256:1x1x1x1
+
+--reset --alg=ADD,MUL,MAX,GE --sdt=f8_e5m2:f8_e5m2,f8_e4m3:f8_e4m3 --ddt=f8_e5m2,f8_e4m3 --stag=abx:any --inplace=false 2x17x9:2x17x9 2x17x9:1x1x1 2x17x9:1x17x1
+--reset --alg=ADD --sdt=f32:f8_e5m2,f32:f8_e4m3 --ddt=f32 --stag=abx:any --inplace=false 2x17x9:2x17x9 2x17x9:1x1x1
+--reset --alg=ADD --sdt=f8_e5m2:f8_e5m2,f8_e4m3:f8_e4m3 --ddt=f8_e5m2,f8_e4m3 --stag=abx:any --inplace=false --attr-post-ops=sum:0.5+add:f32:per_tensor 2x17x9:2x17x9
+--reset --alg=ADD,MUL,GE --sdt=f8_e5m2:f8_e5m2,f8_e4m3:f8_e4m3 --ddt=f8_e5m2,f8_e4m3 --stag=aBcx16b:aBcx16b,aBcx8b:aBcx8b --inplace=false 2x19x5:2x19x5 2x19x5:1x19x1
+--reset --alg=ADD,MUL --sdt=f8_e5m2:f8_e5m2,f8_e4m3:f8_e4m3 --ddt=f8_e5m2,f8_e4m3 --stag=abcd:acdb,acdb:abcd --inplace=false 2x17x3x5:2x17x3x5
+--reset --sdt=bf16:bf16,f16:f16 --ddt=f8_e4m3 --alg=ADD,MUL,MAX,MIN,SUB,GE --stag=abx:any,axb:any --inplace=false 2x17x9:2x17x9 2x17x9:1x1x1 2x17x9:1x17x1
+--reset --sdt=bf16:bf16,f16:f16 --ddt=f8_e4m3 --alg=ADD,MUL,GE --stag=aBcx16b:aBcx16b,aBcx8b:aBcx8b --inplace=false 2x19x5:2x19x5 2x19x5:1x19x1
+--reset --sdt=bf16:bf16,f16:f16 --ddt=f8_e4m3 --alg=ADD,MUL --stag=abcd:acdb,acdb:abcd --inplace=false 2x17x3x5:2x17x3x5
+--reset --sdt=bf16:bf16,f16:f16 --ddt=f8_e4m3 --attr-scales=src:common:0.5+src1:common:0.25 --attr-post-ops=sum:0.5+add:f32:per_oc,linear:2:0.125 --inplace=false 2x17x9:2x17x9 2x17x9:1x1x1 2x37x33:2x37x33
+--reset --sdt=f32:f32 --ddt=f32 --stag=abx:any,axb:any --inplace=false --attr-post-ops=add:f8_e5m2:per_tensor,add:f8_e4m3:per_tensor,add:f8_e5m2:per_oc,add:f8_e4m3:per_oc,add:f8_e5m2:common,add:f8_e4m3:common 2x17x9:2x17x9 2x17x9:1x1x1
+--reset --stag=aBcx8b:aBcx8b --inplace=false --attr-post-ops=add:f8_e5m2:per_tensor,add:f8_e4m3:per_tensor,add:f8_e5m2:common,add:f8_e4m3:common 2x19x5:2x19x5
+--reset --stag=abx:any,axb:any --inplace=false --attr-post-ops=add:f8_e5m2:common+mul:f8_e4m3:per_oc,add:f8_e4m3:common+mul:f8_e5m2:per_tensor 2x37x33:2x37x33

@@ -1057,20 +1057,23 @@ void jit_io_helper_t<Vmm>::broadcast(
         case data_type::f32: host_->uni_vbroadcastss(dst_vmm, src_addr); break;
         case data_type::bf16:
             assert(bf16_supported_ && "Unsupported data type.");
-            if (is_superset(isa_, avx2_vnni_2))
-                host_->vbcstnebf162ps(dst_vmm, src_addr);
-            else {
+            if (is_superset(isa_, avx512_core)) {
                 host_->vpbroadcastw(dst_vmm, src_addr);
                 convert_to_f32(dst_vmm, dst_vmm, data_type_);
-            }
+            } else if (is_superset(isa_, avx2_vnni_2))
+                host_->vbcstnebf162ps(dst_vmm, src_addr);
+            else
+                assert(!"Unsupported ISA for bf16 broadcast.");
             break;
         case data_type::f16:
             assert(f16_supported_ && "Unsupported data type.");
-            if (is_superset(isa_, avx2_vnni_2))
-                host_->vbcstnesh2ps(dst_vmm, src_addr);
-            else
+            if (is_superset(isa_, avx512_core_fp16))
                 host_->uni_vcvtph2psx(
                         dst_vmm, host_->ptr_b[src_addr.getRegExp()]);
+            else if (is_superset(isa_, avx2_vnni_2))
+                host_->vbcstnesh2ps(dst_vmm, src_addr);
+            else
+                assert(!"Unsupported ISA for f16 broadcast.");
             break;
         case data_type::s32: {
             if (is_superset(isa_, avx512_core)) {
@@ -1086,9 +1089,7 @@ void jit_io_helper_t<Vmm>::broadcast(
         case data_type::f8_e5m2:
             assert(fp8_supported_ && fp8_cvt_
                     && "Unsupported data type or emulation not available.");
-            if (fp8_cvt_)
-                fp8_cvt_->vcvt_f8_to_f32(
-                        dst_vmm, host_->ptr_b[src_addr.getRegExp()]);
+            if (fp8_cvt_) fp8_cvt_->bcst_f8_to_f32(dst_vmm, src_addr);
             break;
         case data_type::s8:
         case data_type::u8: {

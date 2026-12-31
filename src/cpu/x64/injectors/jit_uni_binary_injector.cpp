@@ -663,6 +663,7 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
     }
     JIT_ASSERT(IMPLICATION(needs_ternary_input
                                && rhs_arg_data_type == data_type::f8_e4m3
+                               && !is_superset(isa_, avx10_2)
                                && f8_e4m3_cvt_,
                        !f8_e4m3_cvt_->is_scratch_vmm(vmm_hint))
             && "binary injector: ternary helper vmm aliases fp8 converter "
@@ -3230,6 +3231,25 @@ void jit_uni_binary_injector_t<Vmm>::cvt_to_f32(const Vmm &tmp_vmm) const {
 }
 
 template <typename Vmm>
+static void convert_fp8_native(jit_generator_t *host,
+        const data_type_t &data_type, const Vmm &tmp_vmm,
+        const Xbyak::Operand &src) {
+    const Xbyak::Xmm half = tmp_vmm.isZMM()
+            ? Xbyak::Xmm(Xbyak::Ymm(tmp_vmm.getIdx()))
+            : Xbyak::Xmm(tmp_vmm.getIdx());
+    const Xbyak::Xmm masked_half = tmp_vmm.getOpmaskIdx()
+            ? half | Xbyak::Opmask(tmp_vmm.getOpmaskIdx()) | host->T_z
+            : half;
+    if (data_type == data_type::f8_e5m2) {
+        host->vpmovzxbw(masked_half, src);
+        host->vpsllw(half, half, 8);
+    } else {
+        host->vcvthf82ph(masked_half, src);
+    }
+    host->vcvtph2psx(tmp_vmm, half);
+}
+
+template <typename Vmm>
 void jit_uni_binary_injector_t<Vmm>::execute_broadcast_no_tail(
         const data_type_t &data_type, const Vmm &tmp_vmm,
         const Xbyak::Address &rhs_addr) const {
@@ -3250,12 +3270,24 @@ void jit_uni_binary_injector_t<Vmm>::execute_broadcast_no_tail(
                 assert(!"unsupported ISA for given data type");
             break;
         case data_type::f8_e5m2:
-            assert(f8_e5m2_cvt_);
-            f8_e5m2_cvt_->bcst_f8_to_f32(tmp_vmm, rhs_addr);
+            if (is_superset(isa_, avx10_2)) {
+                host_->vpbroadcastb(Xbyak::Xmm(tmp_vmm.getIdx()), rhs_addr);
+                convert_fp8_native(host_, data_type, tmp_vmm,
+                        Xbyak::Xmm(tmp_vmm.getIdx()));
+            } else {
+                assert(f8_e5m2_cvt_);
+                f8_e5m2_cvt_->bcst_f8_to_f32(tmp_vmm, rhs_addr);
+            }
             break;
         case data_type::f8_e4m3:
-            assert(f8_e4m3_cvt_);
-            f8_e4m3_cvt_->bcst_f8_to_f32(tmp_vmm, rhs_addr);
+            if (is_superset(isa_, avx10_2)) {
+                host_->vpbroadcastb(Xbyak::Xmm(tmp_vmm.getIdx()), rhs_addr);
+                convert_fp8_native(host_, data_type, tmp_vmm,
+                        Xbyak::Xmm(tmp_vmm.getIdx()));
+            } else {
+                assert(f8_e4m3_cvt_);
+                f8_e4m3_cvt_->bcst_f8_to_f32(tmp_vmm, rhs_addr);
+            }
             break;
         case data_type::bf16:
             if (has_avx512_core_) {
@@ -3324,14 +3356,28 @@ void jit_uni_binary_injector_t<Vmm>::execute_broadcast_tail_with_opmask(
                 assert(!"unsupported masked tail processing");
             break;
         case data_type::f8_e5m2:
-            assert(f8_e5m2_cvt_);
-            f8_e5m2_cvt_->bcst_f8_to_f32(
-                    tmp_vmm | tail_opmask | host_->T_z, rhs_addr);
+            if (is_superset(isa_, avx10_2)) {
+                host_->vpbroadcastb(Xbyak::Xmm(tmp_vmm.getIdx()), rhs_addr);
+                convert_fp8_native(host_, data_type,
+                        tmp_vmm | tail_opmask | host_->T_z,
+                        Xbyak::Xmm(tmp_vmm.getIdx()));
+            } else {
+                assert(f8_e5m2_cvt_);
+                f8_e5m2_cvt_->bcst_f8_to_f32(
+                        tmp_vmm | tail_opmask | host_->T_z, rhs_addr);
+            }
             break;
         case data_type::f8_e4m3:
-            assert(f8_e4m3_cvt_);
-            f8_e4m3_cvt_->bcst_f8_to_f32(
-                    tmp_vmm | tail_opmask | host_->T_z, rhs_addr);
+            if (is_superset(isa_, avx10_2)) {
+                host_->vpbroadcastb(Xbyak::Xmm(tmp_vmm.getIdx()), rhs_addr);
+                convert_fp8_native(host_, data_type,
+                        tmp_vmm | tail_opmask | host_->T_z,
+                        Xbyak::Xmm(tmp_vmm.getIdx()));
+            } else {
+                assert(f8_e4m3_cvt_);
+                f8_e4m3_cvt_->bcst_f8_to_f32(
+                        tmp_vmm | tail_opmask | host_->T_z, rhs_addr);
+            }
             break;
         case data_type::bf16:
             host_->vpbroadcastw(tmp_vmm, rhs_addr);
@@ -3483,12 +3529,20 @@ void jit_uni_binary_injector_t<Vmm>::load_rhs_no_tail(
                 assert(!"unsupported ISA for given data type");
             break;
         case data_type::f8_e5m2:
-            assert(f8_e5m2_cvt_);
-            f8_e5m2_cvt_->vcvt_f8_to_f32(tmp_vmm, rhs_addr);
+            if (is_superset(isa_, avx10_2)) {
+                convert_fp8_native(host_, data_type, tmp_vmm, rhs_addr);
+            } else {
+                assert(f8_e5m2_cvt_);
+                f8_e5m2_cvt_->vcvt_f8_to_f32(tmp_vmm, rhs_addr);
+            }
             break;
         case data_type::f8_e4m3:
-            assert(f8_e4m3_cvt_);
-            f8_e4m3_cvt_->vcvt_f8_to_f32(tmp_vmm, rhs_addr);
+            if (is_superset(isa_, avx10_2)) {
+                convert_fp8_native(host_, data_type, tmp_vmm, rhs_addr);
+            } else {
+                assert(f8_e4m3_cvt_);
+                f8_e4m3_cvt_->vcvt_f8_to_f32(tmp_vmm, rhs_addr);
+            }
             break;
         case data_type::bf16:
             if (has_avx512_core_ || is_superset(isa_, avx2_vnni_2)) {
@@ -3540,14 +3594,24 @@ void jit_uni_binary_injector_t<Vmm>::load_rhs_tail_dynamically_with_opmask(
                 assert(!"unsupported masked tail processing");
             break;
         case data_type::f8_e5m2:
-            assert(f8_e5m2_cvt_);
-            f8_e5m2_cvt_->vcvt_f8_to_f32(
-                    tmp_vmm | tail_opmask | host_->T_z, rhs_addr);
+            if (is_superset(isa_, avx10_2)) {
+                convert_fp8_native(host_, data_type,
+                        tmp_vmm | tail_opmask | host_->T_z, rhs_addr);
+            } else {
+                assert(f8_e5m2_cvt_);
+                f8_e5m2_cvt_->vcvt_f8_to_f32(
+                        tmp_vmm | tail_opmask | host_->T_z, rhs_addr);
+            }
             break;
         case data_type::f8_e4m3:
-            assert(f8_e4m3_cvt_);
-            f8_e4m3_cvt_->vcvt_f8_to_f32(
-                    tmp_vmm | tail_opmask | host_->T_z, rhs_addr);
+            if (is_superset(isa_, avx10_2)) {
+                convert_fp8_native(host_, data_type,
+                        tmp_vmm | tail_opmask | host_->T_z, rhs_addr);
+            } else {
+                assert(f8_e4m3_cvt_);
+                f8_e4m3_cvt_->vcvt_f8_to_f32(
+                        tmp_vmm | tail_opmask | host_->T_z, rhs_addr);
+            }
             break;
         case data_type::bf16:
             host_->vpmovzxwd(tmp_vmm | tail_opmask | host_->T_z, rhs_addr);

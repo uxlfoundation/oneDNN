@@ -85,6 +85,8 @@ static bool data_type_supported(const data_type_t dtype, const cpu_isa_t isa) {
         case f16:
             return is_superset(isa, avx512_core_fp16)
                     || is_superset(isa, avx2_vnni_2);
+        case f8_e5m2:
+        case f8_e4m3: return is_superset(isa, avx10_2);
         case f32:
         case s32:
         case s8:
@@ -94,6 +96,8 @@ static bool data_type_supported(const data_type_t dtype, const cpu_isa_t isa) {
 }
 
 static cpu_isa_t get_supported_isa() {
+    if (mayiuse(avx10_2_amx_2)) return avx10_2_amx_2;
+    if (mayiuse(avx10_2)) return avx10_2;
     if (mayiuse(avx512_core_fp16)) return avx512_core_fp16;
     if (mayiuse(avx512_core_bf16)) return avx512_core_bf16;
     if (mayiuse(avx512_core)) return avx512_core;
@@ -137,10 +141,25 @@ status_t jit_uni_binary_t::pd_t::init(const engine_t *engine) {
             VERBOSE_ISA_DT_MISMATCH);
     VDISPATCH_BINARY(data_format_supported(src0_md_, conf_.isa),
             VERBOSE_ISA_DT_MISMATCH);
+    const auto is_fp8 = [](data_type_t dt) {
+        return utils::one_of(dt, f8_e5m2, f8_e4m3);
+    };
+    const bool uses_fp8 = is_fp8(conf_.src0_type) || is_fp8(conf_.src1_type)
+            || is_fp8(conf_.dst_type)
+            || (is_ternary_op() && is_fp8(src_md(2)->data_type));
+    VDISPATCH_BINARY(!uses_fp8 || src0_md_.is_plain()
+                    || src0_md_.blocking_desc().inner_blks[0] == 16,
+            VERBOSE_UNSUPPORTED_TAG);
     VDISPATCH_BINARY(
             set_default_params() == status::success, VERBOSE_UNSUPPORTED_TAG);
     VDISPATCH_BINARY(!has_zero_dim_memory(), VERBOSE_EMPTY_TENSOR, "src0");
-    VDISPATCH_BINARY(IMPLICATION(!conf_.is_i8, src0_md_ == dst_md_),
+    const bool is_xf16_to_f8_e4m3 = utils::one_of(conf_.src0_type, bf16, f16)
+            && conf_.src1_type == conf_.src0_type && conf_.dst_type == f8_e4m3;
+    VDISPATCH_BINARY(IMPLICATION(!conf_.is_i8,
+                             src0_md_ == dst_md_
+                                     || (is_xf16_to_f8_e4m3
+                                             && src0_md_.similar_to(
+                                                     dst_md_, true, false))),
             VERBOSE_INCONSISTENT_MDS, "src", "dst");
     VDISPATCH_BINARY(
             is_applicable(), "not applicable for current implementation");
@@ -516,7 +535,10 @@ bool jit_uni_binary_t::post_ops_ok(const primitive_attr_t *attr,
     // data type of int8 dst is allowed to differ from src0 unless there is a sum postop
     // TODO: remove this limitation as it appears unnecessary
     if (p.find(primitive_kind::sum) != -1)
-        if (src0_d.data_type() != dst_d.data_type()) return false;
+        if (src0_d.data_type() != dst_d.data_type()
+                && !(utils::one_of(src0_d.data_type(), bf16, f16)
+                        && dst_d.data_type() == f8_e4m3))
+            return false;
 
     // no prelu support
     if (p.find(primitive_kind::prelu) != -1) return false;
@@ -527,6 +549,23 @@ bool jit_uni_binary_t::post_ops_ok(const primitive_attr_t *attr,
     const bool is_i8 = utils::one_of(dst_d.data_type(), s8, u8);
 
     for (int i = 0; i < p.len(); i++) {
+        if (!is_superset(isa, avx10_2)) {
+            const auto is_fp8 = [](data_type_t dt) {
+                return utils::one_of(dt, f8_e5m2, f8_e4m3);
+            };
+            if (p.entry_[i].is_sum()
+                    && is_fp8(p.get_sum_dt(dst_d.data_type(), i)))
+                return false;
+            if (is_binary(i)) {
+                if (is_fp8(p.entry_[i].binary.src1_desc.data_type))
+                    return false;
+                if (p.entry_[i].is_binary_with_ternary_op()
+                        && is_fp8(binary_injector::get_src2_desc(
+                                p.entry_[i], dst_d)
+                                          .data_type))
+                    return false;
+            }
+        }
         if (is_binary(i)) {
             const auto &post_ops_mem = p.entry_[i].binary.src1_desc;
             const bool is_src1_bf16 = post_ops_mem.data_type == data_type::bf16;
@@ -615,11 +654,13 @@ binary_kernel_t *create_binary_kernel(
     const auto blk_size = src0_d.blocking_desc().inner_blks[0];
     const auto is_plain_layout = src0_d.is_plain();
     switch (conf.isa) {
+        case avx10_2_amx_2:
+        case avx10_2:
         case avx512_core_fp16:
         case avx512_core_bf16:
         case avx512_core: {
             const bool use_tail_kernel = tail_kernel
-                    && (conf.isa == avx512_core_fp16 || !conf.is_i8);
+                    && (is_superset(conf.isa, avx512_core_fp16) || !conf.is_i8);
             if (blk_size == 16 || is_plain_layout) {
                 using kernel_t = jit_uni_binary_kernel_t<Xbyak::Zmm>;
                 return new kernel_t(pd, conf, use_tail_kernel);
@@ -649,7 +690,8 @@ status_t jit_uni_binary_t::init(engine_t *engine) {
     CHECK(safe_ptr_assign(
             kernel_, create_binary_kernel(pd(), false /*tail_kernel*/)));
 
-    if (utils::one_of(pd()->dst_md(0)->data_type, f32, s32, bf16, f16)) {
+    if (utils::one_of(pd()->dst_md(0)->data_type, f32, s32, bf16, f16, f8_e5m2,
+                f8_e4m3)) {
         const memory_desc_wrapper src0_d(pd_->src_md(0));
         const auto &simd_w = kernel_->simd_w();
         const auto oc = src0_d.ndims() >= 2 ? src0_d.dims()[1] : 1;

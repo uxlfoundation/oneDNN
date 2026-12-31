@@ -109,7 +109,8 @@ jit_uni_binary_kernel_t<Vmm>::jit_uni_binary_kernel_t(
                     vreg_bf16_emu_3_, reg_tmp_, vreg_bf16_emu_4_},
             create_saturation_vmm_map(),
             io::io_gather_conf_t {simd_w_, full_mask_, vmm_full_mask_.getIdx(),
-                    reg_tmp_, reg_tmp1_, vmm_tmp_gather_.getIdx()});
+                    reg_tmp_, reg_tmp1_, vmm_tmp_gather_.getIdx()},
+            io::io_emu_fp8_conf_t {26, 27, 28, 29, 30, 5, reg_tmp_});
     init();
 }
 
@@ -167,7 +168,10 @@ void jit_uni_binary_kernel_t<Vmm>::apply_postops(int unroll, bool tail) {
 
         mov(reg_tmp1_, reg_dst_);
         mov(reg_tmp_, reg_offt_dst);
-        if (!conf_.is_i8) shl(reg_tmp_, is_xf16(conf_.dst_type) ? 1 : 2);
+        if (!conf_.is_i8) {
+            const auto dt_size = types::data_type_size(conf_.dst_type);
+            if (dt_size > 1) shl(reg_tmp_, dt_size == 2 ? 1 : 2);
+        }
         add(reg_tmp1_, reg_tmp_);
 
         for (int vmm_idx = 1; vmm_idx < unroll + vmm_start_idx_; vmm_idx++) {
@@ -238,10 +242,10 @@ Address jit_uni_binary_kernel_t<Vmm>::src2_ptr(size_t offt) {
 
 template <typename Vmm>
 Address jit_uni_binary_kernel_t<Vmm>::dst_ptr(size_t offt) {
-    const int src0_type_size
-            = static_cast<int>(types::data_type_size(conf_.src0_type));
+    const int dst_type_size
+            = static_cast<int>(types::data_type_size(conf_.dst_type));
     const auto &reg_offt_dst
-            = conf_.is_i8 ? reg_offt_dst_ : (reg_offt_src0_ * src0_type_size);
+            = conf_.is_i8 ? reg_offt_dst_ : (reg_offt_src0_ * dst_type_size);
     return vmmword[reg_dst_ + reg_offt_dst + offt];
 }
 
@@ -727,6 +731,7 @@ void jit_uni_binary_kernel_t<Vmm>::generate() {
         forward();
     postamble();
 
+    io_.prepare_table_fp8();
     if ((conf_.with_eltwise || conf_.is_i8 || conf_.do_sum)
             && postops_injector_)
         postops_injector_->prepare_table(/* generate = */ true);

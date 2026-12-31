@@ -112,3 +112,26 @@
 # weights zero points varying over batch were applied from the first batch only
 # TODO: CPU is unimplemented. Enable once support is added.
 # --reset --dt=f16:u8:f32 --attr-zero-points=wei:per_tensor:s32:64x1 2x16x64:2x64x32_n"wei_zp_batch_vector"
+
+# Trailing batch dimensions broadcast in weights are folded into M.
+--reset --dt=bf16,f16,f32,u8:s8:s32 --stag=abcde --wtag=abcde,any --dtag=abcde 3x5x4x1x256:3x5x1x256x96_n"fold_bcast_batch_m1" 3x5x4x7x256:3x5x1x256x96_n"fold_bcast_batch_mN" 2x3x4x70x128:2x3x1x128x64_n"fold_bcast_batch_mN_big"
+--reset --dt=bf16 --stag=abcdef --wtag=abcdef --dtag=abcdef 2x3x4x5x2x64:2x3x1x1x64x33_n"fold_bcast_batch_two_dims" 2x3x4x5x2x64:1x3x4x1x64x33_n"fold_bcast_batch_other_bcast"
+--reset --dt=bf16,f32 --stag=abcd --wtag=abcd,any,abdc --dtag=abcd 6x4x1x64:6x1x64x32_n"fold_bcast_batch_4d"
+--reset --dt=bf16 --stag=abcde --wtag=abcde --dtag=abcde --bia-dt=f32 --bia_mask=16 --attr-post-ops=,sum+relu,add:f32:common 3x5x4x7x256:3x5x1x256x96_n"fold_bcast_batch_postops"
+# Runtime batch dimensions must not be folded.
+--reset --dt=bf16 --stag=abcde --wtag=abcde --dtag=abcde --runtime_dims_masks=1:1 2x3x4x8x64:2x3x1x64x32_n"fold_bcast_batch_runtime_dim0"
+# The M stride of a folded src is not K: the copy of A must step by K, not by the stride of the unit M dimension.
+--reset --dt=u8:s8:f32 --attr-zero-points=wei:common:2 --strides=5120x1024x256x512x1:: --wtag=abcde --dtag=abcde 3x5x4x1x256:3x5x1x256x96_n"fold_bcast_batch_m1_mstride_wei_zp"
+--reset --dt=f32 --attr-fpmath=bf16 --strides=5120x1024x256x512x1:: --wtag=abcde --dtag=abcde 3x5x4x1x256:3x5x1x256x96_n"fold_bcast_batch_m1_mstride_bf32"
+# Src is broadcast in the remaining batch dimension.
+--reset --dt=bf16,f32 --stag=abcde --wtag=abcde --dtag=abcde 1x5x4x1x64:3x5x1x64x32_n"fold_bcast_batch_src_bcast"
+# s8:s8 requires the compensation of B.
+--reset --dt=s8:s8:s32 --stag=abcde --wtag=abcde --dtag=abcde 3x5x4x7x256:3x5x1x256x96_n"fold_bcast_batch_s8s8" 3x5x4x1x256:3x5x1x256x96_n"fold_bcast_batch_m1_s8s8"
+# Weights scales vary over the batch dimensions. The gemm implementations do not
+# support such scales for weights broadcast in the batch dimensions.
+--reset --skip-impl=gemm --dt=u8:s8:f32,bf16 --stag=abcde --wtag=abcde --dtag=abcde --attr-scales=wei:19:f32 3x5x4x7x256:3x5x1x256x96_n"fold_bcast_batch_wei_scales_batch" 3x5x4x1x256:3x5x1x256x96_n"fold_bcast_batch_m1_wei_scales_batch"
+# B is broadcast in all the batch dimensions: the fold is followed by the full merge of the remaining batch dimensions.
+--reset --dt=bf16,f32,u8:s8:s32 --stag=abcde --wtag=abcde --dtag=abcde 3x5x4x1x256:1x1x1x256x96_n"fold_bcast_batch_full_bcast_m1" 3x5x4x7x256:1x1x1x256x96_n"fold_bcast_batch_full_bcast_mN"
+# Quantization which doesn't depend on M (common src and dst scales and zero-points) doesn't prevent the fold.
+--reset --dt=u8:s8:f32 --stag=abcde --wtag=abcde --dtag=abcde --attr-scales=src:common:2:f32,dst:common:0.5:f32,src:common:2:f32+wei:per_oc:f32+dst:common:0.5:f32 3x5x4x7x256:3x5x1x256x96_n"fold_bcast_batch_common_scales" 3x5x4x1x256:3x5x1x256x96_n"fold_bcast_batch_m1_common_scales"
+--reset --dt=u8:s8:u8,s8:s8:s32 --stag=abcde --wtag=abcde --dtag=abcde --attr-zero-points=src:common:3,dst:common:3,src:common:3+dst:common:3 3x5x4x7x256:3x5x1x256x96_n"fold_bcast_batch_common_zps" 3x5x4x1x256:3x5x1x256x96_n"fold_bcast_batch_m1_common_zps"

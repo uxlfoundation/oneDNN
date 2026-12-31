@@ -167,8 +167,8 @@ void mem_advice_init(brgemm_matmul_conf_t &bgmmc) {
 }
 
 // TODO: add support of post-ops with multiple binary and eltwise execution
-bool post_ops_ok(brgemm_matmul_conf_t &bgmmc, const primitive_attr_t &attr,
-        const memory_desc_wrapper &dst_d,
+bool post_ops_ok(const brgemm_matmul_conf_t &bgmmc,
+        const primitive_attr_t &attr, const memory_desc_wrapper &dst_d,
         bool limit_bcast_strategies_set = false) {
     using namespace injector;
 
@@ -244,17 +244,18 @@ bool post_ops_ok(brgemm_matmul_conf_t &bgmmc, const primitive_attr_t &attr,
 // (src or wei or dst) with minimal overhead, by using
 // `batch_offset = b * b_stride`, where `b` is the flattened batch index
 // iterated in logical (row-major) order and `b_stride` is the stride of
-// the innermost batch dimension (strides[ndims - 3]).
+// the innermost batch dimension (strides[batch_ndims - 1]).
 // This is only valid when the batch dimensions form a contiguous
 // row-major nesting, i.e. every batch dimension `d` satisfies
-// `strides[d] == b_stride * prod(dims[d + 1 .. ndims - 3])`.
-bool is_batch_layout_trivial(const memory_desc_wrapper &mdw) {
-    const int ndims = mdw.ndims();
-    if (ndims <= 3) return true;
+// `strides[d] == b_stride * prod(dims[d + 1 .. batch_ndims - 1])`.
+// Only the first `batch_ndims` batch dimensions are checked.
+bool is_batch_layout_trivial(
+        const memory_desc_wrapper &mdw, const int batch_ndims) {
+    if (batch_ndims <= 1) return true;
 
     const auto &dims = mdw.dims();
     const auto &strides = mdw.strides();
-    const int innermost_batch_idx = ndims - 3;
+    const int innermost_batch_idx = batch_ndims - 1;
     dim_t expected_stride = strides[innermost_batch_idx];
     if (expected_stride == 0) return false;
     for (int d = innermost_batch_idx; d >= 0; --d) {
@@ -264,6 +265,22 @@ bool is_batch_layout_trivial(const memory_desc_wrapper &mdw) {
         expected_stride *= dims[d];
     }
     return true;
+}
+
+bool is_src_plain(const memory_desc_wrapper &src_d,
+        const cpu::matmul::matmul_helper_t &helper) {
+    if (helper.transA() == 'N') return true;
+
+    // Only the M == 1 case is ambiguous, otherwise `transA()` is accurate.
+    // Both layouts have the K stride equal to 1 then and differ only in the M
+    // stride, which doesn't affect addressing of a single row: it's at least K
+    // for plain and 1 for transposed.
+    const int ndims = src_d.ndims();
+    const auto &strides = src_d.blocking_desc().strides;
+    // `is_canonical()` ignores the strides of unit dimensions, so the M stride
+    // must be checked as well, `lda` is derived from it.
+    return helper.M() == 1 && strides[ndims - 1] == 1
+            && strides[ndims - 2] >= helper.K() && src_d.is_canonical();
 }
 
 bool dims_adjacent(const memory_desc_wrapper &mdw, const int outer_dim,
@@ -845,9 +862,17 @@ status_t brgemm_matmul_conf_utils_t::set_or_check_tags(memory_desc_t &A_md,
                     // by the wei_tag string, due to all the permutations of the
                     // batch. Only the gemm dimensions "m, k" are accurately
                     // represented in the string representing transposed or not.
-                    bgmmc.src_tag = helper.transA() == 'N'
-                            ? plain_tensor_layout_tag
-                            : transposed_tensor_layout_tag;
+                    // For M == 1, `transA()` may report a transposed src
+                    // even when it is plain (M stride >= K), so the tag of
+                    // folded problems, whose M is no longer 1, comes from
+                    // `is_src_plain`. Unfolded problems keep the `transA()`
+                    // tag as before, to not change their dispatch.
+                    const bool src_plain = helper.transA() == 'N'
+                            || (bgmmc.n_folded_batch_dims > 0
+                                    && is_src_plain(
+                                            memory_desc_wrapper(A_md), helper));
+                    bgmmc.src_tag = src_plain ? plain_tensor_layout_tag
+                                              : transposed_tensor_layout_tag;
                 }
                 if (!IMPLICATION(bgmmc.src_tag == transposed_tensor_layout_tag,
                             is_adbc_allowed || is_int8_avx512_core
@@ -2199,7 +2224,7 @@ status_t compute_blocking_heuristic_amx(brgemm_matmul_conf_t &bgmmc,
 status_t compute_blocking_heuristic(brgemm_matmul_conf_t &bgmmc,
         const brgemm_matmul_conf_utils_t &bm_conf_utils,
         const memory_desc_wrapper &dst_d, const primitive_attr_t &attr) {
-    const dim_t actual_ldd = bgmmc.M == 1
+    const dim_t actual_ldd = bgmmc.M == 1 || bgmmc.n_folded_batch_dims > 0
             ? bgmmc.N
             : dst_d.blocking_desc().strides[bgmmc.ndims - 2];
     // Loop-invariant across every blocking candidate, so set it once here.
@@ -2281,6 +2306,103 @@ status_t compute_blocking_heuristic(brgemm_matmul_conf_t &bgmmc,
     apply_per_k_constraints(bgmmc, k_group, actual_ldd);
     return status::success;
 }
+
+namespace {
+// Conditions on the quantization and post-ops of a problem which are required
+// to merge batch dimensions into M, either all of them (the full merge) or the
+// trailing ones broadcast in B (the fold). The layout conditions differ, as the
+// full merge keeps the strides of src and dst while the fold replaces them with
+// dense ones.
+bool can_merge_batch_dims_into_M(const brgemm_matmul_conf_t &bgmmc,
+        const primitive_attr_t &attr, const memory_desc_wrapper &dst_d) {
+    // Per-M source quantization (scales or zero-points) is indexed by the
+    // original M dimension and broadcast across batch. Merging batch into M
+    // would make the kernel address those per-M quant buffers with the fused
+    // (batch * M) row index, reading past the buffer for the extra rows.
+    // Per-batch source quantization is indexed by the original batch index.
+    // TODO: Enable fused indexing for fused batches.
+    const bool src_quant_ok = !bgmmc.is_src_scale_per_m
+            && !bgmmc.is_src_zp_per_m && bgmmc.src_scales_batch_stride == 0
+            && bgmmc.src_zp_batch_stride == 0;
+    if (!src_quant_ok) return false;
+
+    // Binary post-ops broadcast strategies are limited as for the full merge.
+    // The destination quantization (common scales and zero-point) doesn't
+    // depend on M.
+    return post_ops_ok(
+            bgmmc, attr, dst_d, true /* limit_bcast_strategies_set */);
+}
+
+// Returns the product of the trailing batch dimensions which can be folded into
+// M, and their number in `n_fold`. Such dimensions are broadcast in B, so rows
+// of A that differ only in them are multiplied by the same B matrix and form a
+// single bigger M. Unlike the full merge of all the batch dimensions in
+// `init_brgemm_matmul_conf`, the fold keeps the remaining batch dimensions,
+// which allows partially broadcast B (e.g. 15x32x4x1xK : 15x32x1xKxN) to be
+// handled as 15x32x4xK : 15x32xKxN.
+// At least one batch dimension is always kept, the full merge handles the rest.
+// Returns 0 (and `n_fold` is 0) if nothing can be folded.
+dim_t get_foldable_batch_dims_prod(brgemm_matmul_conf_t &bgmmc,
+        const brgemm_matmul_conf_utils_t &bm_conf_utils,
+        const matmul_helper_t &helper, const memory_desc_wrapper &weights_d,
+        const memory_desc_wrapper &src_d, const memory_desc_wrapper &dst_d,
+        const primitive_attr_t &attr, int &n_fold) {
+    n_fold = 0;
+    // Runtime batch dimensions are rejected by `init_brgemm_matmul_conf`
+    // checking `is_runtime_value(bgmmc.batch)`, so the batch must stay
+    // untouched in that case: dividing the runtime value would hide it.
+    if (is_runtime_value(bgmmc.batch)) return 0;
+
+    int n_dims = 0;
+    dim_t fold_prod = 1;
+    for (int d = bgmmc.batch_ndims - 1; d >= 1; d--) {
+        if (weights_d.dims()[d] != 1) break;
+        // The matmul descriptor guarantees `dst == src` where weights are
+        // broadcast, so rows of A along this dimension are not broadcast.
+        assert(src_d.dims()[d] == dst_d.dims()[d]);
+        n_dims++;
+        fold_prod *= dst_d.dims()[d];
+    }
+    if (n_dims == 0 || fold_prod == 1) return 0;
+
+    // Offsets of the folded problem are computed assuming dense A and C, so
+    // only canonical (or `any`, which resolves to it) layouts are supported.
+    // A must also resolve to the plain tag, which `is_canonical()` doesn't
+    // guarantee: it ignores the strides of unit dimensions, so e.g. an M == 1
+    // src with M stride 1 is canonical but resolves to the transposed tag.
+    const auto is_dense_plain = [](const memory_desc_wrapper &mdw) {
+        return mdw.format_any() || mdw.is_canonical();
+    };
+    const bool src_plain = src_d.format_any() || is_src_plain(src_d, helper);
+    const bool layout_ok = is_dense_plain(src_d) && src_plain
+            && is_dense_plain(dst_d) && bgmmc.N > 1 && bgmmc.K > 1;
+
+    const bool static_dims_ok
+            = !bgmmc.is_runtime_M && !bgmmc.is_runtime_N && !bgmmc.is_runtime_K;
+
+    const bool features_ok = !bgmmc.with_reduce && !bgmmc.packed_sparse_weights;
+
+    if (!(layout_ok && static_dims_ok && features_ok)) return 0;
+
+    // Quantization and post-ops conditions shared with the full merge.
+    if (!can_merge_batch_dims_into_M(bgmmc, attr, dst_d)) return 0;
+
+    // An M == 1 problem which GEMV can handle is folded only if the fold is 3
+    // or more (a fold of 2 was slower than GEMV with AMX on some platforms)
+    // and, for bf16, the kernel uses AMX (non-AMX bf16 was slower than GEMV at
+    // any fold size, while f32 and f16 gained or were on par).
+    constexpr dim_t min_fold_prod_over_gemv = 3;
+    const bool prefer_gemv = fold_prod < min_fold_prod_over_gemv
+            || (bm_conf_utils.is_bf16() && !bgmmc.is_amx);
+    if (prefer_gemv
+            && is_gemv_applicable(bgmmc, bm_conf_utils, *src_d.md_,
+                    *weights_d.md_, *dst_d.md_, attr))
+        return 0;
+
+    n_fold = n_dims;
+    return fold_prod;
+}
+} // namespace
 
 status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
         const matmul_desc_t &mmd, memory_desc_t &src_md,
@@ -2748,6 +2870,17 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
         }
     }
 
+    // Fold trailing batch dimensions which are broadcast in B into M. It's done
+    // before the GEMV applicability check as it changes M.
+    int n_fold = 0;
+    if (const dim_t fold_prod = get_foldable_batch_dims_prod(bgmmc,
+                bm_conf_utils, helper, weights_d, src_d, dst_d, attr, n_fold)) {
+        bgmmc.n_folded_batch_dims = n_fold;
+        bgmmc.batch_ndims -= n_fold;
+        bgmmc.M *= fold_prod;
+        bgmmc.batch /= fold_prod;
+    }
+
     bgmmc.is_gemv = is_gemv_applicable(
             bgmmc, bm_conf_utils, src_md, weights_md, dst_md, attr);
 
@@ -2819,7 +2952,7 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
             VERBOSE_RUNTIMEDIM_UNSUPPORTED)
 
     bgmmc.batch_without_first_dim
-            = bgmmc.batch_ndims > 1 ? helper.batch() / dst_d.dims()[0] : 0;
+            = bgmmc.batch_ndims > 1 ? bgmmc.batch / dst_d.dims()[0] : 0;
 
     // required granularity for k dimension
     bgmmc.required_k_granularity = bgmmc.is_amx
@@ -2839,6 +2972,19 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     bgmmc.wei_k_blk = get_wei_k_blk(bgmmc.wei_dt);
 
     VCHECK_BG(bm_conf_utils.set_or_check_B_tag(weights_md, helper),
+            VERBOSE_UNSUPPORTED_TAG);
+
+    // Folded batch dimensions require plain A and C, and B which doesn't use
+    // the permuted batch layouts. The fold is only done for canonical (or
+    // `any`) A and C, which resolve to the plain tags, and the folded B
+    // dimensions are unit, so `acbd`/`adbc` B also matches the plain tag.
+    // This is guaranteed by `get_foldable_batch_dims_prod`. It is kept as a
+    // safety check: M and batch are already changed at this point, so a
+    // failure rejects the implementation instead of skipping the fold.
+    VCONDCHECK_BG(IMPLICATION(bgmmc.n_folded_batch_dims > 0,
+                          bm_conf_utils.check_is_plain(bgmmc.src_tag)
+                                  && bm_conf_utils.check_is_plain(bgmmc.dst_tag)
+                                  && !one_of(bgmmc.wei_tag, acbd, adbc)),
             VERBOSE_UNSUPPORTED_TAG);
 
     bgmmc.req_wei_vnni_downconvert = bm_conf_utils.wei_down_convert_to_vnni();
@@ -2902,25 +3048,13 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
     const bool m_and_k_adjacent
             = dims_adjacent(src_d, bgmmc.ndims - 2, bgmmc.ndims - 1);
 
-    // Per-M source quantization (scales or zero-points) is indexed by the
-    // original M dimension and broadcast across batch. Merging batch into M
-    // would make the kernel address those per-M quant buffers with the fused
-    // (batch * M) row index, reading past the buffer for the extra rows.
-    // TODO: Enable fused indexing for fused batches.
-    const bool src_quant_per_m
-            = bgmmc.is_src_scale_per_m || bgmmc.is_src_zp_per_m;
-
     // We cannot change M at this point as all gemv related parameters have
     // already been set up.
-    // TODO: move this logic into a dedicated function. The conditions that
-    // guard the merge are currently scattered across several helpers and this
-    // call site.
     const bool merge_batch_dims_into_M = !(bgmmc.is_gemv && bgmmc.gemv_swap_a_b)
             && bgmmc.batch > 1 && bgmmc.bcast_B_desc.bcast_across_all_batch_dims
             && plain_A_layout && helper.is_src_dst_layout_batch_fusable()
-            && post_ops_ok(
-                    bgmmc, attr, dst_d, true /* limit_bcast_strategies_set */)
-            && m_and_k_adjacent && !src_quant_per_m;
+            && m_and_k_adjacent
+            && can_merge_batch_dims_into_M(bgmmc, attr, dst_d);
     if (merge_batch_dims_into_M) {
         bgmmc.M *= bgmmc.batch;
         bgmmc.batch = 1;
@@ -3010,6 +3144,19 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
         bgmmc.B_strides[d]
                 = bgmmc.b_dt_sz * weights_d.blocking_desc().strides[dim];
         bgmmc.C_strides[d] = bgmmc.c_dt_sz * dst_d.blocking_desc().strides[dim];
+    }
+
+    // For folded batch dimensions A and C are canonical: rows of the fused M
+    // are contiguous and the batch stride is the size of the fused matrix.
+    // B keeps its layout, only the batch dimension its stride refers to
+    // changes.
+    if (bgmmc.n_folded_batch_dims > 0) {
+        bgmmc.A_strides[1] = bgmmc.a_dt_sz * bgmmc.K;
+        bgmmc.A_strides[2] = bgmmc.a_dt_sz * bgmmc.M * bgmmc.K;
+        bgmmc.C_strides[1] = bgmmc.c_dt_sz * bgmmc.N;
+        bgmmc.C_strides[2] = bgmmc.c_dt_sz * bgmmc.M * bgmmc.N;
+        bgmmc.B_strides[2] = bgmmc.b_dt_sz
+                * weights_d.blocking_desc().strides[bgmmc.batch_ndims - 1];
     }
 
     // We need to adjust A_strides if the batched dimensions are merged into M
@@ -3141,9 +3288,14 @@ status_t init_brgemm_matmul_conf(cpu_isa_t isa, brgemm_matmul_conf_t &bgmmc,
                 : bgmmc.LDD;
     }
 
-    bgmmc.is_src_batch_layout_trivial = is_batch_layout_trivial(src_d);
-    bgmmc.is_wei_batch_layout_trivial = is_batch_layout_trivial(weights_d);
-    bgmmc.is_dst_batch_layout_trivial = is_batch_layout_trivial(dst_d);
+    // A and C are canonical for folded batch dimensions.
+    const bool folded = bgmmc.n_folded_batch_dims > 0;
+    bgmmc.is_src_batch_layout_trivial
+            = folded || is_batch_layout_trivial(src_d, bgmmc.batch_ndims);
+    bgmmc.is_wei_batch_layout_trivial
+            = is_batch_layout_trivial(weights_d, bgmmc.batch_ndims);
+    bgmmc.is_dst_batch_layout_trivial
+            = folded || is_batch_layout_trivial(dst_d, bgmmc.batch_ndims);
 
     // Sets things related to chunks and others
     init_aux_values(bgmmc, src_d, weights_d, dst_d);
@@ -3603,6 +3755,21 @@ void init_aux_values(brgemm_matmul_conf_t &bgmmc,
     bgmmc.C_ptr_shift_b = dst_d.matches_one_of_tag(acbd)
             ? dst_d.blocking_desc().strides[0] * bgmmc.c_dt_sz
             : 0;
+
+    if (bgmmc.n_folded_batch_dims > 0) {
+        // A and C are canonical and B is not tagged as a permuted layout (see
+        // `init_brgemm_matmul_conf`), so none of the batch dimensions is
+        // permuted. Plain tags which also match `acbd`/`adbc` due to unit
+        // dimensions must not dispatch to the permuted batch codepath, as it
+        // relies on the batch dimensions which were folded.
+        bgmmc.A_ptr_shift_b = 0;
+        bgmmc.B_ptr_shift_b = 0;
+        bgmmc.C_ptr_shift_b = 0;
+        // Fused rows of A are K apart. The src M stride can't be used: for an
+        // original M == 1 it belongs to a unit dimension and may be any value
+        // >= K.
+        bgmmc.copy_A_src_stride = bgmmc.a_dt_sz * bgmmc.K;
+    }
 
     bgmmc.post_ops_applicable = one_of(true, bgmmc.with_sum, bgmmc.with_bias,
             bgmmc.with_src_scales,

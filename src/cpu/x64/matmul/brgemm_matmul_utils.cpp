@@ -175,6 +175,9 @@ bool post_ops_ok(brgemm_matmul_conf_t &bgmmc, const primitive_attr_t &attr,
     const auto &post_ops = attr.post_ops_;
     const auto ndims = dst_d.ndims();
 
+    const bool along_m = bgmmc.gemv_strategy == gemv_strategy_t::n1_A_trans;
+    const int vectorized_dim = ndims - (along_m ? 2 : 1);
+
     bool is_binary_po_per_oc_sp_bcast {};
     bool is_binary_po_per_oc_d_bcast {};
     bool is_binary_po_channel_bcast {};
@@ -237,7 +240,8 @@ bool post_ops_ok(brgemm_matmul_conf_t &bgmmc, const primitive_attr_t &attr,
                             post_ops, &dst_d, false /*sum_at_pos_0_only*/,
                             false /*sum_requires_scale_one*/,
                             false /*sum_requires_zp_zero*/,
-                            true /*sum_requires_same_params*/, bcast_set));
+                            true /*sum_requires_same_params*/, bcast_set,
+                            vectorized_dim));
 }
 
 // Trivial: The motivation is to compute batch offset for a memory

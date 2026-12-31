@@ -166,7 +166,7 @@ static bool rhs_dense_along_dst_inner_dim(
 
 bool is_supported(cpu_isa_t isa, const dnnl::impl::memory_desc_t &src1_desc,
         const memory_desc_wrapper &dst_d,
-        const bcast_set_t &supported_strategy_set) {
+        const bcast_set_t &supported_strategy_set, int vectorized_dim) {
     VCHECK_BIN_INJ_BOOL(is_data_supported(isa, src1_desc.data_type),
             VERBOSE_ISA_DT_MISMATCH);
     const memory_desc_wrapper rhs_d(src1_desc);

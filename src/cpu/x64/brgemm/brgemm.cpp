@@ -481,7 +481,8 @@ status_t brgemm_desc_set_postops(brgemm_desc_t *brg,
                                     broadcasting_strategy_t::per_hw,
                                     broadcasting_strategy_t::batch,
                                     broadcasting_strategy_t::spatial,
-                                    broadcasting_strategy_t::no_broadcast})))
+                                    broadcasting_strategy_t::no_broadcast},
+                            brg->postops_vectorized_dim())))
         return status::unimplemented;
 
     const auto sum_idx = post_ops.find(primitive_kind::sum);

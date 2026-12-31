@@ -90,6 +90,8 @@ namespace ir {
 //                    right-hand-side argument pointer array
 //   dst_orig_off   - byte offset in the kernel argument struct of the
 //                    destination origin pointer
+//   vectorized_dim - logical destination dimension along which consecutive
+//                    SIMD lanes hold output elements. Unspecified if negative.
 struct postops_config_t {
     const post_ops_t *post_ops = nullptr;
     const memory_desc_t *dst_md = nullptr;
@@ -97,6 +99,7 @@ struct postops_config_t {
             = binary_injector::get_all_strategies_supported_by_injector();
     int rhs_arg_offset = 0;
     dim_t dst_orig_off = 0;
+    int vectorized_dim = -1;
 };
 
 // Loads the first `max_regs` right-hand-side arguments of the post-ops of `cfg`
@@ -155,11 +158,14 @@ struct postops_injector_t {
     // eltwise_opmask     - AVX-512 opmask the eltwise injector uses as scratch
     // binary_tail_opmask - AVX-512 opmask holding the `tail_elems` pattern for
     //                      the binary injector
+    // vectorized_dim     - logical destination dimension along which the
+    //                      kernel vectorizes its output
     DNNL_API postops_injector_t(jit_generator_t &gen, cpu_isa_t isa,
             const post_ops_t &post_ops, const memory_desc_t &dst_md,
             const bcast_set_t &bcast_set, const Xbyak::Reg64 &param_reg,
             int rhs_arg_offset, dim_t dst_orig_off, int tail_elems,
-            int eltwise_opmask, int binary_tail_opmask);
+            int eltwise_opmask, int binary_tail_opmask,
+            int vectorized_dim = -1);
 
     postops_injector_t(const postops_injector_t &) = delete;
     postops_injector_t &operator=(const postops_injector_t &) = delete;

@@ -133,7 +133,7 @@ postops_injector_t::postops_injector_t(jit_generator_t &gen, cpu_isa_t isa,
         const post_ops_t &post_ops, const memory_desc_t &dst_md,
         const bcast_set_t &bcast_set, const Xbyak::Reg64 &param_reg,
         int rhs_arg_offset, dim_t dst_orig_off, int tail_elems,
-        int eltwise_opmask, int binary_tail_opmask)
+        int eltwise_opmask, int binary_tail_opmask, int vectorized_dim)
     : is_zmm_(is_superset(isa, avx512_core))
     , tail_elems_(tail_elems)
     , binary_tail_opmask_(binary_tail_opmask) {
@@ -160,10 +160,11 @@ postops_injector_t::postops_injector_t(jit_generator_t &gen, cpu_isa_t isa,
     // accumulator address into its destination position. `tail_elems` is the
     // element count a partial load reads, as an integer on avx2 and through
     // `binary_tail_opmask` on avx512.
-    const binary_injector::rhs_arg_static_params_t rhs_sp {
-            rhs_dt_helper_vmm_idx, gen.r14, gen.r15, gen.r13, preserve_gpr,
-            preserve_vmm, rhs_arg_offset, dst_orig_off, dst_d, tail_elems,
+    binary_injector::rhs_arg_static_params_t rhs_sp {rhs_dt_helper_vmm_idx,
+            gen.r14, gen.r15, gen.r13, preserve_gpr, preserve_vmm,
+            rhs_arg_offset, dst_orig_off, dst_d, tail_elems,
             Xbyak::Opmask(binary_tail_opmask), use_exact_tail_scalar_bcast};
+    rhs_sp.vectorized_dim = vectorized_dim;
 
     const binary_injector::static_params_t bsp {param_reg, bcast_set, rhs_sp};
 

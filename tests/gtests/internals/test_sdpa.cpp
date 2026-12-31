@@ -2559,9 +2559,9 @@ public:
 
         // perform primitives based backwards sdpa pass to generate "gold" gradient outputs
         prim_sdpa_quant_bwd(p, t, eng, strm, t.m_query, t.m_key_quantized,
-                scale_dt, t.m_scale, t.m_mask, t.m_value_quantized, t.m_output,
-                t.m_diff_output, invert_scale, doubled_memory, t.m_diff_query,
-                t.m_diff_key, t.m_diff_value,
+                scale_dt, t.m_scale_prim, t.m_mask, t.m_value_quantized,
+                t.m_output, t.m_diff_output, invert_scale, doubled_memory,
+                t.m_diff_query, t.m_diff_key, t.m_diff_value,
                 /*with_timing=*/false);
 
         float max_diff_threshold = 0.3f;
@@ -3018,6 +3018,51 @@ using sdpa_test_datatypes = sdpa_test_t<sdpa_dims_t_tuple>;
 using sdpa_bwd_test = sdpa_test_t<sdpa_dims_t>;
 using sdpa_bwd_test_datatypes = sdpa_test_t<sdpa_dims_t_tuple>;
 using sdpa_bwd_perf_test = sdpa_test_t<sdpa_dims_t>;
+
+class sdpa_zero_scale_test_t : public sdpa_test {
+protected:
+    void set_zero_scale() {
+        invert_scale = false;
+        const float zero = 0.f;
+        write_to_dnnl_memory(&zero, t.m_scale_prim, eng, strm);
+        if (p.stype == scale_type::host_side)
+            t.m_scale = memory(memory::desc::host_scalar(mdt::f32), zero);
+        else
+            t.m_scale = t.m_scale_prim;
+    }
+};
+
+GPU_TEST_P(sdpa_zero_scale_test_t, compare) {
+    set_zero_scale();
+    compare();
+}
+
+using sdpa_bwd_zero_scale_test_t = sdpa_zero_scale_test_t;
+
+GPU_TEST_P(sdpa_bwd_zero_scale_test_t, compare_bwd) {
+    set_zero_scale();
+    compare_bwd();
+}
+
+static sdpa_dims_t zero_scale_case(
+        mdt dt, mask_type mask, int d, int q, int k) {
+    const bool host = dt == mdt::f32;
+    return {2, 4, 4, k, q, d, d, d, dt, dt, mdt::undef, mdt::undef, dt,
+            mdt::undef, mdt::undef, dt, quantize_type::no_quantization,
+            with_key_transposed, mask,
+            host ? scale_type::host_side : scale_type::device_side};
+}
+
+INSTANTIATE_TEST_SUITE_P(ZeroScale, sdpa_zero_scale_test_t,
+        testing::Values(zero_scale_case(mdt::f32, mask_type::no_mask, 4, 4, 4),
+                zero_scale_case(mdt::f32, mask_type::twoD, 4, 4, 4),
+                zero_scale_case(mdt::f16, mask_type::twoD, 64, 32, 129),
+                zero_scale_case(mdt::bf16, mask_type::causal_tl, 64, 32, 129)));
+
+INSTANTIATE_TEST_SUITE_P(ZeroScale, sdpa_bwd_zero_scale_test_t,
+        testing::Values(zero_scale_case(mdt::f32, mask_type::twoD, 32, 33, 65),
+                zero_scale_case(mdt::f16, mask_type::twoD, 32, 33, 65),
+                zero_scale_case(mdt::bf16, mask_type::causal_tl, 64, 32, 129)));
 
 // clang-format off
 

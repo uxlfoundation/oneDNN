@@ -2075,7 +2075,8 @@ status_t micro_fwd_t::execute_forward(const exec_ctx_t &ctx) const {
         if (status != status::success) return status;
         scalar_scale = dnnl::impl::cpu::io::load_float_value(
                 pd()->desc()->scale_md()->data_type, &scalar_scale, 0);
-        inv_scalar_scale = 1.f / scalar_scale;
+        if (conf.invert_scale || scalar_scale != 0.f)
+            inv_scalar_scale = 1.f / scalar_scale;
     }
 
     int mask_type = static_cast<int>(pd()->desc()->mask_type);
@@ -2290,7 +2291,6 @@ status_t micro_bwd_t::execute_backward(const exec_ctx_t &ctx) const {
 
     const memory_desc_wrapper scale_mdw(pd()->desc()->scale_md());
     float scalar_scale = 1.f;
-    float inv_scalar_scale = 1.f;
     if (pd()->with_host_scale()) {
         auto scalar_storage = utils::downcast<
                 const dnnl::impl::host_scalar_memory_storage_t *>(&scale);
@@ -2300,7 +2300,7 @@ status_t micro_bwd_t::execute_backward(const exec_ctx_t &ctx) const {
         if (status != status::success) return status;
         scalar_scale = dnnl::impl::cpu::io::load_float_value(
                 pd()->desc()->scale_md()->data_type, &scalar_scale, 0);
-        inv_scalar_scale = 1.f / scalar_scale;
+        if (pd()->conf.invert_scale) scalar_scale = 1.f / scalar_scale;
     }
 
     /// preprocess kernel
@@ -2385,7 +2385,6 @@ status_t micro_bwd_t::execute_backward(const exec_ctx_t &ctx) const {
     arg_list.append(needs_intermediate_dKV ? *diff_v_scratch : diff_v);
     if (pd()->with_host_scale()) {
         arg_list.append(scalar_scale);
-        arg_list.append(inv_scalar_scale);
     } else {
         arg_list.append(scale);
     }

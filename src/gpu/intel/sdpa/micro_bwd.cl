@@ -734,7 +734,7 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         global DST_DATA_T_DKDV *dK, global DST_DATA_T_DQ *dQ,
         global DST_DATA_T_DKDV *dV,
 #if WITH_HOST_SCALE
-        float scalar_scale, float inv_scalar_scale,
+        float scalar_scale,
 #else
         const global SCALE_DATA_T *scale_ptr,
 #endif
@@ -928,24 +928,14 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
 
     /* Load scale */
     float scale = 1.f;
-    float iscale = 1.f;
     if (qdiag0 < q0end) {
 #if WITH_ATTN_SCALE
 #if WITH_HOST_SCALE
-#if INVERT_SCALE
-        iscale = scalar_scale;
-        scale = inv_scalar_scale;
-#else
         scale = scalar_scale;
-        iscale = inv_scalar_scale;
-#endif
-#else
-#if INVERT_SCALE
-        iscale = into_float(*scale_ptr);
-        scale = native_recip(iscale);
 #else
         scale = into_float(*scale_ptr);
-        iscale = native_recip(scale);
+#if INVERT_SCALE
+        scale = native_recip(scale);
 #endif
 #endif
 #endif
@@ -1011,6 +1001,13 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         uint sg_i0_s2 = sg_i_kq * ugemm_kq_sg_tile_m + k0;
         uint sg_j0_s2 = sg_j_kq * ugemm_kq_sg_tile_n + q0;
 
+        /* Scale before masking so a zero multiplier preserves -INFINITY. */
+#if WITH_ATTN_SCALE
+#define mulscale(x) (x * scale)
+        tile_elementwise(S_tile, mulscale);
+#undef mulscale
+#endif
+
         /* Apply attention mask */
 #if WITH_ATTN_MASK
         mask_tile_type mask_tile;
@@ -1027,13 +1024,8 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
                 k0 + sg_i0_kq, q0 + sg_j0_kq);
 #endif
 
-#define unscale(x) ((x) * iscale)
         mask_tile_type_float mask_tile_float;
         tile_copy_reblock(mask_tile, &mask_tile_float);
-#if WITH_ATTN_SCALE
-        tile_elementwise(mask_tile_float, unscale);
-#endif
-#undef unscale
 #if BROADCAST_MASK_Q
         tile_vbroadcast_add(&S_tile, mask_tile_float);
 #else
@@ -1074,9 +1066,6 @@ micro_sdpa_bwd(const global KEY_DATA_T *K, const global QRY_DATA_T *Q,
         tile_fill(S_logsumexp_tile, 0.f);
         tile_load(&S_logsumexp_tile, ws_logsumexp, q, 1, ugemm_kq_wg_tile_n,
                 sg_j0_kq + q0, 0);
-#define mulscale(x) (x * scale)
-        tile_elementwise(S_tile, mulscale);
-#undef mulscale
         tile_hbroadcast_sub(&S_tile, S_logsumexp_tile); //layout.N
 
         /* Scale + exponentiate */

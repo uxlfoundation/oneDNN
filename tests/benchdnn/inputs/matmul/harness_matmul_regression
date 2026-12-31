@@ -112,3 +112,15 @@
 # weights zero points varying over batch were applied from the first batch only
 # TODO: CPU is unimplemented. Enable once support is added.
 # --reset --dt=f16:u8:f32 --attr-zero-points=wei:per_tensor:s32:64x1 2x16x64:2x64x32_n"wei_zp_batch_vector"
+
+# 4D and 5D matmul with binary post-op broadcasting
+--reset --dt=f32,bf16 --stag=abcd --wtag=abcd --dtag=abcd --skip-impl=ref --attr-post-ops=add:f32:2,add:f32:3,add:f32:5,add:f32:10,add:f32:11 2x3x16x8:2x3x8x16_n"4d_binary_po_broadcast"
+--reset --dt=f32,bf16 --stag=abcde --wtag=abced --dtag=abcde --skip-impl=ref --attr-post-ops=add:f32:1,add:f32:2,add:f32:3,add:f32:5,add:f32:9,add:f32:11,add:f32:14,add:f32:16,add:f32:17,add:f32:19,add:f32:21,add:f32:25,add:f32:29,add:f32:30,div:f32:0+add:f32:17:abcde 2x2x4x16x8:2x2x1x8x16_n"5d_binary_po_broadcast"
+
+# 5D shared_axes with padded or permuted destination strides
+--reset --dt=f32 --stag=abcde --wtag=abced --strides=::4096x2048x512x32x1 --skip-impl=ref --attr-post-ops=add:f32:5:abcde,add:f32:21:abcde 2x2x4x16x8:2x2x1x8x16_n"5d_binary_po_padded_rows"
+--reset --dt=f32 --stag=abcde --wtag=abced --dtag=acbde --skip-impl=ref --attr-post-ops=add:f32:5:abcde,add:f32:21:abcde 2x2x4x16x8:2x2x1x8x16_n"5d_binary_po_permuted_dst"
+
+# 5D transA GEMV with binary post-ops vectorized along M
+--reset --dt=f32 --stag=abced --wtag=abcde --dtag=abcde --skip-impl=ref --attr-post-ops=add:f32:9 2x2x4x16x32:2x2x4x32x1_n"5d_gemv_shared_axes"
+--reset --dt=f32 --stag=abced --wtag=abcde --dtag=abcde --skip-impl=ref --attr-post-ops=add:f32:5,add:f32:9 2x2x4x75x32:2x2x4x32x1_n"5d_gemv_shared_axes_tail"

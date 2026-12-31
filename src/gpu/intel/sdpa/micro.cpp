@@ -2217,7 +2217,7 @@ status_t micro_bwd_t::execute_backward(const exec_ctx_t &ctx) const {
     const memory_desc_wrapper qry_mdw(pd()->desc()->qry_md());
     const memory_desc_wrapper key_mdw(pd()->desc()->key_md());
     const memory_desc_wrapper val_mdw(pd()->desc()->val_md());
-    const memory_desc_wrapper dst_mdw(pd()->dst_md());
+    const memory_desc_wrapper dst_mdw(pd()->src_md(4));
     const memory_desc_wrapper msk_mdw(pd()->desc()->attn_mask_md());
     const memory_desc_wrapper diff_dst_mdw(pd()->diff_dst_md());
     const memory_desc_wrapper diff_qry_mdw(pd()->desc()->diff_qry_md());

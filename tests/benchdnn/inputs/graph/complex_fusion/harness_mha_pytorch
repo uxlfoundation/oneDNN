@@ -1,0 +1,186 @@
+# SDPA graphs dumped from PyTorch XPU E2E runs (ONEDNN_GRAPH_DUMP=subgraph).
+# Source: torch 2.17.0.dev20261229+xpu, oneDNN v3.14.1, Intel Arc Pro B60.
+# File name: <model>-<fwd|bwd>-<dt>-b<B>h<H>[g<G>]q<Sq>k<Skv>d<D>-<mask>-<q layout>[-<variant>].json
+# Comment: <id> <model> | <runs> | <executions>
+
+# Key models (VLA, bf16 inference)
+# E001 ACT | accuracy, compile | 116 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/ACT-fwd-bf16-b1h8q100k100d64-nomask-bshd.json
+# E002 ACT | accuracy, compile | 464 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/ACT-fwd-bf16-b1h8q302k302d64-nomask-bshd.json
+# E003 ACT | accuracy, compile | 116 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/ACT-fwd-bf16-b1h8q100k302d64-nomask-bshd.json
+# E004 Cosmos | accuracy, compile, eager | 194880 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/Cosmos-fwd-bf16-b1h8g2q158k158d128-causal-bshgd.json
+# E005 Cosmos | accuracy, compile, eager | 194880 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/Cosmos-fwd-bf16-b1h8g2q266k424d128-nomask-bshgd.json
+# E006 Cosmos | accuracy | 5040 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/Cosmos-fwd-f32-b1h8g2q158k158d128-mask-bshgd.json
+# E007 Cosmos | accuracy | 5040 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/Cosmos-fwd-f32-b1h8g2q266k424d128-nomask-bshgd.json
+# E008 MolmoAct2 | accuracy, compile, eager | 5950 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/MolmoAct2-fwd-f32-b2h16q729k729d72-nomask-bhsd.json
+# E009 MolmoAct2 | accuracy | 2160 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/MolmoAct2-fwd-f32-b1h8q10k10d96-nomask-bhsd.json
+# E010 MolmoAct2 | accuracy, compile, eager | 83520 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/MolmoAct2-fwd-bf16-b1h8q10k489d96-mask-bshd.json
+# E011 MolmoAct2 | accuracy, compile, eager | 8352 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/MolmoAct2-fwd-bf16-b1h32q489k489d128-mask-bshd.json
+# E012 MolmoAct2 | accuracy, compile, eager | 83520 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/MolmoAct2-fwd-bf16-b1h8q10k10d96-nomask-bhsd.json
+# E013 MolmoAct2 | accuracy | 216 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/MolmoAct2-fwd-f32-b1h32q489k489d128-mask-bshd.json
+# E014 MolmoAct2 | accuracy | 2160 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/MolmoAct2-fwd-f32-b1h8q10k489d96-mask-bshd.json
+# E015 SmolVLA | accuracy, eager | 4176 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/SmolVLA-fwd-bf16-b1h12q1024k1024d64-nomask-bshd.json
+# E016 SmolVLA | accuracy | 216 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/SmolVLA-fwd-f32-b1h12q1024k1024d64-nomask-bshd.json
+# E017 SmolVLA | accuracy, compile | 4176 execs
+--reset --case=complex_fusion/mha/pytorch/key_models/SmolVLA-fwd-bf16-b1h12q1024k1024d64-mask-bshd.json
+
+# HuggingFace
+# E018 BartForCausalLM | amp_fp16 training perf | 192 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/BartForCausalLM-fwd-f16-b4h16q1024k1024d64-causal-bshd.json
+# E019 BartForCausalLM | amp_fp16 training perf | 192 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/BartForCausalLM-bwd-f16-b4h16q1024k1024d64-causal-bshd.json
+# E020 BartForCausalLM | amp_fp16 training perf | 180 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/BartForCausalLM-fwd-f16-b4h16q1024k1024d64-mask-bshd.json
+# E021 BartForCausalLM | amp_fp16 training perf | 180 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/BartForCausalLM-bwd-f16-b4h16q1024k1024d64-mask-bshd.json
+# E022 PegasusForCausalLM | amp_fp16 training perf | 192 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/PegasusForCausalLM-fwd-f16-b32h16q128k128d64-causal-bshd.json
+# E023 PegasusForCausalLM | amp_fp16 training perf | 192 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/PegasusForCausalLM-bwd-f16-b32h16q128k128d64-causal-bshd.json
+# E024 PegasusForCausalLM | amp_fp16 training perf | 180 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/PegasusForCausalLM-fwd-f16-b32h16q128k128d64-mask-bshd.json
+# E025 PegasusForCausalLM | amp_fp16 training perf | 180 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/PegasusForCausalLM-bwd-f16-b32h16q128k128d64-mask-bshd.json
+# E026 BartForCausalLM | bf16 inference perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/BartForCausalLM-fwd-bf16-b4h16q1024k1024d64-causal-bshd.json
+# E027 BertForMaskedLM | bf16 inference perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/BertForMaskedLM-fwd-bf16-b16h12q512k512d64-nomask-bshd.json
+# E028 GPT2ForSequenceClassification | bf16 inference perf | 192 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/GPT2ForSequenceClassification-fwd-bf16-b4h12q1024k1024d64-causal-bshd.json
+# E029 GPT2ForSequenceClassification | bf16 inference perf | 180 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/GPT2ForSequenceClassification-fwd-bf16-b4h12q1024k1024d64-mask-bshd.json
+# E030 M2M100ForConditionalGeneration | bf16 inference perf | 744 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/M2M100ForConditionalGeneration-fwd-bf16-b16h16q128k128d64-nomask-bshd.json
+# E031 M2M100ForConditionalGeneration | bf16 inference perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/M2M100ForConditionalGeneration-fwd-bf16-b16h16q128k128d64-causal-bshd.json
+# E032 MT5ForConditionalGeneration | bf16 inference perf | 256 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/MT5ForConditionalGeneration-fwd-bf16-b16h6q128k128d64-mask-bshd-kvbhsd.json
+# E033 MT5ForConditionalGeneration | bf16 inference perf | 488 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/MT5ForConditionalGeneration-fwd-bf16-b16h6q128k128d64-mask-bshd-kvbshd.json
+# E034 MobileBertForMaskedLM | bf16 inference perf | 744 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/MobileBertForMaskedLM-fwd-bf16-b128h4q128k128d32-nomask-bshd.json
+# E035 PegasusForCausalLM | bf16 inference perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/PegasusForCausalLM-fwd-bf16-b32h16q128k128d64-causal-bshd.json
+# E036 Qwen_Qwen3-0.6B | bf16 inference perf | 28 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/Qwen3_0_6B-fwd-bf16-b1h8g2q1000k1000d128-causal-bshgd-kvbhgsd.json
+# E037 Qwen_Qwen3-0.6B | bf16 inference perf | 728 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/Qwen3_0_6B-fwd-bf16-b1h8g2q1000k1000d128-causal-bshgd-kvpad.json
+# E038 Qwen_Qwen3.5-0.8B | bf16 inference perf | 6 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/Qwen3_5_0_8B-fwd-bf16-b1h2g4q1000k1000d256-causal-bhgsd-kvbhgsd.json
+# E039 Qwen_Qwen3.5-0.8B | bf16 inference perf | 156 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/Qwen3_5_0_8B-fwd-bf16-b1h2g4q1000k1000d256-causal-bhgsd-kvpad.json
+# E040 Qwen_Qwen3.5-0.8B | bf16 inference perf | 311844 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/Qwen3_5_0_8B-fwd-bf16-b1h2g4q1k2999d256-mask-bhgsd.json
+# E041 T5ForConditionalGeneration | bf16 inference perf | 192 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/T5ForConditionalGeneration-fwd-bf16-b4h8q1024k1024d64-mask-bshd-kvbhsd.json
+# E042 T5ForConditionalGeneration | bf16 inference perf | 366 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/T5ForConditionalGeneration-fwd-bf16-b4h8q1024k1024d64-mask-bshd-kvbshd.json
+# E043 YituTechConvBert | bf16 inference perf | 180 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/YituTechConvBert-fwd-bf16-b16h6q512k512d64-mask-bshd.json
+# E044 openai_whisper-tiny | bf16 inference perf | 48 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/whisper_tiny-fwd-bf16-b1h6q1k1d64-nomask-bshd-kvbhsd.json
+# E045 openai_whisper-tiny | bf16 inference perf | 104 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/whisper_tiny-fwd-bf16-b1h6q1k1d64-nomask-bshd-kvbshd.json
+# E046 openai_whisper-tiny | bf16 inference perf | 104 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/whisper_tiny-fwd-bf16-b1h6q1k2d64-nomask-bshd.json
+# E047 openai_whisper-tiny | bf16 inference perf | 420 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/whisper_tiny-fwd-bf16-b1h6q1k1500d64-nomask-bshd.json
+# E048 openai_whisper-tiny | bf16 inference perf | 104 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/whisper_tiny-fwd-bf16-b1h6q1k3d64-nomask-bshd.json
+# E049 openai_whisper-tiny | bf16 inference perf | 212 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/whisper_tiny-fwd-bf16-b1h6q1500k1500d64-nomask-bhsd.json
+# E050 openai_whisper-tiny | bf16 inference perf | 60 execs
+--reset --case=complex_fusion/mha/pytorch/huggingface/whisper_tiny-fwd-bf16-b1h6q1k1d64-mask-bshd.json
+
+# TIMM
+# E051 mobilevit_s | amp_fp16 training perf | 124 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-fwd-f16-b256h4q64k64d48-nomask-bshd.json
+# E052 mobilevit_s | amp_fp16 training perf | 62 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-fwd-f16-b256h4q256k256d36-nomask-bshd.json
+# E053 mobilevit_s | amp_fp16 training perf | 93 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-fwd-f16-b256h4q16k16d60-nomask-bshd.json
+# E054 mobilevit_s | amp_fp16 training perf | 30 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-bwd-f16-b256h4q256k256d36-nomask-bshd-obhsd.json
+# E055 mobilevit_s | amp_fp16 training perf | 64 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-bwd-f16-b256h4q64k64d48-nomask-bshd-obshd.json
+# E056 mobilevit_s | amp_fp16 training perf | 48 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-bwd-f16-b256h4q16k16d60-nomask-bshd-obshd.json
+# E057 mobilevit_s | amp_fp16 training perf | 60 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-bwd-f16-b256h4q64k64d48-nomask-bshd-obhsd.json
+# E058 mobilevit_s | amp_fp16 training perf | 45 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-bwd-f16-b256h4q16k16d60-nomask-bshd-obhsd.json
+# E059 mobilevit_s | amp_fp16 training perf | 32 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-bwd-f16-b256h4q256k256d36-nomask-bshd-obshd.json
+# E060 vit_base_patch16_siglip_256 | amp_fp16 training perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/vit_base_patch16_siglip_256-fwd-f16-b128h12q256k256d64-nomask-bshd.json
+# E061 vit_base_patch16_siglip_256 | amp_fp16 training perf | 31 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/vit_base_patch16_siglip_256-fwd-f16-b128h12q1k256d64-nomask-bshd.json
+# E062 vit_base_patch16_siglip_256 | amp_fp16 training perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/vit_base_patch16_siglip_256-bwd-f16-b128h12q256k256d64-nomask-bshd.json
+# E063 vit_base_patch16_siglip_256 | amp_fp16 training perf | 31 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/vit_base_patch16_siglip_256-bwd-f16-b128h12q1k256d64-nomask-bshd.json
+# E064 beit_base_patch16_224 | bf16 inference perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/beit_base_patch16_224-fwd-bf16-b64h12q197k197d64-mask-bshd.json
+# E065 mobilevit_s | bf16 inference perf | 62 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-fwd-bf16-b256h4q256k256d36-nomask-bshd.json
+# E066 mobilevit_s | bf16 inference perf | 124 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-fwd-bf16-b256h4q64k64d48-nomask-bshd.json
+# E067 mobilevit_s | bf16 inference perf | 93 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/mobilevit_s-fwd-bf16-b256h4q16k16d60-nomask-bshd.json
+# E068 visformer_small | bf16 inference perf | 60 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/visformer_small-fwd-bf16-b128h6q49k49d128-nomask-bhsd.json
+# E069 visformer_small | bf16 inference perf | 60 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/visformer_small-fwd-bf16-b128h6q196k196d64-nomask-bhsd.json
+# E070 vit_base_patch14_dinov2.lvd142m | bf16 inference perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/vit_base_patch14_dinov2_lvd142m-fwd-bf16-b128h12q1370k1370d64-nomask-bshd.json
+# E071 vit_base_patch16_siglip_256 | bf16 inference perf | 31 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/vit_base_patch16_siglip_256-fwd-bf16-b128h12q1k256d64-nomask-bshd.json
+# E072 vit_base_patch16_siglip_256 | bf16 inference perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/timm_models/vit_base_patch16_siglip_256-fwd-bf16-b128h12q256k256d64-nomask-bshd.json
+
+# TorchBench
+# E073 nanogpt | amp_fp16 training perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/nanogpt-fwd-f16-b1h12q64k64d64-causal-bshd.json
+# E074 nanogpt | amp_fp16 training perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/nanogpt-bwd-f16-b1h12q64k64d64-causal-bshd.json
+# E075 torch_multimodal_clip | amp_fp16 training perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/torch_multimodal_clip-fwd-f16-b32h12q50k50d64-nomask-sbhd.json
+# E076 torch_multimodal_clip | amp_fp16 training perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/torch_multimodal_clip-fwd-f16-b32h8q77k77d64-causal-sbhd.json
+# E077 torch_multimodal_clip | amp_fp16 training perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/torch_multimodal_clip-bwd-f16-b32h8q77k77d64-causal-sbhd.json
+# E078 torch_multimodal_clip | amp_fp16 training perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/torch_multimodal_clip-bwd-f16-b32h12q50k50d64-nomask-sbhd.json
+# E079 sam | bf16 inference accu, bf16 inference perf | 75 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/sam-fwd-bf16-b1h8q5k4096d16-nomask-bshd.json
+# E080 sam | bf16 inference accu, bf16 inference perf | 50 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/sam-fwd-bf16-b1h8q5k5d32-nomask-bshd.json
+# E081 sam | bf16 inference accu, bf16 inference perf | 50 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/sam-fwd-bf16-b1h8q4096k5d16-nomask-bshd.json
+# E082 llama | bf16 inference perf | 120 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/llama-fwd-bf16-b32h8q32k33d64-nomask-bshd.json
+# E083 moondream | bf16 inference perf | 384 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/moondream-fwd-bf16-b1h32q512k512d64-causal-bhsd.json
+# E084 moondream | bf16 inference perf | 360 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/moondream-fwd-bf16-b1h32q512k512d64-mask-bhsd.json
+# E085 nanogpt | bf16 inference perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/nanogpt-fwd-bf16-b1h12q64k64d64-causal-bshd.json
+# E086 torch_multimodal_clip | bf16 inference perf | 372 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/torch_multimodal_clip-fwd-bf16-b32h8q77k77d64-causal-sbhd.json
+# E087 torch_multimodal_clip | bf16 inference perf | 180 execs
+--reset --case=complex_fusion/mha/pytorch/torchbench/torch_multimodal_clip-fwd-bf16-b32h12q50k50d64-nomask-sbhd.json

@@ -1354,7 +1354,10 @@ status_t micro_fwd_t::pd_t::init_conf(const impl::engine_t *engine) {
                     conf.val_data_t, conf.dst_data_t)
             && ((desc()->head_size() == 32 && Q == 128)
                     || (desc()->head_size() == 64
-                            && utils::one_of(Q, 512, 1024, 2048)));
+                            && utils::one_of(
+                                    Q, 256, 512, 768, 1024, 1536, 2048)));
+    // The kernel uses the square query count as its exact KV loop bound.
+    if (conf.fixed_k_training) conf.ukernel_config.sizes_kq.n = Q;
     if (is_training) { init_default_ws(); }
 
     kv_splits_ = 1;
@@ -1648,8 +1651,6 @@ status_t micro_fwd_params_t::get_kernel_ctx(
             && config.wg_n_vs == 2 * config.wg_n_kq;
     if (query_barriers) kernel_ctx.add_option("-cl-std=CL2.0");
     kernel_ctx.define_int("QUERY_BARRIERS", query_barriers);
-    // The fixed training guard requires square, power-of-two sequences,
-    // so the rounded query count is also the exact key count.
     kernel_ctx.define_int("TRAINING_KEYS", query_barriers ? sizes_kq.n : 0);
 
     /* Ask microkernel provider for microkernel */

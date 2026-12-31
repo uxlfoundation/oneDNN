@@ -3565,13 +3565,13 @@ INSTANTIATE_TEST_SUITE_P(bwd_smoke, sdpa_bwd_test_datatypes,
         &print_to_string2);
 // clang-format on
 
-static void check_full_kv_blocks(int heads, bool rising_max) {
+static void check_full_kv_blocks(int heads, int seq, bool rising_max) {
     using namespace dnnl::impl;
     SKIP_IF(engine::get_count(engine::kind::gpu) == 0,
             "SDPA tests require gpus.");
     dnnl::engine eng(engine::kind::gpu, 0);
     dnnl::stream strm(eng);
-    constexpr int seq = 1024, d = 64, block = 128;
+    constexpr int d = 64, block = 128;
     memory::desc md({2, heads, seq, d}, mdt::bf16, memory::format_tag::abcd);
     memory::desc k_md({2, heads, d, seq}, mdt::bf16, memory::format_tag::abdc);
     memory::desc scale_md({1}, mdt::f32, memory::format_tag::a);
@@ -3637,11 +3637,12 @@ static void check_full_kv_blocks(int heads, bool rising_max) {
 }
 
 TEST(sdpa_training, FullKVBlocks) {
-    check_full_kv_blocks(16, false);
+    check_full_kv_blocks(16, 1024, false);
 }
 
 TEST(sdpa_training, IndependentQueryGroups) {
-    check_full_kv_blocks(32, true);
+    check_full_kv_blocks(32, 1024, true);
+    check_full_kv_blocks(32, 1536, true);
 }
 
 // An in-primitive Q descale must match folding the same scale into Q on the host

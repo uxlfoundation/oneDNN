@@ -616,6 +616,12 @@ private:
     void calculate_mb_oc_cspn_partial(const dim_t *strides, const dim_t offset,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes) const;
 
+    void append_shared_axes_offset(const Xbyak::Reg64 &out_reg,
+            const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
+            int vmm_idx, const Xbyak::Reg64 &addr_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes, bool is_first,
+            const memory_desc_wrapper &rhs_d) const;
+
     template <typename T>
     void execute_cmp_binary(const Vmm &dst, const Vmm &lhs, const T &rhs,
             const unsigned int cmp_predicate) const;

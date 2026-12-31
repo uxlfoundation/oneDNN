@@ -112,7 +112,8 @@ struct micro_fwd_params_t : trivially_serializable_t<micro_fwd_params_t> {
     bool quantize_probs;
     bool pv_ukernel_cvt;
     bool split_kv;
-    uint8_t padding3[4] = {0};
+    bool fixed_k_training;
+    uint8_t padding3[3] = {0};
 
     micro_fwd_ukernel_params_t ukernel_config;
 };

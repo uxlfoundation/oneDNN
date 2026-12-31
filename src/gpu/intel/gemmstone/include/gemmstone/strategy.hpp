@@ -195,6 +195,7 @@ struct GEMMStrategyPOD : public CommonStrategy {
                                                  //     m/n alternates are for Hilbert-ordered kernels when Hilbert ordering disabled.
                                                  //     k alternate is for multi-tile execution with implicit scaling.
     int unroll[3] = {0};                         // Unrolls in each dimension (m/n/k), indexed by LoopType.
+    int fixedK = 0;                              // Exact, fully unrolled microkernel reduction size (0 = runtime).
     int unrollK_masked = 0;                      // k unroll to use when masking.
     int extraKAlign = 1;                         // Additional k alignment when blocking.
     LoopType loopOrder[3]

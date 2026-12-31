@@ -326,6 +326,15 @@ status_t kai_matmul_t::pd_t::init(const engine_t *engine) {
     // fixed in KleidiAI
     kai::ops::GemmConfig kernel_cfg = kernel->get_config();
 
+    // If wdt == bf16 and kai_weights_dt_= f32 this implies we are trying to use
+    // fast_mode. In this case verify that the selected weight format expects
+    // bf16 data.
+    VDISPATCH_MATMUL(
+            IMPLICATION(wdt == bf16 && kai_weights_dt_ == f32,
+                    fixed_format()
+                            && is_bf16_weight_format(kernel_cfg.weight_format)),
+            VERBOSE_UNSUPPORTED_DT_CFG);
+
     kai_pack_weights_ = !fixed_format() && kernel->B_is_pretransposed();
     VDISPATCH_MATMUL(fixed_format() || helper.transB() == 'N',
             VERBOSE_UNSUPPORTED_TAG_S, "weights");

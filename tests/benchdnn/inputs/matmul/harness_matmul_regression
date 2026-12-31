@@ -112,3 +112,6 @@
 # weights zero points varying over batch were applied from the first batch only
 # TODO: CPU is unimplemented. Enable once support is added.
 # --reset --dt=f16:u8:f32 --attr-zero-points=wei:per_tensor:s32:64x1 2x16x64:2x64x32_n"wei_zp_batch_vector"
+# kai fast_mode + bf16 weights needs to verify that a bf16 weight format is
+# expected. Otherwise, the kernel reads the buffer as if it is f32 and crashes
+--reset --impl=kai --dt=f32:bf16:f32 --attr-fpmath=bf16 65x127:127x129

@@ -92,11 +92,14 @@ endif()
 
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "(Apple)?[Cc]lang" AND (UNIX OR MINGW))
     get_directory_property(include_dirs INCLUDE_DIRECTORIES)
+    list(TRANSFORM include_dirs PREPEND "-I")
     set(test_c_symbols "${CMAKE_CURRENT_BINARY_DIR}/test_c_symbols.c")
     add_custom_command(
         OUTPUT ${test_c_symbols}
         COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/generate_c_symbols_refs.sh
-        ${CMAKE_CURRENT_SOURCE_DIR}/.. ${test_c_symbols} ${include_dirs}
+        ${CMAKE_CURRENT_SOURCE_DIR}/.. ${test_c_symbols}
+        ${include_dirs} -DDNNL_NO_BUILD_HEADERS
+        ${VERSION_HEADER_DEFINITIONS} ${CONFIG_HEADER_DEFINITIONS}
     )
     register_exe(test_c_symbols-c ${test_c_symbols} "test")
 # elseif(WIN32)

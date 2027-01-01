@@ -49,6 +49,7 @@ if(NOT DNNL_EXPERIMENTAL_LOGGING)
 endif()
 
 set(OBJ_LIB ${LIB_PACKAGE_NAME}_common)
+add_definitions_with_host_compiler(SOURCE verbose.cpp ${VERSION_HASH_HEADER_DEFINITIONS})
 add_library(${OBJ_LIB} OBJECT ${SOURCES})
 set_property(GLOBAL APPEND PROPERTY DNNL_LIB_DEPS
     $<TARGET_OBJECTS:${OBJ_LIB}>)

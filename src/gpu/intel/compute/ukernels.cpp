@@ -16,12 +16,12 @@
 
 #include "gpu/intel/compute/ukernels.hpp"
 
-#include <exception>
 #include <string>
 
 #include "common/verbose.hpp"
 #include "gemmstone/microkernel/fuser.hpp"
 #include "gemmstone/microkernel/shim.hpp"
+#include "gpu/intel/gemmstone_errors.hpp"
 #include "gpu/intel/utils.hpp"
 
 #if DNNL_GPU_RUNTIME == DNNL_RUNTIME_OCL
@@ -142,10 +142,8 @@ status_t fuse_microkernels(
             VWARN(common, runtime,
                     "could not check microkernel registers against the host "
                     "kernel thread payload");
-    } catch (const std::exception &e) {
-        VERROR(common, runtime, "microkernel fusion failed: %s", e.what());
-        return status::runtime_error;
-    } catch (...) { return status::runtime_error; }
+    }
+    GEMMSTONE_CATCH(common, runtime, "microkernel fusion")
     return status::success;
 }
 

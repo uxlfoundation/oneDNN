@@ -355,7 +355,7 @@ struct gen_t : public primitive_t {
             // entry: entries[0] or null for an override (types, launch base).
             bool ovr = kernel_desc_.has_override();
             auto try_entry = [&](const gemmstone::kcatalog::Entry *entry,
-                                     size_t entry_idx) -> bool {
+                                     size_t entry_idx) -> status_t {
                 auto g = [&]() -> std::string {
                     return ovr ? "override" : jit::catalog_ref(entry);
                 };
@@ -374,12 +374,13 @@ struct gen_t : public primitive_t {
                 kernel_desc_.set_entry(entry);
                 kernel_desc_.set_problem(problem);
                 auto status = kernel_desc_.finalize();
-                // select_kernel can return a strategy that failed in the finalize call
-                bool valid = status == status::success;
-                if (!valid)
+                if (status != status::success) {
+                    if (status != status::unimplemented) return status;
                     skip(kernel_desc_.reject_reason().empty()
                                     ? "Strategy finalization failed."
                                     : kernel_desc_.reject_reason());
+                    return status::success;
+                }
                 // Global k-parallel kernels don't support post-ops or non-f32/s32
                 //   accumulation unless fusion is enabled.
                 if (kernel_desc_.driver_info()->kParallel()
@@ -387,11 +388,11 @@ struct gen_t : public primitive_t {
                     if (!post_ops_apply_to_k_partials()) {
                         skip("Global accumulation not supported due to post-op "
                              "rounding.");
-                        valid = false;
+                        return status::success;
                     }
                     if (!utils::one_of(d->c_type(), f32, s32)) {
                         skip("Invalid post op.");
-                        valid = false;
+                        return status::success;
                     }
                 }
                 // An in-place binary post-op reads C as its right-hand side,
@@ -402,82 +403,77 @@ struct gen_t : public primitive_t {
                 if (post_ops_.has_inplace_binary()) {
                     bool c_intact = !kernel_desc_.driver_info()->kParallel()
                             && !kernel_desc_.driver_info()->kParallelVariable();
-                    if (!c_intact) skip("In-place post op over k-parallel C.");
-                    valid &= c_intact;
+                    if (!c_intact) {
+                        skip("In-place post op over k-parallel C.");
+                        return status::success;
+                    }
                 }
                 // Limited post-op support for low-precision accumulation.
                 if (kernel_desc_.problem()->Tc.size() < 4) {
                     bool need_x32_acc = with_binary
                             || !IMPLICATION(with_sum_, sum_at_begin_);
-                    valid &= !need_x32_acc;
-                    if (need_x32_acc) skip("Invalid post op.");
+                    if (need_x32_acc) {
+                        skip("Invalid post op.");
+                        return status::success;
+                    }
                 }
                 // Ensure kernel can be run deterministically if required.
                 if (attr()->deterministic_) {
                     bool deterministic
                             = !kernel_desc_.driver_info()->nondeterministic();
-                    valid &= deterministic;
-                    if (!deterministic) skip("Non deterministic kernel.");
+                    if (!deterministic) {
+                        skip("Non deterministic kernel.");
+                        return status::success;
+                    }
                 }
 
-                if (valid) {
-                    auto try_create = [&]() {
-                        compute::kernel_t kernel;
-                        const auto *intel_engine
-                                = utils::downcast<const intel::engine_t *>(
-                                        engine);
-                        auto key = std::make_shared<
-                                trivial_key_container_t<dnnl::impl::gpu::intel::
-                                                gemm::jit::gen_nocopy_desc_t>>(
-                                kernel_desc_, intel_engine->engine_id());
-                        cache_state_t kernel_cache_status;
-                        auto verbose
-                                = get_verbose(verbose_t::create_profile) >= 1;
-                        double start_ms = 0;
-                        if (verbose) start_ms = get_msec();
-                        status = get_cached_kernels<typename trivial_key_t<
-                                dnnl::impl::gpu::intel::gemm::jit::
-                                        gen_nocopy_desc_t>::value_type>(
-                                std::move(key), intel_engine, kernel,
-                                kernel_cache_status);
-                        if (verbose && status == status::success) {
-                            double duration_ms = get_msec() - start_ms;
-                            const char *str
-                                    = cache_state2str(kernel_cache_status);
-                            VPROF(start_ms, primitive, create, str,
-                                    info(engine), duration_ms);
-                        }
-                        return status;
-                    };
-                    status = try_create();
-                    if (status == status::success) {
-                        kernel_desc_.set_generated_str();
-                        kernel_success = true;
-                        gpu_info()
-                                << "[" << g() << "] use "
-                                << (ovr ? ""
-                                        : pos() + (index >= 0 ? " pin " : " "))
-                                << kernel_desc_.resolved_str();
-                        gpu_info()
-                                << "[" << g() << "] final "
-                                << kernel_desc_.generated_str() << " launch k0="
-                                << kernel_desc_.aux_params()->k0
-                                << " wgK=" << kernel_desc_.aux_params()->wgK
-                                << " hash=" << kernel_desc_.hash();
-                        return true;
-                    }
+                compute::kernel_t kernel;
+                const auto *intel_engine
+                        = utils::downcast<const intel::engine_t *>(engine);
+                auto key = std::make_shared<trivial_key_container_t<
+                        dnnl::impl::gpu::intel::gemm::jit::gen_nocopy_desc_t>>(
+                        kernel_desc_, intel_engine->engine_id());
+                cache_state_t kernel_cache_status;
+                auto verbose = get_verbose(verbose_t::create_profile) >= 1;
+                double start_ms = 0;
+                if (verbose) start_ms = get_msec();
+                status = get_cached_kernels<typename trivial_key_t<
+                        dnnl::impl::gpu::intel::gemm::jit::gen_nocopy_desc_t>::
+                                value_type>(std::move(key), intel_engine,
+                        kernel, kernel_cache_status);
+                if (status == status::unimplemented) {
                     skip("Kernel generation failed.");
+                    return status::success;
                 }
-                return false;
+                CHECK(status);
+                if (verbose) {
+                    double duration_ms = get_msec() - start_ms;
+                    const char *str = cache_state2str(kernel_cache_status);
+                    VPROF(start_ms, primitive, create, str, info(engine),
+                            duration_ms);
+                }
+                kernel_desc_.set_generated_str();
+                kernel_success = true;
+                gpu_info() << "[" << g() << "] use "
+                           << (ovr ? "" : pos() + (index >= 0 ? " pin " : " "))
+                           << kernel_desc_.resolved_str();
+                gpu_info() << "[" << g() << "] final "
+                           << kernel_desc_.generated_str()
+                           << " launch k0=" << kernel_desc_.aux_params()->k0
+                           << " wgK=" << kernel_desc_.aux_params()->wgK
+                           << " hash=" << kernel_desc_.hash();
+                return status::success;
             };
 
             if (ovr) {
-                try_entry(entries.empty() ? nullptr : entries[0], 0);
+                CHECK(try_entry(entries.empty() ? nullptr : entries[0], 0));
             } else {
                 size_t begin = index >= 0 ? index : 0;
                 size_t end = index >= 0 ? index + 1 : entries.size();
-                for (size_t i = begin; i < end; i++)
-                    if (try_entry(entries[i], i)) break;
+                for (size_t i = begin; i < end; i++) {
+                    CHECK(try_entry(entries[i], i));
+                    if (kernel_success) break;
+                }
             }
 
             VDISPATCH_GEMM(kernel_success, "%s",

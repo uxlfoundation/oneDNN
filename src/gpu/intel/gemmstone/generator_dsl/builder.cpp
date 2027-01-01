@@ -90,9 +90,10 @@ struct transform_t {
             }
 
             // Impossible to hit due to normalization
-            case kind_t::transpose_vnni:
-            default: stub(); return {};
+            case kind_t::transpose_vnni: break;
         }
+        unexpected("Unnormalized tensor layout in generator DSL.");
+        return {};
     }
 
     static send_cache_hint_t to_ir(ngen::CacheSettingsLSC hint) {
@@ -149,7 +150,8 @@ transform_t get_transform(const MatrixAddressingStrategy &matrix_strategy,
             return transform_t(transform_t::kind_t::transpose_vnni,
                     matrix_strategy.tileR, matrix_strategy.cachingR, dims);
 
-        case AccessType::ChannelScattered: stub(); return {};
+        case AccessType::ChannelScattered:
+        case AccessType::CacheLine: stub(); return {};
         case AccessType::Block2DTranspose:
             return transform_t(transform_t::kind_t::transpose_vnni,
                     matrix_strategy.tileR, matrix_strategy.cachingR, dims);
@@ -165,8 +167,9 @@ transform_t get_transform(const MatrixAddressingStrategy &matrix_strategy,
             return transform_t(transform_t::kind_t::vnni, matrix_strategy.tileR,
                     matrix_strategy.cachingR, dims);
         }
-        default: stub(); return {};
     }
+    unexpected("Invalid access type in generator DSL transform.");
+    return {};
 }
 static void multiply(const tensor_t &C, const tensor_t &A, const tensor_t &B,
         const tile_t &tile, const icoord_t &base, bool is_systolic) {
@@ -273,8 +276,11 @@ idx_map_t<expr_t> get_strides(
     switch (layout) {
         case MatrixLayout::N: return {{pvars[0], 1}, {pvars[1], ld}};
         case MatrixLayout::T: return {{pvars[0], ld}, {pvars[1], 1}};
-        default: stub(); return {};
-    };
+        case MatrixLayout::Pc:
+        case MatrixLayout::Pr: stub(); return {};
+    }
+    unexpected("Invalid matrix layout in generator DSL.");
+    return {};
 }
 
 struct tensor_config_t {

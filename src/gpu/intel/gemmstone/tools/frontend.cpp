@@ -1073,7 +1073,7 @@ Result generate_impl(BLASInterface *generator, int argc, char **argv, bool infoO
             parseTracking(argc, argv, args);
         }
 
-            generateLevel3Kernel(generator, args, fargs, res.asmStr);
+        generateLevel3Kernel(generator, args, fargs, res.asmStr);
     } else {
         return Result("failed to parse kernel type: " + std::string(type));
     }
@@ -1164,7 +1164,7 @@ Result BLASInterface::generate(const std::string &kernelArgs, bool infoOnly) {
         Result res(e.what());
         res.outOfRegisters = true;
         return res;
-    } catch (std::exception &e) {
+    } catch (const std::exception &e) {
         return Result(e.what());
     }
 }
@@ -1203,9 +1203,9 @@ Result Job::finish() {
                 Result res = future.get();
                 clear();
                 return res;
-            } catch (std::exception &e) {
-                std::cout << "Error during future collection: " << e.what() << std::endl;
-                throw;
+            } catch (const std::exception &e) {
+                clear();
+                return Result(e.what());
             }
         } else {
             generator->cancelAutoSWSB();
@@ -1226,7 +1226,7 @@ Job::~Job() {
     try {
         finish();
     } catch (std::exception &e) {
-        // Swallow exceptions
+        std::cerr << "Error during frontend job cleanup: " << e.what() << std::endl;
     }
 }
 

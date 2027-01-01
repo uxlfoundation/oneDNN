@@ -685,7 +685,7 @@ bank_conflict_allocation_t bank_conflict_allocation_t::create(
                 return buf_masks[i].get_reg(off);
             }
         }
-        stub();
+        unexpected("Missing buffer in bank conflict allocation.");
         return reg_t();
     };
 

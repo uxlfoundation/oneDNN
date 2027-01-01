@@ -715,11 +715,11 @@ void parseStrategy(const std::string &str, const GEMMProblem &problem, GEMMStrat
     if (strategy.persistentLoop() && !strategy.linearOrder()) strategy.cWalkOrder = WalkOrder::SimpleLinear;
 
     if (strategy.kParallelLocal && strategy.wg[LoopK] < 2)
-        throw std::runtime_error("kr/akr/ikr need wg MxNxK with K > 1");
+        unexpected("kr/akr/ikr need wg MxNxK with K > 1");
     if (strategy.shrinkWGK && strategy.kInterleave)
-        throw std::runtime_error("akr and ikr are exclusive");
+        unexpected("akr and ikr are exclusive");
     if (!strategy.kInterleave && strategy.kInterleaveChunk > 0)
-        throw std::runtime_error("ki needs ikr");
+        unexpected("ki needs ikr");
 
 #ifndef GEMMSTONE_STANDALONE
     size_t poCount = problem.postOps.len();
@@ -841,7 +841,7 @@ const char *parseLayout(const char *s, MatrixAddressing &atype)
         case 'T': atype.layout = MatrixLayout::T;  break;
         case '?': atype.layout = MatrixLayout::N;  break; // Either N/T; used for fused GEMM.
         default:
-            throw std::runtime_error("Unknown matrix layout requested.");
+            unexpected("Unknown matrix layout requested.");
     }
 
     if (isdigit(*s))
@@ -849,7 +849,7 @@ const char *parseLayout(const char *s, MatrixAddressing &atype)
     if (*s == '#') {
         s++;
         atype.tileR = (uint16_t)strtol(s, (char **) &s, 10);
-        if (*s != ',') throw std::runtime_error("Bad tiling syntax; expected #<rows>,<columns>.");
+        if (*s != ',') unexpected("Bad tiling syntax; expected #<rows>,<columns>.");
         s++;
         atype.tileC = (uint16_t)strtol(s, (char **) &s, 10);
     }
@@ -880,7 +880,7 @@ const char *parsePrecisions(const char *s, Type &precision1, Type &precision2)
         s = parsePrecision(s, precision1);
         s = parsePrecision(s, precision2);
         if (*s++ != ']')
-            throw std::runtime_error("Syntax error in precisions; expected ]");
+            unexpected("Syntax error in precisions; expected ]");
     } else {
         s = parsePrecision(s, precision1);
         precision2 = precision1;

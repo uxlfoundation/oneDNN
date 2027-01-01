@@ -52,7 +52,8 @@ void Generator<hw>::adjustSubblockAddrs(const RegisterLayout &sublayout, const v
                 break;
             }
         }
-        if (!pptr) stub();
+        if (!pptr)
+            unexpected("No parent block found for pseudoblock address.");
 
         auto &block = *pptr;
         auto &subblock = sublayout[isub];

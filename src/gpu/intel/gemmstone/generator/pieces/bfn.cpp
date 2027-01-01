@@ -25,7 +25,7 @@ BFN::operator uint8_t() const {
         case ngen::Opcode::and_: return left & right;
         case ngen::Opcode::or_: return left | right;
         case ngen::Opcode::xor_: return left ^ right;
-        default: stub();
+        default: unexpected("Invalid opcode in Boolean function.");
     }
 }
 
@@ -53,7 +53,7 @@ BFN BFN::operator~() const {
         case ngen::Opcode::and_: return {ngen::Opcode::or_, inv(left), inv(right)};
         case ngen::Opcode::or_: return {ngen::Opcode::and_, inv(left), inv(right)};
         case ngen::Opcode::xor_: return {ngen::Opcode::xor_, left, inv(right)};
-        default: stub();
+        default: unexpected("Invalid opcode in Boolean function.");
     }
 }
 

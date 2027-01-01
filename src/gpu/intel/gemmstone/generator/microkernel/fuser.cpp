@@ -91,21 +91,21 @@ void fixupAddend(std::vector<uint8_t> &binary, int target,
             if (std::strncmp(
                         sectionName(binary, target), ".debug", 6)
                     == 0)
-                throw std::runtime_error(
+                unexpected(
                         "Unsupported debug relocation of microkernel text");
-            throw std::runtime_error(
+            unexpected(
                     "Unsupported relocation of microkernel host code");
     }
     auto t = sectionHeader(binary, target);
     if (!sectionInBounds(binary, t) || rel.offset > t.size
             || bytes > t.size - rel.offset)
-        throw std::runtime_error("Invalid zebin relocation");
+        unexpected("Invalid zebin relocation");
     auto *field = binary.data() + t.offset + rel.offset;
     uint64_t addend = 0;
     std::memcpy(&addend, field, bytes);
     addend = map(addend);
     if (bytes < 8 && (addend >> 32) != 0)
-        throw std::runtime_error("Relocation addend out of range");
+        unexpected("Relocation addend out of range");
     std::memcpy(field, &addend, bytes);
 }
 
@@ -117,7 +117,7 @@ void fixupRelocations(
     auto table = sectionHeader(binary, s);
     if (sectionHeader(binary, table.link).type
             != SectionHeader::SymbolTable)
-        throw std::runtime_error("Invalid zebin relocation table");
+        unexpected("Invalid zebin relocation table");
     auto symbols = sectionEntries<Symbol>(binary, table.link);
     auto target = int(table.info);
     auto textAddr = sectionHeader(binary, splice.section).addr;
@@ -128,13 +128,13 @@ void fixupRelocations(
             if (rel.offset >= spliceEnd)
                 rel.offset = rel.offset - splice.removed + splice.inserted;
             else if (rel.offset >= splice.start)
-                throw std::runtime_error(
+                unexpected(
                         "Relocation inside replaced microkernel shim");
         }
 
         auto symbolIndex = rel.info >> 32;
         if (symbolIndex >= symbols.size())
-            throw std::runtime_error("Invalid zebin relocation");
+            unexpected("Invalid zebin relocation");
         const auto &symbol = symbols[symbolIndex];
 
         // Text offsets of the symbol before and after the splice. Text aliases
@@ -142,7 +142,7 @@ void fixupRelocations(
         uint64_t oldSymbol = 0, newSymbol = 0;
         if (symbol.section == splice.section) {
             if (symbol.value < textAddr)
-                throw std::runtime_error("Invalid zebin text symbol");
+                unexpected("Invalid zebin text symbol");
             oldSymbol = symbol.value - textAddr;
             newSymbol = oldSymbol >= spliceEnd
                     ? oldSymbol - splice.removed + splice.inserted
@@ -178,7 +178,7 @@ void fixupElf(std::vector<uint8_t> &binary, const TextSplice &splice) {
         for (auto &symbol : symbols) {
             if (symbol.section != splice.section) continue;
             if (symbol.value < textAddr)
-                throw std::runtime_error("Invalid zebin text symbol");
+                unexpected("Invalid zebin text symbol");
             auto start = symbol.value - textAddr;
             if (start >= spliceEnd) {
                 symbol.value = symbol.value - splice.removed + splice.inserted;
@@ -188,7 +188,7 @@ void fixupElf(std::vector<uint8_t> &binary, const TextSplice &splice) {
             } else if (symbol.size > 0
                     && (start > splice.start
                             || symbol.size > splice.start - start)) {
-                throw std::runtime_error(
+                unexpected(
                         "Zebin symbol overlaps replaced microkernel shim");
             }
         }
@@ -226,7 +226,7 @@ static const uint8_t *alignmentFiller(ngen::HW hw) {
 // kernel whose own code has none needs it set for the microkernel's.
 static void setBarrierCount(ZeInfo *zeInfo, const std::string &kernel) {
     if (!zeInfo)
-        throw std::runtime_error(
+        unexpected(
                 "Cannot read .ze_info to set the barrier count of kernel "
                 + kernel);
     auto env = zeInfo->kernel(kernel).focus("execution_env");
@@ -263,7 +263,7 @@ static void fuse(std::vector<uint8_t> &binary,
     }
 
     if (!foundZeInfo || textSections.empty())
-        throw std::runtime_error(
+        unexpected(
                 "IGC did not generate a valid zebin program binary");
 
     for (auto &entry : textSections) {
@@ -414,7 +414,7 @@ static void checkPayload(const PayloadCheck &check, const char *kernelName) {
     *check.validated = true;
     if (payloadEnd <= check.argumentBase) return;
 
-    throw std::runtime_error("Microkernel registers (r"
+    unexpected("Microkernel registers (r"
             + std::to_string(check.argumentBase / check.grfBytes)
             + " and up) overlap the thread payload of kernel "
             + std::string(kernelName) + ", which ends at r"

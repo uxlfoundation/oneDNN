@@ -1418,7 +1418,8 @@ bool Generator<hw>::doStdCRemainder(RegisterLayout &layoutExt, RegisterLayout &l
 
                     // Look through all blocks in this row/column, and reduce chunk size if appropriate.
                     for (auto &block : layoutExt) {
-                        if (!block.isLoadBlock()) stub();       // Dummy blocks should be replaced by real ones...
+                        if (!block.isLoadBlock())
+                            unexpected("Dummy blocks should be replaced by real ones.");
                         int qq = q - block.*offsetQ;            // Note q = 1 + last row/column.
                         if (qq > 0 && qq <= block.*nq)
                             chunkSize = std::min<int>(chunkSize, qq);

@@ -35,7 +35,7 @@ void Generator<hw>::gemmLinearOrder(const Subregister &groupIDMN, const Subregis
         case WalkOrder::NestedLinear:   gemmNestedLinearOrder (groupIDMN, groupIDM, groupIDN, aLeader, bLeader, problem, strategy, state); break;
         case WalkOrder::Hilbertlike:    gemmHilbertlikeOrder  (groupIDMN, groupIDM, groupIDN, aLeader, bLeader, problem, strategy, state); break;
         case WalkOrder::Boustrophedon:  gemmBoustrophedonOrder(groupIDMN, groupIDM, groupIDN, aLeader, bLeader, problem, strategy, state); break;
-        default: stub();
+        default: unexpected("Invalid walk order for software workgroup mapping.");
     }
 }
 

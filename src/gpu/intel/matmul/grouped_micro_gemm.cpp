@@ -26,12 +26,12 @@
 #include "gpu/intel/compute/utils.hpp"
 #include "gpu/intel/gemm/host_scalars.hpp"
 #include "gpu/intel/gemm/jit/gen_kernel.hpp"
+#include "gpu/intel/gemmstone_errors.hpp"
 #include "gpu/intel/jit/ir/block_2d_utils.hpp"
 
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 
 namespace dnnl {
@@ -319,7 +319,6 @@ status_t grouped_micro_params_t::create_generator(
     gemmstone::microkernel::Package package;
     grouped_ukernel_config_t config;
     compute::kernel_ctx_t kernel_ctx;
-    // Exceptions must not escape into the kernel cache
     try {
         package = gemmstone::microkernel::generateGEMM(
                 get_ukernel_options(*this, ukernel.problem),
@@ -331,11 +330,8 @@ status_t grouped_micro_params_t::create_generator(
         config.sg_per_wg_k = package.getSetting("sg_per_wg_k");
         CHECK(compute::validate_microkernel(package, "grouped_gemm"));
         CHECK(get_kernel_ctx(kernel_ctx, dev_info, package));
-    } catch (const std::exception &ex) {
-        VDEBUGINFO(4, primitive, matmul,
-                "grouped_gemm microkernel generation failure: %s", ex.what());
-        return status::runtime_error;
     }
+    GEMMSTONE_CATCH(primitive, matmul, "grouped_gemm microkernel generation")
     std::vector<compute::kernel_t> kernels;
     CHECK(engine.create_kernels(&kernels, get_kernel_names(), kernel_ctx));
     bundle = compute::kernel_bundle_t(
@@ -949,8 +945,8 @@ status_t grouped_micro_gemm_t::pd_t::init_conf(
 // Tries the microkernel candidates for the kernel parameters in order of
 // preference, first without strategy requirements and then with the fallback
 // requirements. The microkernel is generated on a kernel cache miss; a
-// candidate that fails to generate or build moves on to the next one.
-bool grouped_micro_gemm_t::select_ukernel(impl::engine_t *engine,
+// rejected candidate moves on to the next one.
+status_t grouped_micro_gemm_t::select_ukernel(impl::engine_t *engine,
         grouped_micro_params_t &conf, compute::kernel_bundle_t &bundle) {
     using namespace gemmstone;
     using namespace gemmstone::microkernel;
@@ -967,25 +963,21 @@ bool grouped_micro_gemm_t::select_ukernel(impl::engine_t *engine,
     const HostPayload host = get_host_payload(dev_info);
     const StrategyAdjuster adjuster = get_strategy_adjuster(dev_info, problem);
 
-    // Returns true once the kernels of a candidate are created.
-    auto try_select = [&](const std::vector<StrategyRequirement> &reqs) {
+    auto try_select
+            = [&](const std::vector<StrategyRequirement> &reqs) -> status_t {
         try {
             GEMMSelector selector(
                     opts, host, hw_info, sizes, problem, reqs, adjuster);
             GEMMCandidate candidate;
             while (selector.next(candidate)) {
                 conf.ukernel = std::move(candidate);
-                if (create_kernels(
-                            engine, bundle, conf.get_kernel_names(), conf)
-                        == status::success)
-                    return true;
+                auto result = create_kernels(
+                        engine, bundle, conf.get_kernel_names(), conf);
+                if (result != status::unimplemented) return result;
             }
-        } catch (const std::runtime_error &ex) {
-            VDEBUGINFO(4, primitive, matmul,
-                    "grouped_gemm microkernel selection failure: %s",
-                    ex.what());
         }
-        return false;
+        GEMMSTONE_CATCH(primitive, matmul, "grouped_gemm microkernel selection")
+        return status::unimplemented;
     };
 
     // Extent of the microkernel's n dimension: tokens per group for the
@@ -997,8 +989,9 @@ bool grouped_micro_gemm_t::select_ukernel(impl::engine_t *engine,
 
     // Select without strategy requirements first, then with the fallback
     // requirements.
-    return try_select({})
-            || try_select(fallback_reqs(dev_info, problem, opts, avg_m));
+    auto result = try_select({});
+    if (result != status::unimplemented) return result;
+    return try_select(fallback_reqs(dev_info, problem, opts, avg_m));
 }
 
 status_t grouped_micro_gemm_t::pd_t::init(const impl::engine_t *engine) {
@@ -1050,11 +1043,8 @@ status_t grouped_micro_gemm_t::init(impl::engine_t *engine) {
         VCHECK_KERNEL(create_kernels(engine, bundle, kernel_names, conf_),
                 VERBOSE_KERNEL_CREATION_FAIL, kernel_names[0]);
     } else {
-        if (!select_ukernel(engine, conf_, bundle)) {
-            VERROR(primitive, gpu, "%s,%s", pd()->info(engine),
-                    "no grouped_gemm microkernel could be generated or built");
-            return status::runtime_error;
-        }
+        VCHECK_KERNEL(select_ukernel(engine, conf_, bundle),
+                "no grouped_gemm microkernel could be generated or built");
         ukernel_config_ = bundle.info<grouped_ukernel_config_t>();
     }
 

@@ -221,12 +221,12 @@ CommonDriverInfo CommonDriverInfo::undump(std::istream &s, bool withExtras)
         s >> std::ws;
 
         if (s.eof())
-            throw std::runtime_error("Fatal error parsing CommonDriverInfo");
+            unexpected("Fatal error parsing CommonDriverInfo");
 
         s >> in;
 
         if (in != c)
-            throw std::runtime_error("Fatal error parsing CommonDriverInfo");
+            unexpected("Fatal error parsing CommonDriverInfo");
     };
 
     auto readLoop = [&]() {
@@ -305,7 +305,7 @@ CommonDriverInfo CommonDriverInfo::undump(std::istream &s, bool withExtras)
         std::getline(s, line);
         s >> std::ws;
         if (s.eof())
-            throw std::runtime_error("Fatal error parsing CommonDriverInfo");
+            unexpected("Fatal error parsing CommonDriverInfo");
     }
 
     s >> std::boolalpha;

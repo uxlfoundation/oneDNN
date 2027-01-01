@@ -41,7 +41,7 @@ struct norm_t {
 
     void update(float v) {
         norm_[L1] += ABS(v);
-        norm_[L2] += v * v;
+        norm_[L2] += static_cast<double>(v) * v;
         norm_[L8] = MAX2(norm_[L8], ABS(v));
         num_++;
     }

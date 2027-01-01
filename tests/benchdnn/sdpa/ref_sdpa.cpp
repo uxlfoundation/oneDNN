@@ -353,11 +353,10 @@ size_t get_ref_extra_size(const prb_t *prb, dir_t dir) {
         // Magnitude buffers `doit` adds to `ref_mem_map`, shaped like diff_*.
         const size_t mag_sz = dims_sz(prb->q_dims()) + dims_sz(prb->k_dims())
                 + dims_sz(prb->v_dims());
-        // Everything allocated after `compute_fwd` returns stays live, and the
-        // magnitude contractions pile on top. The latter peak either at the two
-        // score-sized buffers behind `p_mag_t` or after `dv_mag`.
-        return base + mag_sz + 4 * s_sz + 2 * o_sz + 2 * v_sz + 4 * k_sz
-                + 4 * q_sz + MAX2(v_sz + 3 * s_sz, 2 * v_sz + 2 * s_sz);
+        // At most two score-sized temporaries coexist with score2. The peak
+        // is either during the p_mag transpose or after allocating dv_mag.
+        return base + mag_sz + s_sz + 2 * o_sz + 2 * v_sz + 4 * k_sz + 4 * q_sz
+                + MAX2(v_sz + 2 * s_sz, 2 * v_sz + s_sz);
     }
 
     // Forward peaks in the absmag block, holding score2 and the buffer `doit`
@@ -464,9 +463,12 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
         exec_matmul(eng, strm, dO, v_t, dS2);
 
         // B2: dV = S2_dp^T × dO  →  [MB, SK, V]  (uses post-dropout probs)
-        auto s2_t = transpose_2d(eng, probs_dp(score2, score2_dp), MB, SQ, SK);
         auto dV_full = make_3d(eng, MB, SK, V);
-        exec_matmul(eng, strm, s2_t, dO, dV_full);
+        {
+            auto s2_t = transpose_2d(
+                    eng, probs_dp(score2, score2_dp), MB, SQ, SK);
+            exec_matmul(eng, strm, s2_t, dO, dV_full);
+        }
 
         // B2b: Dropout backward on dS2 (same mask, same scaling as fwd).
         if (!prb->attr.dropout.is_def()) {
@@ -481,6 +483,7 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
         // Uses pre-dropout probs (score2) as the forward DST.
         auto dS = make_3d(eng, MB, SQ, SK);
         exec_softmax_bwd(eng, strm, score2, dS2, dS, /* axis = */ 2);
+        dS2 = dnn_mem_t();
 
         // B4: Scale dS.
         scale_scores(prb, args, dS, MB * SQ * SK);
@@ -521,7 +524,7 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
             const float tau = intermediate_min_normal(prb);
             auto abs_dO = abs_3d(eng, dO, MB, SQ, V);
             auto abs_v_t = abs_3d(eng, v_t, MB, V, SK);
-            auto dS_mag = make_3d(eng, MB, SQ, SK);
+            auto dS_mag = std::move(dS);
             exec_matmul(eng, strm, abs_dO, abs_v_t, dS_mag);
 
             float *dsm = static_cast<float *>(dS_mag);
@@ -554,6 +557,7 @@ void compute_ref(const base_prb_t *base_prb, dir_t dir, const args_t &args,
             auto abs_q_t = abs_3d(eng, q_t, MB, H, SQ);
             auto dk_mag = make_3d(eng, MB, H, SK);
             exec_matmul(eng, strm, abs_q_t, dS_mag, dk_mag);
+            dS_mag = dnn_mem_t();
 
             auto p_mag_t = transpose_2d(eng,
                     prob_mag(eng, probs_dp(score2, score2_dp), MB, SQ, SK, tau),

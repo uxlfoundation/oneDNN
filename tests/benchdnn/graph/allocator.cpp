@@ -39,14 +39,16 @@ bool check_memory_size(size_t size) {
     auto &graph_mem_req = graph_memory_req_args_t::get_instance();
     if (is_gpu()) {
         size_t benchdnn_device_limit = get_benchdnn_device_limit();
-        size_t total_gpu_req = graph_mem_req.get_mem_req(GPU_REQ) + size;
+        // Mapped host buffers are live together with device allocations.
+        size_t total_gpu_req = graph_mem_req.get_mem_req(GPU_REQ)
+                + graph_mem_req.get_mapped_mem_req() + size;
         const bool fits_device_ram = total_gpu_req <= benchdnn_device_limit;
 
         if (!fits_device_ram) {
             BENCHDNN_PRINT(2,
                     "[CHECK_MEM]: Not enough device RAM for a problem. "
-                    "Allocation of size %g GB doesn't fit allocation limit of "
-                    "%g GB. \n",
+                    "Total requested size %g GB doesn't fit device RAM limit "
+                    "of %g GB. \n",
                     GB(total_gpu_req), GB(benchdnn_device_limit));
             return false;
         }
@@ -58,9 +60,9 @@ bool check_memory_size(size_t size) {
         bool fits_cpu_ram = total_cpu_req <= benchdnn_cpu_limit;
         if (!fits_cpu_ram) {
             BENCHDNN_PRINT(2,
-                    "[CHECK_MEM]: Not enough CPU RAM for a problem. Allocation "
-                    "of "
-                    "size %g GB doesn't fit allocation limit of %g GB. \n",
+                    "[CHECK_MEM]: Not enough CPU RAM for a problem. Total "
+                    "requested size %g GB doesn't fit CPU RAM limit of %g "
+                    "GB. \n",
                     GB(total_cpu_req), GB(benchdnn_cpu_limit));
             return false;
         }
@@ -160,18 +162,27 @@ void sycl_deallocator(
 void *graph_mem_manager_t::ocl_malloc_wrapper(size_t size, size_t alignment,
         cl_device_id device, cl_context context) {
     void *ptr {nullptr};
-    bool need_alloc_new_mm = mem_pool_.check_allocated_mem(ptr, size);
+    // The pool is cleared only in non-correctness modes, so bypass it otherwise.
+    if (!has_bench_mode_bit(mode_bit_t::corr)) {
+        bool need_alloc_new_mm = mem_pool_.check_allocated_mem(ptr, size);
 
-    if (need_alloc_new_mm) {
-        CHECK_GRAPH_MEM_SIZE(need_mem_check_, size);
-        ptr = mem_pool_.allocate(size, alignment, device, context);
+        if (need_alloc_new_mm) {
+            CHECK_GRAPH_MEM_SIZE(need_mem_check_, size);
+            ptr = mem_pool_.allocate(size, alignment, device, context);
+        }
+        return ptr;
     }
+    CHECK_GRAPH_MEM_SIZE(need_mem_check_, size);
+    ptr = ocl_malloc_device(size, alignment, device, context);
     return ptr;
 }
 
 void graph_mem_manager_t::ocl_free_wrapper(
         void *buf, cl_device_id device, cl_context context, cl_event event) {
-    mem_pool_.deallocate(buf);
+    if (!has_bench_mode_bit(mode_bit_t::corr))
+        mem_pool_.deallocate(buf);
+    else
+        ocl_free(buf, device, context, event);
 }
 
 void *ocl_allocator(size_t size, size_t alignment, cl_device_id device,

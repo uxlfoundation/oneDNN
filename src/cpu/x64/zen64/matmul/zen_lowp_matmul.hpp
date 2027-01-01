@@ -61,9 +61,8 @@ struct zen_lowp_scale_info_t {
 //     apply_to_int and prepacked weights; wei scale per-channel-N or grouped
 //     along K; s8 wei zp required for u4, rejected for s4.
 //   bias (both): f32/bf16, 1xN.
-// Weights must be passed in a plain ab/ba layout (abc/acb with a batch):
-// format_any and prepacked (zen_packed) weights are declined, so WOQ declines
-// to the next implementation.
+// int8 weights are plain ab/ba (abc/acb with a batch), or zen_packed where
+// format_any selects it. WOQ declines to the next implementation.
 struct zen_lowp_matmul_t : public primitive_t {
     struct pd_t : public ::dnnl::impl::cpu::matmul::cpu_matmul_pd_t {
         using ::dnnl::impl::cpu::matmul::cpu_matmul_pd_t::cpu_matmul_pd_t;
@@ -73,6 +72,8 @@ struct zen_lowp_matmul_t : public primitive_t {
         status_t init(const engine_t *engine);
 
     private:
+        status_t init_lowp(const engine_t *engine);
+
         // Weight-only-quantization (WOQ / weight decompression) validation:
         // bf16 source with s4/u4 weights dequantized via weight scales
         // (per-channel or per-group along K) and a u4 weight zero-point,
@@ -100,16 +101,14 @@ private:
     // framework). Binary buffer pointers are patched at execute time.
     std::vector<zen_lowp::matmul_post_op> zen_postop_;
     std::vector<int> postop_indices_;
-    float beta_ = 0.f;
 
     // Static-quantization scale metadata (dtype + granularity dims); buffers
     // are patched from the execution context at execute().
     zen_lowp_scale_info_t src_scale_;
     zen_lowp_scale_info_t wei_scale_;
     zen_lowp_scale_info_t dst_scale_;
-    // Zero-point metadata: source (u8 source only) and destination (u8
-    // destination only) for int8 static quant, both per-tensor; weight
-    // zero-point (u4 weights only) for WOQ, matching the weight-scale
+    // Per-tensor source and destination zero-point metadata for int8 static
+    // quantization. The WOQ weight zero-point follows the weight-scale
     // granularity.
     zen_lowp_scale_info_t src_zp_;
     zen_lowp_scale_info_t dst_zp_;

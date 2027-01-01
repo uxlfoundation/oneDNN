@@ -160,317 +160,104 @@ DNNL_BACKEND_REGISTER_PATTERN_MATCHER_PASS(dnnl, float_sdp_gemma_fusion_cpu)
             return std::make_shared<sdp_base_t<>>();
         });
 
+// Build separate SDPA backward patterns due to the following limitations of the
+// pattern matcher:
+// 1. xf16, with_dropout: independent optional nodes cannot enforce that both
+//    Dropout ops appear together or that both TypeCast ops are present if and
+//    only if the inputs are xf16.
+// 2. with_dmask: append_optional() requires the optional node to be its
+//    producer's only consumer. However, the softmax backward output is consumed
+//    by both End and the gradient scaling op.
+struct sdp_bwd_t {
+    enum precision_t { f32, xf16 } precision;
+    enum dropout_t { no_dropout, with_dropout } dropout;
+    enum dmask_t { no_dmask, with_dmask } dmask;
+};
+
+const auto build_sdp_backward = [](sdp_bwd_t options) {
+    return [=](const std::shared_ptr<pb_graph_t> &pgraph) {
+        auto matmul_qk = pgraph->append_op(graph::op_kind::MatMul);
+        if (options.precision == sdp_bwd_t::xf16)
+            matmul_qk->append_decision_function(check_inputs_xf16);
+        else
+            matmul_qk->append_decision_function(
+                    check_input_dtype<graph::data_type::f32>);
+        auto masked = optional_scale_and_masks(pgraph, matmul_qk);
+        auto subtract = pgraph->append_op(
+                graph::op_kind::Subtract, {in_edge(0, masked, 0)});
+        auto exp = pgraph->append_op(
+                graph::op_kind::Exp, {in_edge(0, subtract, 0)});
+        auto prob = exp;
+        if (options.dropout == sdp_bwd_t::with_dropout)
+            prob = pgraph->append_op(
+                    graph::op_kind::Dropout, {in_edge(0, exp, 0)});
+        if (options.precision == sdp_bwd_t::xf16)
+            prob = pgraph->append_op(
+                    graph::op_kind::TypeCast, {in_edge(0, prob, 0)});
+        auto matmul_dv = pgraph->append_op(
+                graph::op_kind::MatMul, {in_edge(0, prob, 0)});
+        auto matmul_v_do = pgraph->append_op(graph::op_kind::MatMul);
+        auto dp = matmul_v_do;
+        if (options.dropout == sdp_bwd_t::with_dropout)
+            dp = pgraph->append_op(
+                    graph::op_kind::Dropout, {in_edge(0, matmul_v_do, 0)});
+        auto o_do = pgraph->append_op(graph::op_kind::Multiply);
+        auto correction = pgraph->append_op(
+                graph::op_kind::ReduceSum, {in_edge(0, o_do, 0)});
+        auto dp_corrected = pgraph->append_op(graph::op_kind::Subtract,
+                {in_edge(0, dp, 0), in_edge(1, correction, 0)});
+        auto softmax_bwd = pgraph->append_op(graph::op_kind::Multiply,
+                {in_edge(0, exp, 0), in_edge(1, dp_corrected, 0)});
+        if (options.dmask == sdp_bwd_t::with_dmask)
+            pgraph->append_op(
+                    graph::op_kind::End, {in_edge(0, softmax_bwd, 0)});
+        auto ds = pgraph->append_alternation(
+                {graph::op_kind::Multiply, graph::op_kind::Divide},
+                {in_edge(0, softmax_bwd, 0)});
+        if (options.precision == sdp_bwd_t::xf16)
+            ds = pgraph->append_op(
+                    graph::op_kind::TypeCast, {in_edge(0, ds, 0)});
+        auto matmul_dk = pgraph->append_op(
+                graph::op_kind::MatMul, {in_edge(0, ds, 0)});
+        auto matmul_dq = pgraph->append_op(
+                graph::op_kind::MatMul, {in_edge(0, ds, 0)});
+        pgraph->create_input_port(0, matmul_qk, 0);
+        pgraph->create_input_port(0, matmul_dk, 1);
+        pgraph->create_input_port(1, matmul_qk, 1);
+        pgraph->create_input_port(1, matmul_dq, 1);
+        pgraph->create_input_port(2, matmul_dv, 1);
+        pgraph->create_input_port(2, matmul_v_do, 0);
+        pgraph->create_input_port(2, o_do, 1);
+    };
+};
+
 DNNL_BACKEND_REGISTER_PATTERN_MATCHER_PASS(dnnl, float_sdp_backward_fusion)
         .set_priority(21.0f)
         .set_kind(partition_kind_t::sdp)
         .set_attr<FCreatePattern>("FCreatePattern",
-                [](const std::shared_ptr<pb_graph_t> &pgraph) -> void {
-                    auto matmul_qk = pgraph->append_op(graph::op_kind::MatMul);
-                    matmul_qk->append_decision_function(
-                            check_input_dtype<graph::data_type::f32>);
-                    auto optional_scale_and_mask
-                            = optional_scale_and_masks(pgraph, matmul_qk);
-                    auto subtract = pgraph->append_op(graph::op_kind::Subtract,
-                            {in_edge(0, optional_scale_and_mask, 0)});
-                    auto exp = pgraph->append_op(
-                            graph::op_kind::Exp, {in_edge(0, subtract, 0)});
-                    auto matmul_dv = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, exp, 0)});
-                    auto matmul_v_do
-                            = pgraph->append_op(graph::op_kind::MatMul);
-                    // Decompose softmax_bwd: dS = P * (dP - ReduceSum(O * dO))
-                    // where P = exp, dP = matmul_v_do output
-                    auto o_do = pgraph->append_op(graph::op_kind::Multiply);
-                    auto correction = pgraph->append_op(
-                            graph::op_kind::ReduceSum, {in_edge(0, o_do, 0)});
-                    auto dp_corrected
-                            = pgraph->append_op(graph::op_kind::Subtract,
-                                    {in_edge(0, matmul_v_do, 0),
-                                            in_edge(1, correction, 0)});
-                    auto softmax_bwd = pgraph->append_op(
-                            graph::op_kind::Multiply,
-                            {in_edge(0, exp, 0), in_edge(1, dp_corrected, 0)});
-                    auto ds = pgraph->append_alternation(
-                            {graph::op_kind::Multiply, graph::op_kind::Divide},
-                            {in_edge(0, softmax_bwd, 0)});
-                    auto matmul_dk = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, ds, 0)});
-                    auto matmul_dq = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, ds, 0)});
-
-                    // Q is a shared input for matmul_qk and matmul_dk
-                    pgraph->create_input_port(0, matmul_qk, 0);
-                    pgraph->create_input_port(0, matmul_dk, 1);
-                    // K is a shared input for matmul_qk and matmul_dq
-                    pgraph->create_input_port(1, matmul_qk, 1);
-                    pgraph->create_input_port(1, matmul_dq, 1);
-                    // dO is a shared input for matmul_dv and matmul_v_do
-                    pgraph->create_input_port(2, matmul_dv, 1);
-                    pgraph->create_input_port(2, matmul_v_do, 0);
-                    // dO is also shared input for o_do (O * dO correction)
-                    pgraph->create_input_port(2, o_do, 1);
-                })
+                build_sdp_backward({sdp_bwd_t::f32, sdp_bwd_t::no_dropout,
+                        sdp_bwd_t::no_dmask}))
         .set_attr<FCreatePattern>("FCreatePattern",
-                [](const std::shared_ptr<pb_graph_t> &pgraph) -> void {
-                    auto matmul_qk = pgraph->append_op(graph::op_kind::MatMul);
-                    matmul_qk->append_decision_function(check_inputs_xf16);
-                    auto optional_scale_and_mask
-                            = optional_scale_and_masks(pgraph, matmul_qk);
-                    auto subtract = pgraph->append_op(graph::op_kind::Subtract,
-                            {in_edge(0, optional_scale_and_mask, 0)});
-                    auto exp = pgraph->append_op(
-                            graph::op_kind::Exp, {in_edge(0, subtract, 0)});
-                    auto tc = pgraph->append_op(
-                            graph::op_kind::TypeCast, {in_edge(0, exp, 0)});
-                    auto matmul_dv = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, tc, 0)});
-                    auto matmul_v_do
-                            = pgraph->append_op(graph::op_kind::MatMul);
-                    // Decompose softmax_bwd: dS = P * (dP - ReduceSum(O * dO))
-                    // where P = exp, dP = matmul_v_do output
-                    auto o_do = pgraph->append_op(graph::op_kind::Multiply);
-                    auto correction = pgraph->append_op(
-                            graph::op_kind::ReduceSum, {in_edge(0, o_do, 0)});
-                    auto dp_corrected
-                            = pgraph->append_op(graph::op_kind::Subtract,
-                                    {in_edge(0, matmul_v_do, 0),
-                                            in_edge(1, correction, 0)});
-                    auto softmax_bwd = pgraph->append_op(
-                            graph::op_kind::Multiply,
-                            {in_edge(0, exp, 0), in_edge(1, dp_corrected, 0)});
-                    auto ds = pgraph->append_alternation(
-                            {graph::op_kind::Multiply, graph::op_kind::Divide},
-                            {in_edge(0, softmax_bwd, 0)});
-                    auto tc2 = pgraph->append_op(
-                            graph::op_kind::TypeCast, {in_edge(0, ds, 0)});
-
-                    auto matmul_dk = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, tc2, 0)});
-                    auto matmul_dq = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, tc2, 0)});
-                    // Q is a shared input for matmul_qk and matmul_dk
-                    pgraph->create_input_port(0, matmul_qk, 0);
-                    pgraph->create_input_port(0, matmul_dk, 1);
-                    // K is a shared input for matmul_qk and matmul_dq
-                    pgraph->create_input_port(1, matmul_qk, 1);
-                    pgraph->create_input_port(1, matmul_dq, 1);
-                    // dO is a shared input for matmul_dv and matmul_v_do
-                    pgraph->create_input_port(2, matmul_dv, 1);
-                    pgraph->create_input_port(2, matmul_v_do, 0);
-                    // dO is also shared input for o_do (O * dO correction)
-                    pgraph->create_input_port(2, o_do, 1);
-                })
+                build_sdp_backward({sdp_bwd_t::xf16, sdp_bwd_t::no_dropout,
+                        sdp_bwd_t::no_dmask}))
         .set_attr<FCreatePattern>("FCreatePattern",
-                [](const std::shared_ptr<pb_graph_t> &pgraph) -> void {
-                    // f32 sdpa with dropout
-                    auto matmul_qk = pgraph->append_op(graph::op_kind::MatMul);
-                    matmul_qk->append_decision_function(
-                            check_input_dtype<graph::data_type::f32>);
-                    auto optional_scale_and_mask
-                            = optional_scale_and_masks(pgraph, matmul_qk);
-                    auto subtract = pgraph->append_op(graph::op_kind::Subtract,
-                            {in_edge(0, optional_scale_and_mask, 0)});
-                    auto exp = pgraph->append_op(
-                            graph::op_kind::Exp, {in_edge(0, subtract, 0)});
-                    auto dropout = pgraph->append_op(
-                            graph::op_kind::Dropout, {in_edge(0, exp, 0)});
-                    auto matmul_dv = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, dropout, 0)});
-                    auto matmul_v_do
-                            = pgraph->append_op(graph::op_kind::MatMul);
-                    auto dropout2 = pgraph->append_op(graph::op_kind::Dropout,
-                            {in_edge(0, matmul_v_do, 0)});
-                    // Decompose softmax_bwd: dS = P * (dP - ReduceSum(O * dO))
-                    // where P = exp, dP = dropout2 output
-                    auto o_do = pgraph->append_op(graph::op_kind::Multiply);
-                    auto correction = pgraph->append_op(
-                            graph::op_kind::ReduceSum, {in_edge(0, o_do, 0)});
-                    auto dp_corrected
-                            = pgraph->append_op(graph::op_kind::Subtract,
-                                    {in_edge(0, dropout2, 0),
-                                            in_edge(1, correction, 0)});
-                    auto softmax_bwd = pgraph->append_op(
-                            graph::op_kind::Multiply,
-                            {in_edge(0, exp, 0), in_edge(1, dp_corrected, 0)});
-                    auto ds = pgraph->append_alternation(
-                            {graph::op_kind::Multiply, graph::op_kind::Divide},
-                            {in_edge(0, softmax_bwd, 0)});
-                    auto matmul_dk = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, ds, 0)});
-                    auto matmul_dq = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, ds, 0)});
-                    // Q is a shared input for matmul_qk and matmul_dk
-                    pgraph->create_input_port(0, matmul_qk, 0);
-                    pgraph->create_input_port(0, matmul_dk, 1);
-                    // K is a shared input for matmul_qk and matmul_dq
-                    pgraph->create_input_port(1, matmul_qk, 1);
-                    pgraph->create_input_port(1, matmul_dq, 1);
-                    // dO is a shared input for matmul_dv and matmul_v_do
-                    pgraph->create_input_port(2, matmul_dv, 1);
-                    pgraph->create_input_port(2, matmul_v_do, 0);
-                    // dO is also shared input for o_do (O * dO correction)
-                    pgraph->create_input_port(2, o_do, 1);
-                })
+                build_sdp_backward({sdp_bwd_t::f32, sdp_bwd_t::with_dropout,
+                        sdp_bwd_t::no_dmask}))
         .set_attr<FCreatePattern>("FCreatePattern",
-                [](const std::shared_ptr<pb_graph_t> &pgraph) -> void {
-                    // xf16 sdpa with dropout
-                    auto matmul_qk = pgraph->append_op(graph::op_kind::MatMul);
-                    matmul_qk->append_decision_function(check_inputs_xf16);
-                    auto optional_scale_and_mask
-                            = optional_scale_and_masks(pgraph, matmul_qk);
-                    auto subtract = pgraph->append_op(graph::op_kind::Subtract,
-                            {in_edge(0, optional_scale_and_mask, 0)});
-                    auto exp = pgraph->append_op(
-                            graph::op_kind::Exp, {in_edge(0, subtract, 0)});
-                    auto dropout = pgraph->append_op(
-                            graph::op_kind::Dropout, {in_edge(0, exp, 0)});
-                    auto tc = pgraph->append_op(
-                            graph::op_kind::TypeCast, {in_edge(0, dropout, 0)});
-                    auto matmul_dv = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, tc, 0)});
-                    auto matmul_v_do
-                            = pgraph->append_op(graph::op_kind::MatMul);
-                    auto dropout2 = pgraph->append_op(graph::op_kind::Dropout,
-                            {in_edge(0, matmul_v_do, 0)});
-                    // Decompose softmax_bwd: dS = P * (dP - ReduceSum(O * dO))
-                    // where P = exp, dP = dropout2 output
-                    auto o_do = pgraph->append_op(graph::op_kind::Multiply);
-                    auto correction = pgraph->append_op(
-                            graph::op_kind::ReduceSum, {in_edge(0, o_do, 0)});
-                    auto dp_corrected
-                            = pgraph->append_op(graph::op_kind::Subtract,
-                                    {in_edge(0, dropout2, 0),
-                                            in_edge(1, correction, 0)});
-                    auto softmax_bwd = pgraph->append_op(
-                            graph::op_kind::Multiply,
-                            {in_edge(0, exp, 0), in_edge(1, dp_corrected, 0)});
-                    auto ds = pgraph->append_alternation(
-                            {graph::op_kind::Multiply, graph::op_kind::Divide},
-                            {in_edge(0, softmax_bwd, 0)});
-                    auto tc2 = pgraph->append_op(
-                            graph::op_kind::TypeCast, {in_edge(0, ds, 0)});
-                    auto matmul_dk = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, tc2, 0)});
-                    auto matmul_dq = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, tc2, 0)});
-                    // Q is a shared input for matmul_qk and matmul_dk
-                    pgraph->create_input_port(0, matmul_qk, 0);
-                    pgraph->create_input_port(0, matmul_dk, 1);
-                    // K is a shared input for matmul_qk and matmul_dq
-                    pgraph->create_input_port(1, matmul_qk, 1);
-                    pgraph->create_input_port(1, matmul_dq, 1);
-                    // dO is a shared input for matmul_dv and matmul_v_do
-                    pgraph->create_input_port(2, matmul_dv, 1);
-                    pgraph->create_input_port(2, matmul_v_do, 0);
-                    // dO is also shared input for o_do (O * dO correction)
-                    pgraph->create_input_port(2, o_do, 1);
-                })
+                build_sdp_backward({sdp_bwd_t::xf16, sdp_bwd_t::with_dropout,
+                        sdp_bwd_t::no_dmask}))
         .set_attr<FCreatePattern>("FCreatePattern",
-                [](const std::shared_ptr<pb_graph_t> &pgraph) -> void {
-                    // f32 sdpa backward pattern: w/ grad for mask_add
-                    auto matmul_qk = pgraph->append_op(graph::op_kind::MatMul);
-                    matmul_qk->append_decision_function(
-                            check_input_dtype<graph::data_type::f32>);
-                    auto optional_scale_and_mask
-                            = optional_scale_and_masks(pgraph, matmul_qk);
-                    auto subtract = pgraph->append_op(graph::op_kind::Subtract,
-                            {in_edge(0, optional_scale_and_mask, 0)});
-                    auto exp = pgraph->append_op(
-                            graph::op_kind::Exp, {in_edge(0, subtract, 0)});
-                    auto matmul_dv = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, exp, 0)});
-                    auto matmul_v_do
-                            = pgraph->append_op(graph::op_kind::MatMul);
-                    // Decompose softmax_bwd: dS = P * (dP - ReduceSum(O * dO))
-                    // where P = exp, dP = matmul_v_do output
-                    auto o_do = pgraph->append_op(graph::op_kind::Multiply);
-                    auto correction = pgraph->append_op(
-                            graph::op_kind::ReduceSum, {in_edge(0, o_do, 0)});
-                    auto dp_corrected
-                            = pgraph->append_op(graph::op_kind::Subtract,
-                                    {in_edge(0, matmul_v_do, 0),
-                                            in_edge(1, correction, 0)});
-                    auto softmax_bwd = pgraph->append_op(
-                            graph::op_kind::Multiply,
-                            {in_edge(0, exp, 0), in_edge(1, dp_corrected, 0)});
-
-                    // End op to mark dMask as output
-                    pgraph->append_op(
-                            graph::op_kind::End, {in_edge(0, softmax_bwd, 0)});
-
-                    auto ds = pgraph->append_alternation(
-                            {graph::op_kind::Multiply, graph::op_kind::Divide},
-                            {in_edge(0, softmax_bwd, 0)});
-                    auto matmul_dq = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, ds, 0)});
-                    auto matmul_dk = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, ds, 0)});
-                    // Q is a shared input for matmul_qk and matmul_dk
-                    pgraph->create_input_port(0, matmul_qk, 0);
-                    pgraph->create_input_port(0, matmul_dk, 1);
-                    // K is a shared input for matmul_qk and matmul_dq
-                    pgraph->create_input_port(1, matmul_qk, 1);
-                    pgraph->create_input_port(1, matmul_dq, 1);
-                    // dO is a shared input for matmul_dv and matmul_v_do
-                    pgraph->create_input_port(2, matmul_dv, 1);
-                    pgraph->create_input_port(2, matmul_v_do, 0);
-                    // dO is also shared input for o_do (O * dO correction)
-                    pgraph->create_input_port(2, o_do, 1);
-                })
+                build_sdp_backward({sdp_bwd_t::f32, sdp_bwd_t::with_dropout,
+                        sdp_bwd_t::with_dmask}))
         .set_attr<FCreatePattern>("FCreatePattern",
-                [](const std::shared_ptr<pb_graph_t> &pgraph) -> void {
-                    auto matmul_qk = pgraph->append_op(graph::op_kind::MatMul);
-                    matmul_qk->append_decision_function(check_inputs_xf16);
-                    auto optional_scale_and_mask
-                            = optional_scale_and_masks(pgraph, matmul_qk);
-                    auto subtract = pgraph->append_op(graph::op_kind::Subtract,
-                            {in_edge(0, optional_scale_and_mask, 0)});
-                    auto exp = pgraph->append_op(
-                            graph::op_kind::Exp, {in_edge(0, subtract, 0)});
-                    auto tc = pgraph->append_op(
-                            graph::op_kind::TypeCast, {in_edge(0, exp, 0)});
-                    auto matmul_dv = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, tc, 0)});
-                    auto matmul_v_do
-                            = pgraph->append_op(graph::op_kind::MatMul);
-                    // dedS = P * (dP - ReduceSum(O * dO))
-                    // where P = exp, dP = matmul_v_do output
-                    auto o_do = pgraph->append_op(graph::op_kind::Multiply);
-                    auto correction = pgraph->append_op(
-                            graph::op_kind::ReduceSum, {in_edge(0, o_do, 0)});
-                    auto dp_corrected
-                            = pgraph->append_op(graph::op_kind::Subtract,
-                                    {in_edge(0, matmul_v_do, 0),
-                                            in_edge(1, correction, 0)});
-                    auto softmax_bwd = pgraph->append_op(
-                            graph::op_kind::Multiply,
-                            {in_edge(0, exp, 0), in_edge(1, dp_corrected, 0)});
-
-                    // End op to mark dMask as output
-                    pgraph->append_op(
-                            graph::op_kind::End, {in_edge(0, softmax_bwd, 0)});
-
-                    auto ds = pgraph->append_alternation(
-                            {graph::op_kind::Multiply, graph::op_kind::Divide},
-                            {in_edge(0, softmax_bwd, 0)});
-                    auto tc2 = pgraph->append_op(
-                            graph::op_kind::TypeCast, {in_edge(0, ds, 0)});
-                    auto matmul_dq = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, tc2, 0)});
-                    auto matmul_dk = pgraph->append_op(
-                            graph::op_kind::MatMul, {in_edge(0, tc2, 0)});
-                    // Q is a shared input for matmul_qk and matmul_dk
-                    pgraph->create_input_port(0, matmul_qk, 0);
-                    pgraph->create_input_port(0, matmul_dk, 1);
-                    // K is a shared input for matmul_qk and matmul_dq
-                    pgraph->create_input_port(1, matmul_qk, 1);
-                    pgraph->create_input_port(1, matmul_dq, 1);
-                    // dO is a shared input for matmul_dv and matmul_v_do
-                    pgraph->create_input_port(2, matmul_dv, 1);
-                    pgraph->create_input_port(2, matmul_v_do, 0);
-                    // dO is also shared input for o_do (O * dO correction)
-                    pgraph->create_input_port(2, o_do, 1);
-                })
+                build_sdp_backward({sdp_bwd_t::xf16, sdp_bwd_t::with_dropout,
+                        sdp_bwd_t::with_dmask}))
+        .set_attr<FCreatePattern>("FCreatePattern",
+                build_sdp_backward({sdp_bwd_t::f32, sdp_bwd_t::no_dropout,
+                        sdp_bwd_t::with_dmask}))
+        .set_attr<FCreatePattern>("FCreatePattern",
+                build_sdp_backward({sdp_bwd_t::xf16, sdp_bwd_t::no_dropout,
+                        sdp_bwd_t::with_dmask}))
         .set_attr<FCreateKernel>("FCreateKernel", []() -> kernel_ptr {
             return std::make_shared<sdp_bwd_base_t>();
         });

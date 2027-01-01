@@ -658,6 +658,10 @@ struct micro_bwd_t : public primitive_t {
                         VERBOSE_UNSUPPORTED_TAG);
             }
 
+            // TODO: there are failures in benchdnn graph tests.
+            VDISPATCH_SDPA(!with_dS(),
+                    "SDPA backward does not support mask gradient output");
+
             VDISPATCH_SDPA(utils::everyone_is(desc()->qry_md()->data_type,
                                    desc()->diff_qry_md()->data_type,
                                    desc()->diff_key_md()->data_type,

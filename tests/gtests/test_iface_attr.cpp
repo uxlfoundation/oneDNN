@@ -634,14 +634,25 @@ TEST_F(attr_test_t, TestPostOpsPreluExpectFailure) {
     ASSERT_EQ(mask, prelu_mask);
 }
 
-TEST_F(attr_test_t, TestPostOpsAppendBinaryV2NullSrc1) {
-    // See https://github.com/uxlfoundation/oneDNN/issues/6604: a null
-    // src1_desc must be rejected with dnnl_invalid_arguments instead of
-    // being dereferenced.
+TEST_F(attr_test_t, TestPostOpsAppendBinaryNullDesc) {
     dnnl::post_ops ops;
-    dnnl_status_t status = dnnl_post_ops_append_binary_v2(
-            ops.get(), dnnl_binary_add, nullptr, nullptr);
-    ASSERT_EQ(status, dnnl_invalid_arguments);
+    ASSERT_EQ(dnnl_post_ops_append_binary_v2(
+                      ops.get(), dnnl_binary_add, nullptr, nullptr),
+            dnnl_invalid_arguments);
+    ASSERT_EQ(ops.len(), 0);
+
+    // Binary select needs the second descriptor as well.
+    memory::desc src1_md({1}, data_type::f32, {1});
+    ASSERT_EQ(dnnl_post_ops_append_binary_v2(
+                      ops.get(), dnnl_binary_select, src1_md.get(), nullptr),
+            dnnl_invalid_arguments);
+    ASSERT_EQ(ops.len(), 0);
+
+    // Other algorithms don't.
+    ASSERT_EQ(dnnl_post_ops_append_binary_v2(
+                      ops.get(), dnnl_binary_add, src1_md.get(), nullptr),
+            dnnl_success);
+    ASSERT_EQ(ops.len(), 1);
 }
 
 TEST_F(attr_test_t, TestPostOpsCheckLimit) {

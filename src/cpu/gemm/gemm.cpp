@@ -107,6 +107,43 @@ dnnl_status_t check_gemm_x8x8x32_input(const char *offsetc, const char *transa,
             alpha, beta, with_bias);
 }
 
+const char *sgemm_impl_name() {
+#ifdef USE_CBLAS
+    return "gemm:blas:f32";
+#elif DNNL_X64 && !__BUILD_GEMM_NONE
+    if (mayiuse(avx2)) return "gemm:jit:f32";
+#elif DNNL_RV64
+    if (mayiuse(v)) return "gemm:jit:f32";
+#endif
+    return "gemm:ref:f32";
+}
+
+const char *gemm_bf16_impl_name() {
+#if DNNL_X64 && !__BUILD_GEMM_NONE
+    if (mayiuse(avx512_core) && __BUILD_GEMM_AVX512) return "gemm:jit:bf16";
+#elif DNNL_PPC64
+#if defined(USE_CBLAS) && defined(BLAS_HAS_SBGEMM) && defined(__MMA__)
+    return "gemm:blas:bf16";
+#endif
+#endif
+    return "gemm:ref:bf16";
+}
+
+const char *gemm_s8_impl_name() {
+#if DNNL_X64 && !__BUILD_GEMM_NONE
+    return "gemm:jit";
+#elif DNNL_PPC64
+#ifdef __MMA__
+    return "gemm:jit";
+#endif
+#elif DNNL_S390X
+#if defined(__VX__)
+    return "gemm:jit";
+#endif
+#endif
+    return "gemm:ref";
+}
+
 dnnl_status_t extended_sgemm(const char *transa, const char *transb,
         const dim_t *M, const dim_t *N, const dim_t *K, const float *alpha,
         const float *A, const dim_t *lda, const float *B, const dim_t *ldb,

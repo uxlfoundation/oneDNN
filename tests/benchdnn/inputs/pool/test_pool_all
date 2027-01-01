@@ -23,6 +23,11 @@
 --attr-post-ops=add:s8,linear:0.5:-1
 --batch=set_all_small
 
+# Integer inference without post-ops
+--attr-post-ops=
+--dt=s8,u8
+--batch=set_all
+
 # Regression
 --reset
 --skip-impl=ref

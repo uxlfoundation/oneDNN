@@ -57,7 +57,7 @@ jit_uni_brgemm_conv_comp_pad_kernel_t<Vmm>::
                                                  : jcp_.oc_block))
     , out_ker_sz_(static_cast<size_t>(out_ow_sz_)
               * (jcp_.exec_type == exec_trans ? jcp_.prop_kind == backward_data
-                                      ? jcp_.iw
+                                      ? jcp_.comp_iw_size
                                       : jcp_.comp_ow_size
                                               : 1))
     , isa_max_regs(isa_num_vregs(jcp_.isa)) {}
@@ -81,8 +81,8 @@ Vmm jit_uni_brgemm_conv_comp_pad_kernel_t<Vmm>::accum(
 
 template <typename Vmm>
 void jit_uni_brgemm_conv_comp_pad_kernel_t<Vmm>::store_accumulators(
-        const int m_block, const int n_block, const dim_t ow_b,
-        const dim_t ow_e) {
+        const int m_block, const int n_block, const dim_t zp_ow_b,
+        const dim_t zp_ow_e, const dim_t cp_ow_b, const dim_t cp_ow_e) {
     if (jcp_.src_zero_point) {
         for_(int m = 0; m < m_block; m++)
         for (int n = 0; n < n_block; n++) {
@@ -91,7 +91,7 @@ void jit_uni_brgemm_conv_comp_pad_kernel_t<Vmm>::store_accumulators(
             auto vmm_tmp2 = vmm_one_bytes;
             uni_vpmulld(vmm_tmp, vmm, vmm_zp_shift);
 
-            for (dim_t w = ow_b; w < ow_e; w++) {
+            for (dim_t w = zp_ow_b; w < zp_ow_e; w++) {
                 const auto offset = out_oc_offset(n, w);
                 auto zp_addr = is_superset(jcp_.isa, avx512_core)
                         ? EVEX_compress_addr(reg_zp_comp_out, offset)
@@ -111,7 +111,7 @@ void jit_uni_brgemm_conv_comp_pad_kernel_t<Vmm>::store_accumulators(
             auto vmm_tmp2 = vmm_one_bytes;
             uni_vpmulld(vmm_tmp, vmm, vmm_cp_shift);
 
-            for (dim_t w = ow_b; w < ow_e; w++) {
+            for (dim_t w = cp_ow_b; w < cp_ow_e; w++) {
                 const auto offset = out_oc_offset(n, w);
                 auto cp_addr = is_superset(jcp_.isa, avx512_core)
                         ? EVEX_compress_addr(reg_comp_out, offset)
@@ -316,17 +316,19 @@ void jit_uni_brgemm_conv_comp_pad_kernel_t<Vmm>::bwd_kw_iw_loop(const int icb,
     for (int kw = 0; kw < jcp_.kw; kw++) {
         bool has_kw_computed = false;
         for (int sw = 0; sw < SW; sw++) {
-            const auto ker_iw_b = ker_kw_ow_b[sw * KW + kw];
-            const auto ker_iw_e = ker_kw_ow_e[sw * KW + kw];
+            // The padded part of the source is shifted by 128 as well, so the
+            // s8s8 compensation of a point takes every weight of its stride
+            // sector, while the zero point one takes only those that meet the
+            // source.
+            if ((sw + LP - kw * DW) % SW != 0) continue;
 
-            if (ker_iw_b < ker_iw_e && ker_iw_b >= 0) {
-                if (!has_kw_computed) {
-                    zero_accumulators(m_block, n_block);
-                    kdh_loop(icb, icb_tail, ic_step, m_block, mb_tail, n_block);
-                }
-                store_accumulators(m_block, n_block, ker_iw_b, ker_iw_e);
-                has_kw_computed = true;
+            if (!has_kw_computed) {
+                zero_accumulators(m_block, n_block);
+                kdh_loop(icb, icb_tail, ic_step, m_block, mb_tail, n_block);
             }
+            store_accumulators(m_block, n_block, ker_kw_ow_b[sw * KW + kw],
+                    ker_kw_ow_e[sw * KW + kw], sw * nb_iw, (sw + 1) * nb_iw);
+            has_kw_computed = true;
         }
         add(reg_in, inp_kw_sz_);
     }
@@ -384,7 +386,7 @@ void jit_uni_brgemm_conv_comp_pad_kernel_t<Vmm>::fwd_kw_ow_loop(const int icb,
         if (ow_b < ow_e) {
             zero_accumulators(m_block, n_block);
             kdh_loop(icb, icb_tail, ic_step, m_block, mb_tail, n_block);
-            store_accumulators(m_block, n_block, ow_b, ow_e);
+            store_accumulators(m_block, n_block, ow_b, ow_e, ow_b, ow_e);
         }
         add(reg_in,
                 jcp_.prop_kind == backward_data ? inp_kw_sz_ * jcp_.stride_w
@@ -415,7 +417,7 @@ void jit_uni_brgemm_conv_comp_pad_kernel_t<Vmm>::kw_loop_base(const int icb,
     }
     L_aligned(label_loop_end);
 
-    store_accumulators(m_block, n_block, 0, 1);
+    store_accumulators(m_block, n_block, 0, 1, 0, 1);
 }
 
 template <typename Vmm>

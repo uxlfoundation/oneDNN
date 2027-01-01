@@ -23,3 +23,15 @@
 
 # repeated sum with varying scale
 --reset --dt=u8:s8:f32 --attr-post-ops=sum+relu+sum:2 ic64ih7oc64oh7kh1ph0_n"multisum"
+
+# strided deconvolution with an output size not divisible by the stride
+--reset --dt=u8:s8:f32 --attr-zero-points=src:common:3
+ic16ih9oc16oh25kh7sh3ph3n"deconv_uneven_stride_zp"
+ic16ih8oc16oh15kh5sh2ph2n"deconv_uneven_stride_zp_multithreaded"
+--reset --dt=s8:s8:f32
+ic16ih2oc16oh4kh7sh3ph3n"deconv_uneven_stride_dst_smaller_than_kernel"
+ic16ih5oc16oh14kh2sh3ph0n"deconv_uneven_stride_kernel_smaller_than_stride"
+--reset --dt=s8:s8:f32 --attr-zero-points=src:common:3
+ic64ih5oc33oh14kh2sh3ph0n"deconv_uneven_stride_kernel_smaller_than_stride_zp"
+--reset --dt=u8:s8:f32 --attr-post-ops=add:f32:per_tensor
+ic16iw5oc16ow13kw3sw3pw1n"deconv_uneven_stride_tail_smaller_than_stride"

@@ -110,7 +110,8 @@ protected:
             const int m_max_regs, const int m_block, const int n_block) const;
 
     void store_accumulators(const int m_block, const int n_block,
-            const dim_t ow_b, const dim_t ow_e);
+            const dim_t zp_ow_b, const dim_t zp_ow_e, const dim_t cp_ow_b,
+            const dim_t cp_ow_e);
     void zero_accumulators(const int m_block, const int n_block);
     void compute(const int ic_step, const int m_block, const int n_block,
             const int m_tail, const bool is_mb_tail);

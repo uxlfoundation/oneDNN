@@ -381,9 +381,12 @@ void jit_avx2_conv_fwd_kernel_f32_t::width_blk_step(
         if ((jcp.ic % jcp.ic_block == 0) && jcp.kw >= 5 && pad_l == 0
                 && pad_r == 0) {
             oh_step_nopad(ur_w, pad_l, pad_r, oc_blocks);
-            add(aux_reg_input,
-                    get_input_offset(0, filter_h_to_input(1))
-                            - get_input_offset(0, filter_w_to_input(kw)));
+            const dim_t inp_shift = get_input_offset(0, filter_h_to_input(1))
+                    - get_input_offset(0, filter_w_to_input(kw));
+            if (inp_shift < 0)
+                safe_sub(aux_reg_input, -inp_shift, reg_long_offt);
+            else
+                safe_add(aux_reg_input, inp_shift, reg_long_offt);
         } else {
             oh_step_unroll_kw(ur_w, pad_l, pad_r, oc_blocks);
             safe_add(
@@ -501,9 +504,10 @@ inline void jit_avx2_conv_fwd_kernel_f32_t::solve_common(int oc_blocks) {
         else
             width_blk_step(ur_w, static_cast<int>(l_pad), 0,
                     oc_blocks); // "lpad"
-        add(reg_input,
-                get_input_offset(0,
-                        filter_w_to_input(0, ur_w, static_cast<int>(l_pad))));
+        safe_add(reg_input,
+                get_input_offset(
+                        0, filter_w_to_input(0, ur_w, static_cast<int>(l_pad))),
+                reg_long_offt);
         add(reg_output, get_output_offset(0, ur_w));
     }
 
@@ -514,7 +518,8 @@ inline void jit_avx2_conv_fwd_kernel_f32_t::solve_common(int oc_blocks) {
         L(ow_loop);
 
         width_blk_step(ur_w, 0, 0, oc_blocks); // "middle"
-        add(reg_input, get_input_offset(0, filter_w_to_input(0, ur_w)));
+        safe_add(reg_input, get_input_offset(0, filter_w_to_input(0, ur_w)),
+                reg_long_offt);
         add(reg_output, get_output_offset(0, ur_w));
 
         inc(oi_iter);
@@ -524,7 +529,8 @@ inline void jit_avx2_conv_fwd_kernel_f32_t::solve_common(int oc_blocks) {
 
     if (r_pad1 > 0 && n_oi >= 0) {
         width_blk_step(ur_w, 0, r_pad1, oc_blocks); // "rpad"
-        add(reg_input, get_input_offset(0, filter_w_to_input(0, ur_w)));
+        safe_add(reg_input, get_input_offset(0, filter_w_to_input(0, ur_w)),
+                reg_long_offt);
         add(reg_output, get_output_offset(0, ur_w));
     }
 
@@ -946,7 +952,8 @@ void jit_avx2_conv_bwd_data_kernel_f32_t::compute_loop(
 
         add(aux_reg_kernel,
                 get_kernel_offset(0, 0, static_cast<int>(stride_h * kw), 0));
-        sub(aux_reg_ddst, get_ddst_offset(0, (jcp.dilate_h + 1) * ow, 0));
+        safe_sub(aux_reg_ddst, get_ddst_offset(0, (jcp.dilate_h + 1) * ow, 0),
+                reg_tmp);
 
         dec(kj);
         cmp(kj, 0);
@@ -955,8 +962,9 @@ void jit_avx2_conv_bwd_data_kernel_f32_t::compute_loop(
     L(skip_kh_loop);
 
     if (jcp.ndims == 5) {
-        sub(aux_reg_dst_d,
-                get_ddst_offset(0, (jcp.dilate_d + 1) * jcp.oh * ow, 0));
+        safe_sub(aux_reg_dst_d,
+                get_ddst_offset(0, (jcp.dilate_d + 1) * jcp.oh * ow, 0),
+                reg_tmp);
         add(aux_reg_ker_d,
                 get_kernel_offset(0, 0, static_cast<int>(jcp.kw * jcp.kh), 0));
 
@@ -972,7 +980,7 @@ void jit_avx2_conv_bwd_data_kernel_f32_t::compute_loop(
         dim_t ddst_oc_shift = get_ddst_offset(1, 0, 0);
         dim_t kernel_oc_shift = get_kernel_offset(1, 0, 0, 0);
 
-        add(aux_reg_ddst_oc_loop, ddst_oc_shift);
+        safe_add(aux_reg_ddst_oc_loop, ddst_oc_shift, reg_tmp);
         add(aux_reg_kernel_oc_loop, kernel_oc_shift);
 
         if (oc_tail) sub(reg_reduce_work, jcp.oc_block);

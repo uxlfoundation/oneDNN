@@ -184,6 +184,7 @@ private:
     reg64_t reg_channel_work = r9; // used in ndims < 5 case only
     reg64_t reg_long_offt = r15;
     reg64_t reg_reduce_work = reg_long_offt;
+    reg64_t reg_tmp = rbp; // long offsets while reg_reduce_work is in use
     Xbyak::Reg32 reg_ci_flag = r13d; // used for nxc tails
 
     inline void compute_loop(int ur_w, int l_overflow, int r_overflow);

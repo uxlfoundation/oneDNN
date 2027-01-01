@@ -67,6 +67,7 @@ private:
     reg64_t aux_reg_input_buffer_ptr = rsi;
     reg64_t reg_iw_offset = reg_input; //Hack: clear reg_input early in kernel
     reg64_t reg_tail = rax;
+    reg64_t reg_long_offt = abi_not_param1;
     mask_t k_oc_tail_mask = Xbyak::Opmask(2);
     mask_t ktail_mask = k_oc_tail_mask;
     mask_t k_ch_tail_mask_extended = Xbyak::Opmask(3);
@@ -171,6 +172,7 @@ private:
 
     reg64_t iter_kh = r11;
     reg64_t iter_kw = r12;
+    reg64_t reg_long_offt = iter_kw; // free outside of the kw loop
     reg64_t reg_kh = r13;
     reg64_t reg_kw = r14;
 

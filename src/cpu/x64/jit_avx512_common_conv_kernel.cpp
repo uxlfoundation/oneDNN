@@ -359,7 +359,7 @@ void jit_avx512_common_conv_fwd_kernel_vmm_t<Vmm>::compute_loop_fma(
         add(aux_reg_ker, ker_shift);
         const dim_t inp_shift
                 = jcp.typesize_in * (jcp.dilate_h + 1) * iw * inp_mul;
-        add(aux_reg_inp, inp_shift);
+        safe_add(aux_reg_inp, inp_shift, reg_long_offt);
         dec(reg_kj);
         cmp(reg_kj, 0);
         jg(kh_label, T_NEAR);
@@ -368,7 +368,7 @@ void jit_avx512_common_conv_fwd_kernel_vmm_t<Vmm>::compute_loop_fma(
     if (jcp.ndims == 5) {
         const dim_t inp_shift
                 = typesize * (jcp.dilate_d + 1) * jcp.ih * jcp.iw * inp_mul;
-        add(aux_reg_inp_d, inp_shift);
+        safe_add(aux_reg_inp_d, inp_shift, reg_long_offt);
         const dim_t ker_shift
                 = typesize * jcp.kw * jcp.kh * jcp.oc_block * jcp.ic_block;
         add(aux_reg_ker_d, ker_shift);
@@ -484,15 +484,16 @@ void jit_avx512_common_conv_fwd_kernel_vmm_t<Vmm>::compute_loop_fma_core(
             L(ic_tail_jmp[ki]);
         }
         add(aux_reg_ker, shift_kernel_ptr);
-        add(aux_reg_inp, shift_input_ptr);
+        safe_add(aux_reg_inp, shift_input_ptr, reg_long_offt);
         dec(reg_kj);
         cmp(reg_kj, 0);
         jg(kh_label, T_NEAR);
     }
 
     if (jcp.ndims == 5) {
-        add(aux_reg_inp_d,
-                typesize * (jcp.dilate_d + 1) * jcp.ih * jcp.iw * inp_mul);
+        safe_add(aux_reg_inp_d,
+                typesize * (jcp.dilate_d + 1) * jcp.ih * jcp.iw * inp_mul,
+                reg_long_offt);
         const dim_t ker_shift
                 = typesize * jcp.kw * jcp.kh * jcp.oc_block * jcp.ic_block;
         add(aux_reg_ker_d, ker_shift);
@@ -629,14 +630,14 @@ void jit_avx512_common_conv_fwd_kernel_vmm_t<Vmm>::generate() {
         } else {
             if (n_oi == 0) {
                 compute_loop(ur_w, l_pad, r_pad1);
-                add(reg_inp, inp_shift_pad);
+                safe_add(reg_inp, inp_shift_pad, reg_long_offt);
                 add(reg_out, out_shift);
                 if (ur_w_tail != 0) { compute_loop(ur_w_tail, 0, r_pad); }
             } else {
                 xor_(reg_oi, reg_oi);
                 if (l_pad > 0) {
                     compute_loop(ur_w, l_pad, 0);
-                    add(reg_inp, inp_shift_pad);
+                    safe_add(reg_inp, inp_shift_pad, reg_long_offt);
                     add(reg_out, out_shift);
                     inc(reg_oi);
                 }
@@ -645,7 +646,7 @@ void jit_avx512_common_conv_fwd_kernel_vmm_t<Vmm>::generate() {
                     L(ow_loop_label);
                     {
                         compute_loop(ur_w, 0, 0);
-                        add(reg_inp, inp_shift);
+                        safe_add(reg_inp, inp_shift, reg_long_offt);
                         add(reg_out, out_shift);
                         inc(reg_oi);
                         cmp(reg_oi, n_oi);
@@ -654,7 +655,7 @@ void jit_avx512_common_conv_fwd_kernel_vmm_t<Vmm>::generate() {
                 }
                 if (r_pad1 > 0) {
                     compute_loop(ur_w, 0, r_pad1);
-                    add(reg_inp, inp_shift);
+                    safe_add(reg_inp, inp_shift, reg_long_offt);
                     add(reg_out, out_shift);
                 }
                 if (ur_w_tail != 0) { compute_loop(ur_w_tail, 0, r_pad); }
@@ -702,7 +703,7 @@ void jit_avx512_common_conv_fwd_kernel_vmm_t<Vmm>::generate() {
 
         if (l_pad > 0) {
             compute_loop(ur_w, l_pad, 0);
-            add(reg_inp, inp_shift_pad);
+            safe_add(reg_inp, inp_shift_pad, reg_long_offt);
             add(reg_out, out_shift);
             dec(reg_oi);
         }
@@ -733,7 +734,7 @@ void jit_avx512_common_conv_fwd_kernel_vmm_t<Vmm>::generate() {
         jle(oi_loop_end_label, T_NEAR);
 
         compute_loop(ur_w, 0, 0);
-        add(reg_inp, inp_shift);
+        safe_add(reg_inp, inp_shift, reg_long_offt);
         add(reg_out, out_shift);
         dec(reg_oi);
         jmp(oi_loop_start_label, T_NEAR);
@@ -760,7 +761,7 @@ void jit_avx512_common_conv_fwd_kernel_vmm_t<Vmm>::generate() {
         // last oi block with right padding
         L(last_oi_label);
         compute_loop(ur_w, 0, r_pad1);
-        add(reg_inp, inp_shift);
+        safe_add(reg_inp, inp_shift, reg_long_offt);
         add(reg_out, out_shift);
 
         mov(reg_owb, ptr[param1 + GET_OFF(owb)]);
@@ -1483,7 +1484,7 @@ void jit_avx512_common_conv_bwd_data_kernel_f32_vmm_t<Vmm>::compute_loop_fma(
         const dim_t ker_shift = typesize * stride_h * kw * oc_block * ic_block;
         add(aux_reg_ker, ker_shift);
         const dim_t ddst_shift = typesize * (jcp.dilate_h + 1) * ow * oc_mult;
-        sub(aux_reg_dst, ddst_shift);
+        safe_sub(aux_reg_dst, ddst_shift, reg_long_offt);
 
         dec(reg_kj);
         cmp(reg_kj, 0);
@@ -1492,7 +1493,7 @@ void jit_avx512_common_conv_bwd_data_kernel_f32_vmm_t<Vmm>::compute_loop_fma(
     if (jcp.ndims == 5) {
         const dim_t depth_ddst_shift
                 = typesize * (jcp.dilate_d + 1) * jcp.oh * ow * oc_mult;
-        sub(aux_reg_dst_d, depth_ddst_shift);
+        safe_sub(aux_reg_dst_d, depth_ddst_shift, reg_long_offt);
         const dim_t depth_ker_shift = typesize * jcp.stride_d * jcp.kw * jcp.kh
                 * oc_block * ic_block;
         add(aux_reg_ker_d, depth_ker_shift);
@@ -1607,15 +1608,16 @@ void jit_avx512_common_conv_bwd_data_kernel_f32_vmm_t<
             L(oc_tail_jmp[ki]);
         }
         add(aux_reg_ker, shift_ker_ptr);
-        sub(aux_reg_dst, shift_dst_ptr);
+        safe_sub(aux_reg_dst, shift_dst_ptr, reg_long_offt);
         dec(reg_kj);
         cmp(reg_kj, 0);
         jg(kh_label, T_NEAR);
     }
 
     if (jcp.ndims == 5) {
-        sub(aux_reg_dst_d,
-                typesize * (jcp.dilate_d + 1) * jcp.oh * ow * oc_mult);
+        safe_sub(aux_reg_dst_d,
+                typesize * (jcp.dilate_d + 1) * jcp.oh * ow * oc_mult,
+                reg_long_offt);
         add(aux_reg_ker_d, typesize * jcp.kw * jcp.kh * oc_block * ic_block);
 
         dec(reg_ki);

@@ -178,7 +178,8 @@ void jit_avx512_dw_conv_fwd_kernel_bf16_t::apply_filter_unrolled(
             // Move to next row pointer in the buffer
             add(aux_reg_input_buffer_ptr, sizeof(void *));
         } else {
-            add(aux_reg_input, ih_stride * dilate_h * jcp.typesize_in);
+            safe_add(aux_reg_input, ih_stride * dilate_h * jcp.typesize_in,
+                    reg_long_offt);
         }
 
         dec(iter_kh);
@@ -702,7 +703,7 @@ inline void jit_avx512_dw_conv_bwd_data_kernel_bf16_t::apply_filter(
         }
 
         add(aux_reg_kernel, kw * ch_blk * stride_h * jcp.typesize_in);
-        sub(aux_reg_ddst, ow * sp_step * jcp.typesize_in);
+        safe_sub(aux_reg_ddst, ow * sp_step * jcp.typesize_in, reg_long_offt);
 
         sub(iter_kh, stride_h);
         cmp(iter_kh, 0);
@@ -1267,7 +1268,7 @@ void jit_avx512_dw_conv_bwd_weights_kernel_bf16_t::compute_kh_step(int unroll_w,
         store_filter();
 
         add(reg_tmp_filter, filter_offset);
-        add(reg_tmp_input, input_offset);
+        safe_add(reg_tmp_input, input_offset, reg_tmp);
         dec(reg_kh_aux);
         cmp(reg_kh_aux, 0);
         jg(kh_loop_label, T_NEAR);
@@ -1278,7 +1279,7 @@ void jit_avx512_dw_conv_bwd_weights_kernel_bf16_t::compute_kh_step(int unroll_w,
     mov(reg_kh_aux, reg_kh);
     L(kh_comeback_label);
     {
-        sub(reg_tmp_input, input_offset);
+        safe_sub(reg_tmp_input, input_offset, reg_tmp);
         sub(reg_tmp_filter, filter_offset);
         dec(reg_kh_aux);
         cmp(reg_kh_aux, 0);
@@ -1372,7 +1373,7 @@ void jit_avx512_dw_conv_bwd_weights_kernel_bf16_t::compute_h_loop(
             if (jcp.t_pad % jcp.stride_h != 0) {
                 const dim_t inp_corr = jcp.stride_h - jcp.t_pad % jcp.stride_h;
                 add(reg_tmp_filter, filter_shift * inp_corr);
-                add(reg_tmp_input, input_shift * inp_corr);
+                safe_add(reg_tmp_input, input_shift * inp_corr, reg_tmp);
             }
         } else {
             /* Filter still overlaps padding (complete reset) */
@@ -1412,11 +1413,11 @@ void jit_avx512_dw_conv_bwd_weights_kernel_bf16_t::compute_h_loop(
     }
 
     /* Compute middle block */
-    add(reg_tmp_input, input_shift * jcp.stride_h);
+    safe_add(reg_tmp_input, input_shift * jcp.stride_h, reg_tmp);
 
     /* Execute common block and loop */
     L(common_block_label);
-    add(reg_tmp_output, output_shift);
+    safe_add(reg_tmp_output, output_shift, reg_tmp);
     inc(reg_oh);
     cmp(reg_oh, reg_oh_worksize);
     jl(loop_begin_label, T_NEAR);

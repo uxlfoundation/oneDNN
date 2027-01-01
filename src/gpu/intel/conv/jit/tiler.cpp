@@ -946,7 +946,21 @@ private:
         if (!cfg_.is_dp_fma()) return 1;
         int type_size = cfg_.prb().a_data_type_size;
         int k_iter = dpas_reduce_bytes_ / type_size;
-        if (ctx.dpas_2x_depth) k_iter *= 2;
+        if (ctx.dpas_2x_depth) {
+            // Do not force 2x reduction depth for dense-ic forward
+            // convolutions with ic <= 1920 on Xe3: with 16-wide
+            // k-iterations the activation loads cover less memory per
+            // iteration, which is up to 2x faster for ic 960-1920, ow
+            // 16-32, mb 1-14 forward convolutions on 80+ EU Xe3 parts.
+            bool dense_reduction = false;
+            for (auto &d : ctx.blk.iter())
+                if (is_reduction_dim(d, cfg_.prb()))
+                    if (is_inner_non_blocked(cfg_, d)) dense_reduction = true;
+            bool relax = dense_reduction && cfg_.prb().is_fwd
+                    && cfg_.prb().ic <= 1920 && cfg_.hw() == ngen::HW::Xe3
+                    && (cfg_.hw().eu_count() > 32 || cfg_.prb().ic <= 960);
+            if (!relax) k_iter *= 2;
+        }
         return k_iter;
     }
 

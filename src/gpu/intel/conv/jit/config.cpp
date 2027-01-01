@@ -511,9 +511,13 @@ void maybe_set_plain_weights(const config_t &cfg, bool src_dst_axb,
         const std::string &user_wei_req, std::string &wei_tag,
         std::string &user_wei_tag) {
     auto &prb = cfg.prb();
-    // For XeHPC+ with nhwc activations always use hwio weights for
-    // consistency for user-facing layouts.
-    if (cfg.hw() >= ngen::HW::XeHPC && src_dst_axb) {
+    // For XeHPC+ with nhwc activations always use hwio weights for consistency
+    // for user-facing layouts. On Xe3 the default weight layout for forward
+    // convolutions with ic <= 1920 is the blocked one instead. Larger ic
+    // (>= 2560) keeps the plain xba layout, where the scattered loads are
+    // amortized over the long reduction.
+    if (cfg.hw() >= ngen::HW::XeHPC && src_dst_axb
+            && !(cfg.hw() == ngen::HW::Xe3 && prb.is_fwd && prb.ic <= 1920)) {
         bool channels_ok = (prb.ic % 16 == 0 && prb.oc % 16 == 0);
         if (prb.g == 1 && channels_ok) {
             // Use plain compute layout for weights, normally they are

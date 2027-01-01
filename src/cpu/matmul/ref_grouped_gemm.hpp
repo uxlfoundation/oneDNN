@@ -35,37 +35,37 @@ namespace impl {
 namespace cpu {
 namespace matmul {
 
-// Two grouped matmul patterns are supported:
-// 2D grouped src (variable M) x 3D dense wei -> 2D grouped dst (variable M)
-// 2D grouped src (variable K) x 2D grouped wei (variable M) -> dense 3D dst
+// Two grouped matmul patterns are supported, `*` is the variable dim:
+// grouped src {G, *, K} x dense wei [G, K, N] -> grouped dst {G, *, N}
+// grouped src {G, M, *} x grouped wei {G, *, N} -> dense dst [G, M, N]
 struct ref_grouped_t : public primitive_t {
     struct pd_t : public cpu_matmul_pd_t {
         using cpu_matmul_pd_t::cpu_matmul_pd_t;
 
         DECLARE_COMMON_PD_T("ref_grouped:any", ref_grouped_t);
 
-        bool is_2dby2d() const { return is_2dby2d_; }
+        bool is_var_K() const { return is_var_K_; }
 
         status_t init(const engine_t *engine) {
             memory_desc_wrapper src_d(src_md());
             memory_desc_wrapper wei_d(weights_md(0));
 
-            // Detect pattern (2Dx3D vs 2Dx2D) and initialize
+            // Detect pattern (variable M or K) and initialize
             VDISPATCH_MATMUL(
                     src_d.is_grouped_desc(), VERBOSE_UNSUPPORTED_SPARSE_CFG);
-            is_2dby2d_ = wei_d.is_grouped_desc();
+            is_var_K_ = wei_d.is_grouped_desc();
             VDISPATCH_MATMUL(set_default_formats(), VERBOSE_UNSUPPORTED_TAG);
             for (const auto *md : {src_md(), weights_md(0), dst_md()})
                 VDISPATCH_MATMUL(platform::has_data_type_support(md->data_type),
                         VERBOSE_UNSUPPORTED_DT);
 
-            return is_2dby2d_ ? init_2dby2d(engine) : init_2dby3d(engine);
+            return is_var_K_ ? init_var_K(engine) : init_var_M(engine);
         }
 
     private:
-        bool is_2dby2d_ = false;
+        bool is_var_K_ = false;
 
-        status_t init_2dby3d(const engine_t *engine) {
+        status_t init_var_M(const engine_t *engine) {
             using namespace data_type;
             const auto src_type = src_md(0)->data_type;
             const auto wei_type = weights_md(0)->data_type;
@@ -105,23 +105,14 @@ struct ref_grouped_t : public primitive_t {
             VDISPATCH_MATMUL(ref_post_ops_t::post_ops_ok(attr()->post_ops_),
                     VERBOSE_UNSUPPORTED_POSTOP);
 
-            // Resolve format_any for dense binary post-ops
-            const auto &po = attr()->post_ops_;
-            for (int i = 0; i < po.len(); ++i) {
-                auto &e = attr_.post_ops_.entry_[i];
-                if (e.is_binary()) {
-                    const memory_desc_wrapper src1_d(e.binary.src1_desc);
-                    if (src1_d.format_any()) {
-                        CHECK(memory_desc_init_by_strides(
-                                e.binary.src1_desc, nullptr));
-                    }
-                }
-            }
+            // A dense binary src1 is [G, 1, 1], so `any` resolves to plain
+            VDISPATCH_MATMUL_SC(attr_.post_ops_.set_default_formats(dst_md(0)),
+                    VERBOSE_UNSUPPORTED_POSTOP);
 
             return status::success;
         }
 
-        status_t init_2dby2d(const engine_t *engine) {
+        status_t init_var_K(const engine_t *engine) {
             using namespace data_type;
             const auto src_type = src_md(0)->data_type;
             const auto wei_type = weights_md(0)->data_type;

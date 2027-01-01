@@ -221,20 +221,27 @@ int verify_input(const settings_t &s, const settings_t &def) {
 
 // Validate input consistency for grouped encoding
 //
-// Two configurations are supported:
-//  - 2Dx3D with variable_dim_idx=0: src is [total_M, K] with dim 0
-//    variable (row-major), wei is dense 3D [G, K, N],
-//    dst is [total_M, N] with dim 0 variable,
-//  - 2Dx2D with variable_dim_idx=1: src is [M, total_K] with dim 1
-//    variable (col-major), wei is [total_K, N] with dim 0
-//    variable (row-major), dst is dense 3D [G, M, N]
-int verify_grouped_input(const settings_t &s) {
-    // The variable dim is encoded in the src tensor at variable_dim_idx
+// Shapes are 3D with the groups first, the variable dim is the total over
+// groups. Two configurations are supported:
+//  - variable M with DIM_IDX=0: src is [G, total_M, K] (row-major), wei is
+//    dense [G, K, N], dst is [G, total_M, N],
+//  - variable K with DIM_IDX=1: src is [G, M, total_K] (col-major), wei is
+//    [G, total_K, N] (row-major), dst is dense [G, M, N]
+int verify_grouped_input(const settings_t &s, const settings_t &def) {
     const auto &src_dims = s.prb_vdims.vdims[0];
+    const auto &wei_dims = s.prb_vdims.vdims[1];
 
     // All grouped configs run with this shape
     for (const auto &i_sparse_options : s.sparse_options) {
         if (!i_sparse_options.is_grouped(DNNL_ARG_SRC)) continue;
+
+        if (src_dims.size() != 3 || wei_dims.size() != 3) {
+            BENCHDNN_PRINT(0,
+                    "ERROR: grouped shapes must be 3D with the groups first, "
+                    "GxMxK:GxKxN, got \"%s\"\n",
+                    vdims2str(s.prb_vdims.vdims).c_str());
+            SAFE_V(FAIL);
+        }
 
         // Grouped memory takes no empty dims, the total included
         for (const auto &dims : s.prb_vdims.vdims) {
@@ -248,30 +255,48 @@ int verify_grouped_input(const settings_t &s) {
             }
         }
 
+        const int64_t group_count = i_sparse_options.get_group_count();
+        if (src_dims[0] != group_count || wei_dims[0] != group_count) {
+            BENCHDNN_PRINT(0,
+                    "ERROR: grouped src dim 0 (%lld) and wei dim 0 (%lld) "
+                    "must match the number of groups (%lld)\n",
+                    (long long)src_dims[0], (long long)wei_dims[0],
+                    (long long)group_count);
+            SAFE_V(FAIL);
+        }
+
         const int variable_dim_idx
                 = i_sparse_options.get_variable_dim_idx(DNNL_ARG_SRC);
 
-        // The 2Dx2D variant additionally requires wei dim 0 == src dim 1
-        // (i.e., shared contraction dim)
+        // The variable K variant shares total_K between src and wei
         if (variable_dim_idx == 1) {
-            const auto &wei_dims = s.prb_vdims.vdims[1];
-            if (wei_dims.size() != 2) {
-                BENCHDNN_PRINT(0, "%s\n",
-                        "ERROR: 2Dx2D variant (variable_dim_idx=1) requires "
-                        "2D weights with shape [total_K, N]");
-                SAFE_V(FAIL);
-            }
-            if (wei_dims[0] != src_dims[1]) {
+            if (wei_dims[1] != src_dims[2]) {
                 BENCHDNN_PRINT(0,
-                        "ERROR: 2Dx2D variant wei dim 0 (%lld) must match "
-                        "src dim 1 (%lld)\n",
-                        (long long)wei_dims[0], (long long)src_dims[1]);
+                        "ERROR: variable K variant wei dim 1 (%lld) must "
+                        "match src dim 2 (%lld)\n",
+                        (long long)wei_dims[1], (long long)src_dims[2]);
                 SAFE_V(FAIL);
             }
             for (const auto &i_bia_dt : s.bia_dt) {
                 if (i_bia_dt == dnnl_data_type_undef) continue;
-                BENCHDNN_PRINT(
-                        0, "%s\n", "ERROR: 2Dx2D grouped matmul takes no bias");
+                BENCHDNN_PRINT(0, "%s\n",
+                        "ERROR: variable K grouped matmul takes no bias");
+                SAFE_V(FAIL);
+            }
+        }
+
+        // Variable M bias is [G, 1, N], mask 5 over dst {G, M, N}
+        const int non_unit_dims = (src_dims[0] > 1) | ((src_dims[1] > 1) << 1)
+                | ((wei_dims[2] > 1) << 2);
+        for_(const auto &i_bia_dt : s.bia_dt)
+        for (const auto &i_bia_mask : s.bia_mask) {
+            if (i_bia_dt == dnnl_data_type_undef) continue;
+            if (i_bia_mask != def.bia_mask[0]
+                    && (i_bia_mask & non_unit_dims) != (5 & non_unit_dims)) {
+                BENCHDNN_PRINT(0,
+                        "ERROR: grouped bias is [G, 1, N], --bia_mask=%d "
+                        "gives another shape, use 5 or the default\n",
+                        i_bia_mask);
                 SAFE_V(FAIL);
             }
         }
@@ -282,7 +307,7 @@ int verify_grouped_input(const settings_t &s) {
 
         // The library cannot validate group sizes at primitive creation
         // time, so benchdnn checks them here
-        const int64_t expected = src_dims[variable_dim_idx];
+        const int64_t expected = src_dims[1 + variable_dim_idx];
         int64_t total_var = 0;
         const auto &group_sizes
                 = i_sparse_options.get_group_sizes(DNNL_ARG_SRC);
@@ -312,9 +337,9 @@ static const std::string help_bia_mask
         = "UINT    (Default: `2`)\n    Specifies a bit-mask that indicates "
           "which bias dimensions coincide with C matrix dimensions, when `1` "
           "is on a correspondent dimension.\n    Note: for grouped matmul "
-          "(--grouped) only `bia_mask=2` (N-only) is supported; the bias "
-          "shape becomes `[G, N]` (one value per column per expert). The "
-          "2Dx2D variant takes no bias.\n";
+          "(--grouped) with variable M the bias shape is always `[G, 1, N]` "
+          "(one value per column per expert), given by `bia_mask=5` or the "
+          "default mask. Variable K takes no bias.\n";
 
 static const std::string help_runtime_dims_masks
         = "UINT:UINT    (Default: `0:0`)\n    Specifies a bit-mask for "
@@ -403,7 +428,7 @@ int bench(int argc, char **argv) {
             SAFE(parse_desc(s.prb_vdims, argv[0]), WARN);
 
             SAFE(verify_input(s, def), WARN);
-            SAFE(verify_grouped_input(s), WARN);
+            SAFE(verify_grouped_input(s, def), WARN);
 
             s.finalize();
             check_correctness(s, task_executor);

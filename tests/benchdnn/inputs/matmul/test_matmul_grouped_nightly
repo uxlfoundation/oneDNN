@@ -6,4 +6,4 @@
 --batch=harness_matmul_grouped_int8
 
 # f16 needs --attr-acc-mode=any to use the Zen kernel (AVX512-FP16)
---reset --dt=f16:f16:f16 --wtag=any,abc,acb --attr-acc-mode=any --grouped=0:4:8+0+16+8 32x96:4x96x48
+--reset --dt=f16:f16:f16 --wtag=any,abc,acb --attr-acc-mode=any --grouped=0:4:8+0+16+8 4x32x96:4x96x48

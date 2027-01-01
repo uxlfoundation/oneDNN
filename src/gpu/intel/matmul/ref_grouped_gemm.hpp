@@ -36,9 +36,9 @@ namespace gpu {
 namespace intel {
 namespace matmul {
 
-// Two grouped matmul patterns are supported:
-// 2D grouped src (variable M) x 3D dense wei -> 2D grouped dst (variable M)
-// 2D grouped src (variable K) x 2D grouped wei (variable M) -> dense 3D dst
+// Two grouped matmul patterns are supported, `*` is the variable dim:
+// grouped src {G, *, K} x dense wei [G, K, N] -> grouped dst {G, *, N}
+// grouped src {G, M, *} x grouped wei {G, *, N} -> dense dst [G, M, N]
 struct ref_grouped_t : public primitive_t {
     using primitive_t::primitive_t;
     struct pd_t : public matmul::pd_t {
@@ -46,7 +46,7 @@ struct ref_grouped_t : public primitive_t {
 
         DECLARE_COMMON_PD_T("ocl:ref_grouped:any", ref_grouped_t);
 
-        bool is_2dby2d() const { return is_2dby2d_; }
+        bool is_var_K() const { return is_var_K_; }
 
         status_t init(const impl::engine_t *engine) {
             memory_desc_wrapper src_d(src_md());
@@ -55,19 +55,15 @@ struct ref_grouped_t : public primitive_t {
             VDISPATCH_MATMUL(
                     !with_reduce(), VERBOSE_UNSUPPORTED_FEATURE, "reduce");
 
-            // Detect pattern (2Dx3D vs 2Dx2D) and initialize
+            // Detect pattern (variable M or K) and initialize
             VDISPATCH_MATMUL(
                     src_d.is_grouped_desc(), VERBOSE_UNSUPPORTED_SPARSE_CFG);
-            is_2dby2d_ = wei_d.is_grouped_desc();
+            is_var_K_ = wei_d.is_grouped_desc();
             VDISPATCH_MATMUL(set_default_formats(), VERBOSE_UNSUPPORTED_TAG);
 
-            const auto &src_grouped = src_d.sparse_desc().grouped_desc;
-            group_count_ = src_grouped.group_count;
-
-            return is_2dby2d_ ? init_2dby2d(engine) : init_2dby3d(engine);
+            return is_var_K_ ? init_var_K(engine) : init_var_M(engine);
         }
 
-        dim_t group_count_ = 0;
         // Re-interpretted binary src1 as 3D view, while attr_.post_ops_
         // keeps the original grouped md
         post_ops_t generic_po_;
@@ -75,9 +71,9 @@ struct ref_grouped_t : public primitive_t {
         memory_desc_t group_po_dst_md_ = types::zero_md();
 
     private:
-        bool is_2dby2d_ = false;
+        bool is_var_K_ = false;
 
-        status_t init_2dby3d(const impl::engine_t *engine) {
+        status_t init_var_M(const impl::engine_t *engine) {
             using namespace data_type;
 
             memory_desc_wrapper wei_d(weights_md(0));
@@ -120,46 +116,37 @@ struct ref_grouped_t : public primitive_t {
             return status::success;
         }
 
-        // Re-interpret src1 as a 3D view so the generic post-op code applies:
-        //   per-group  [G, 1]       -> [G, 1, 1]
-        //   per-token  [total_M, 1] -> [1, total_M, 1]
-        //   per-token  [total_M, N] -> [1, total_M, N]
+        // The generic post-op code indexes src1 by the group, the row in all
+        // groups and the column, so a grouped src1 {G, *, N} is viewed as a
+        // dense [1, total_M, N]. Dense src1 are used as is
         status_t setup_post_ops(const impl::engine_t *engine) {
-            auto &attr_po = attr_.post_ops_;
-            generic_po_ = attr_po;
-
-            const dim_t total_tokens = src_md()->dims[0];
-            const dim_t N = dst_md()->dims[1];
+            // A dense src1 is [G, 1, 1], so `any` resolves to plain
+            VDISPATCH_MATMUL_SC(attr_.post_ops_.set_default_formats(dst_md()),
+                    VERBOSE_UNSUPPORTED_POSTOP);
+            generic_po_ = attr_.post_ops_;
 
             // 3D view of grouped dst [G, DNNL_RUNTIME_DIM_VAL, N]
-            const dims_t po_dst_dims = {group_count_, DNNL_RUNTIME_DIM_VAL, N};
+            const dims_t po_dst_dims
+                    = {src_md()->dims[0], DNNL_RUNTIME_DIM_VAL, N()};
             CHECK(memory_desc_init_by_strides(group_po_dst_md_, 3, po_dst_dims,
                     dst_md()->data_type, nullptr));
 
-            for (int i = 0; i < attr_po.len(); ++i) {
-                auto &e = attr_po.entry_[i];
+            for (int i = 0; i < generic_po_.len(); ++i) {
+                auto &e = generic_po_.entry_[i];
                 if (!e.is_binary()) continue;
 
-                auto &attr_src1 = e.binary.src1_desc;
-                // resolve format_any (e.g. NVFP4 per-group scale)
-                if (memory_desc_wrapper(attr_src1).format_any())
-                    CHECK(memory_desc_init_by_strides(attr_src1, nullptr));
-
-                const memory_desc_wrapper src1_mdw(attr_src1);
-                const bool per_group = src1_mdw.ndims() == 2
-                        && src1_mdw.dims()[0] == group_count_
-                        && src1_mdw.dims()[1] == 1;
-
-                const dims_t dims_3d = {per_group ? group_count_ : 1,
-                        per_group ? 1 : total_tokens, src1_mdw.dims()[1]};
+                auto &src1 = e.binary.src1_desc;
+                const memory_desc_wrapper src1_mdw(src1);
+                if (!src1_mdw.is_grouped_desc()) continue;
+                const dims_t dims_3d = {1, src1_mdw.grouped_total(),
+                        src1_mdw.dims()[ndims() - 1]};
                 CHECK(memory_desc_init_by_strides(
-                        generic_po_.entry_[i].binary.src1_desc, 3, dims_3d,
-                        src1_mdw.data_type(), nullptr));
+                        src1, 3, dims_3d, src1_mdw.data_type(), nullptr));
             }
             return status::success;
         }
 
-        status_t init_2dby2d(const impl::engine_t *engine) {
+        status_t init_var_K(const impl::engine_t *engine) {
             using namespace data_type;
 
             memory_desc_wrapper dst_d(dst_md());
@@ -202,6 +189,8 @@ struct ref_grouped_t : public primitive_t {
         auto attr_info = attr_info_t::create(pd()->attr());
         CHECK(def_attr_info(kernel_ctx, attr_info, pd()->generic_po_,
                 pd()->group_po_dst_md_));
+
+        kernel_ctx.define_int("IS_VAR_K", pd()->is_var_K());
 
         const bool with_bias = pd()->with_bias();
         kernel_ctx.define_int("WITH_BIAS", with_bias ? 1 : 0);

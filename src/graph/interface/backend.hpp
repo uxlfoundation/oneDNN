@@ -24,7 +24,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-#include <unordered_map>
 
 #include "graph/interface/partition.hpp"
 #include "graph/interface/tensor.hpp"
@@ -145,7 +144,6 @@ public:
 
         std::lock_guard<std::mutex> lock(m_);
 
-        backends_[abackend->get_id()] = abackend;
         sorted_backends_.emplace_back(abackend);
         std::sort(sorted_backends_.begin(), sorted_backends_.end(),
                 compare_priority);
@@ -165,11 +163,19 @@ public:
     // backend according to the backend specific layout id.
     // In this function, we will first decode the layout id to a backend id
     // and a native layout id. Then we will use the backend id to get the
-    // backend from the backend registry
+    // backend from the backend registry. The layout id is user provided, so
+    // the decoded backend id does not have to name a registered backend, in
+    // which case this returns null and the caller reports the error.
     const backend_t *get_registered_backend(size_t layout_id) {
         invoke_backend_registration();
-        size_t backend_id = extract_backend_id(layout_id);
-        return backends_[backend_id];
+        const size_t backend_id = extract_backend_id(layout_id);
+        // `sorted_backends_` is only written while registering, which runs
+        // under `register_flag_`, so it can be read here without taking the
+        // registry lock, the same way `get_registered_backends()` does.
+        for (const backend_t *abackend : sorted_backends_) {
+            if (abackend->get_id() == backend_id) return abackend;
+        }
+        return nullptr;
     }
 
     static std::pair<size_t, size_t> decode_layout_id(size_t layout_id);
@@ -195,9 +201,6 @@ private:
 
     // sorted backends by priority
     std::vector<const backend_t *> sorted_backends_;
-
-    // the map from backend id to backend shared pointer
-    std::unordered_map<size_t, const backend_t *> backends_;
 };
 
 } // namespace graph

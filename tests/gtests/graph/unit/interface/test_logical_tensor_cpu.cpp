@@ -160,6 +160,30 @@ TEST(test_interface_logical_tensor, IdenticalSimilar) {
     ASSERT_EQ(ltw(lt4).is_similar(ltw(lt10)), false);
 }
 
+TEST(test_interface_logical_tensor, SimilarWithUnknownOpaqueLayoutId) {
+    using ltw = graph::logical_tensor_wrapper_t;
+
+    graph::logical_tensor_t strided = utils::logical_tensor_init(
+            0, {1, 2, 3}, graph::data_type::f32, graph::layout_type::strided);
+
+    // The low BACKEND_ID_LENGTH bits of an opaque layout id select the backend
+    // and the rest is an index into that backend's layout table. Both halves
+    // come straight from the user, so walk every backend id with an index no
+    // backend can have handed out. Comparing such a layout against a strided
+    // one goes through the backend, which cannot resolve it, so the two are
+    // never similar.
+    for (size_t backend_id = 0; backend_id < (1u << BACKEND_ID_LENGTH);
+            ++backend_id) {
+        graph::logical_tensor_t opaque = utils::logical_tensor_init(1,
+                {1, 2, 3}, graph::data_type::f32, graph::layout_type::opaque);
+        opaque.layout.layout_id = graph::backend_registry_t::encode_layout_id(
+                static_cast<size_t>(1) << 40, backend_id);
+
+        ASSERT_EQ(ltw(opaque).is_similar(ltw(strided)), false);
+        ASSERT_EQ(ltw(strided).is_similar(ltw(opaque)), false);
+    }
+}
+
 TEST(test_interface_logical_tensor, GetWeightSpatialDims) {
     using ltw = graph::logical_tensor_wrapper_t;
     graph::logical_tensor_t lt = utils::logical_tensor_init(0, {1, 2, 2, 1},

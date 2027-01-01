@@ -111,6 +111,10 @@ dnnl::memory::desc make_dnnl_memory_desc(const logical_tensor_t &lt) {
 
         const auto &td = dnnl_backend_t::get_singleton().get_mem_desc(
                 static_cast<size_t>(ltw.layout_id()));
+        // The layout id is user provided and does not have to be one this
+        // backend has handed out, in which case there is no descriptor to
+        // return.
+        if (!td.has_value()) return {};
         return graph::utils::any_cast<memory::desc>(td.value());
     } else if (ltw.is_any()) {
         if (ltw.ndims() > 0) {

@@ -35,12 +35,16 @@ namespace binary_injector {
     VCONDCHECK(primitive, create, check, binary_injector, cond, false, msg);
 
 static bcast_set_t get_all_strategies_supported_by_injector() {
-    return bcast_set_t {broadcasting_strategy_t::scalar,
+    return bcast_set_t {
+            broadcasting_strategy_t::scalar,
             broadcasting_strategy_t::per_oc,
             broadcasting_strategy_t::per_oc_spatial,
+            broadcasting_strategy_t::per_mb,
             broadcasting_strategy_t::per_mb_spatial,
-            broadcasting_strategy_t::per_mb_w, broadcasting_strategy_t::per_w,
-            broadcasting_strategy_t::no_broadcast};
+            broadcasting_strategy_t::per_mb_w,
+            broadcasting_strategy_t::per_w,
+            broadcasting_strategy_t::no_broadcast,
+    };
 }
 
 bool is_data_supported(data_type_t data_type) {
@@ -673,6 +677,21 @@ rhs_address_t jit_uni_binary_injector_t<isa>::prepare_rhs_arg_addr(
                     ? rhs_address_t(rhs_addr_reg, 0, true)
                     : rhs_address_t(rhs_addr_reg);
         }
+        case broadcasting_strategy_t::per_mb: {
+            append_offset_from_operand(rhs_arg_params.vmm_idx_to_sp_off_oprnd,
+                    vmm_idx, rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size);
+            append_offset_under_mem_addr(
+                    rhs_arg_params.vmm_idx_to_sp_elem_off_addr, vmm_idx,
+                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size);
+            append_value_offset(rhs_arg_params.vmm_idx_to_sp_elem_off_val,
+                    vmm_idx, rhs_addr_reg, rhs_arg_elem_size);
+            append_mb_offset(rhs_arg_params.vmm_idx_to_out_addr,
+                    rhs_arg_params.vmm_idx_to_out_reg,
+                    rhs_arg_params.vmm_idx_to_out_elem_off_val, vmm_idx,
+                    rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size);
+
+            return rhs_address_t(rhs_addr_reg, 0, true);
+        }
         case broadcasting_strategy_t::per_mb_spatial: {
             append_offset_from_operand(rhs_arg_params.vmm_idx_to_sp_off_oprnd,
                     vmm_idx, rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size);
@@ -972,6 +991,57 @@ void jit_uni_binary_injector_t<isa>::calculate_oc_cspn(
 }
 
 template <cpu_isa_t isa>
+void jit_uni_binary_injector_t<isa>::append_mb_offset(
+        const std::map<int, rhs_address_t> &vmm_idx_to_out_addr,
+        const std::map<int, Xbyak_aarch64::XReg> &vmm_idx_to_out_reg,
+        const std::map<int, size_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const Xbyak_aarch64::XReg &addr_reg, const Xbyak_aarch64::XReg &tmp_reg,
+        std::size_t elem_size_bytes) const {
+
+    const auto it_out_addr = vmm_idx_to_out_addr.find(vmm_idx);
+    const auto it_out_reg = vmm_idx_to_out_reg.find(vmm_idx);
+
+    const bool is_out_addr = it_out_addr != vmm_idx_to_out_addr.end();
+    const bool is_out_reg = it_out_reg != vmm_idx_to_out_reg.end();
+    if (!is_out_addr && !is_out_reg) {
+        // A destination address/register is unnecessary when using explicit RHS
+        // offsets. However, in explicit mode we expect the destination
+        // base address to be unset.
+        assert(!rhs_arg_static_params_.is_dst_orig_set()
+                && "destination address or register missing");
+        return;
+    }
+
+    assert(rhs_arg_static_params_.is_dst_orig_set()
+            && "dst base address offset not set");
+
+    const rhs_address_t out_addr = is_out_addr
+            ? it_out_addr->second
+            : rhs_address_t(it_out_reg->second);
+    const auto it_off_val = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    // Include the per-vector displacement before extracting the batch index.
+    const auto offset = it_off_val != vmm_idx_to_out_elem_off_val.end()
+            ? it_off_val->second
+            : 0;
+    calculate_no_broadcast(out_addr, offset, tmp_reg);
+
+    const auto dst_d = rhs_arg_static_params_.dst_d;
+    const auto strides = dst_d.blocking_desc().strides;
+    const auto X_TMP_0 = host_->X_TMP_0;
+    const auto X_TMP_1 = host_->X_TMP_1;
+    // For a plain permuted layout, n = (offset / stride_n) % padded_N.
+    // This also covers acbd destinations without relying on get_layout_type().
+    host_->mov_imm(X_TMP_1, strides[0]);
+    host_->udiv(X_TMP_0, tmp_reg, X_TMP_1);
+    host_->mov_imm(X_TMP_1, dst_d.padded_dims()[0]);
+    host_->umod(tmp_reg, X_TMP_0, X_TMP_1);
+
+    if (elem_size_bytes > 1)
+        host_->lsl(tmp_reg, tmp_reg, std::log2(elem_size_bytes));
+    host_->add(addr_reg, addr_reg, tmp_reg);
+}
+
+template <cpu_isa_t isa>
 void jit_uni_binary_injector_t<isa>::append_mb_sp_offset(
         const std::map<int, rhs_address_t> &vmm_idx_to_out_addr,
         const std::map<int, Xbyak_aarch64::XReg> &vmm_idx_to_out_reg,
@@ -1104,7 +1174,7 @@ void jit_uni_binary_injector_t<isa>::calculate_mb_sp_nspc(
     const auto C = rhs_arg_static_params_.dst_d.padded_dims()[1];
 
     host_->mov_imm(X_TMP_1, C);
-    host_->umod(X_TMP_0, tmp_reg, X_TMP_1);
+    host_->udiv(X_TMP_0, tmp_reg, X_TMP_1);
 }
 
 template <cpu_isa_t isa>

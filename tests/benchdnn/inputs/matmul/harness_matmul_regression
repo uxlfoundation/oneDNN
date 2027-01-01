@@ -112,3 +112,6 @@
 # weights zero points varying over batch were applied from the first batch only
 # TODO: CPU is unimplemented. Enable once support is added.
 # --reset --dt=f16:u8:f32 --attr-zero-points=wei:per_tensor:s32:64x1 2x16x64:2x64x32_n"wei_zp_batch_vector"
+# NSPC layout + mask 13 bcast was using modulo rather than division in its address calculation,
+# which gave incorrect results.
+--reset --dt=f32 --dtag=acbd --attr-post-ops=add:f32:13 1x2x2x4:1x2x4x1

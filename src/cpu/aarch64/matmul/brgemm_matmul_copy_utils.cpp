@@ -16,10 +16,15 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include <array>
+
+#include "common/bfloat16.hpp"
 #include "common/c_types_map.hpp"
+#include "common/float8.hpp"
 #include "common/nstl.hpp"
 #include "common/type_helpers.hpp"
 #include "common/utils.hpp"
+#include "cpu/aarch64/brgemm/brgemm_utils.hpp"
 #include "cpu/aarch64/jit_generator.hpp"
 #include "xbyak_aarch64/xbyak_aarch64_reg.h"
 
@@ -387,6 +392,177 @@ void jit_brgemm_matmul_copy_b_transposed_t<isa>::generate() {
     postamble();
 }
 
+namespace {
+
+alignas(64) const std::array<uint16_t, 16> mxfp4_bf16_lut = [] {
+    const float values[16] = {0.f, .5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f, -0.f,
+            -.5f, -1.f, -1.5f, -2.f, -3.f, -4.f, -6.f};
+    std::array<uint16_t, 16> result {};
+    for (int i = 0; i < 16; ++i)
+        result[i] = bfloat16_t(values[i]).raw_bits_;
+    return result;
+}();
+
+alignas(64) const std::array<uint16_t, 256> mxfp4_scale_lut = [] {
+    std::array<uint16_t, 256> result {};
+    for (int i = 0; i < 256; ++i)
+        result[i] = bfloat16_t(static_cast<float>(float8_e8m0_t(
+                                       static_cast<uint8_t>(i), true)))
+                            .raw_bits_;
+    return result;
+}();
+
+} // namespace
+
+template <cpu_isa_t isa>
+struct jit_brgemm_matmul_copy_b_mxfp4_t : public jit_brgemm_matmul_copy_b_t,
+                                          public jit_generator_t {
+    DECLARE_CPU_JIT_AUX_FUNCTIONS(jit_brgemm_matmul_copy_b_mxfp4_t)
+
+    jit_brgemm_matmul_copy_b_mxfp4_t(const brgemm_matmul_conf_t *conf)
+        : jit_brgemm_matmul_copy_b_t(conf)
+        , row_stride_(conf->B_strides[1] / 2) {}
+
+    void operator()(ctx_t *ctx) override { jit_generator_t::operator()(ctx); }
+    status_t create_kernel() override {
+        return jit_generator_t::create_kernel();
+    }
+
+private:
+    static constexpr int columns_ = cpu_isa_traits<isa>::vlen / sizeof(float);
+    const dim_t row_stride_;
+    const XReg src_ = x1, dst_ = x2, scales_ = x3, scale_cur_ = x4;
+    const XReg k_left_ = x8, ncols_ = x9, row0_ = x11, row1_ = x12;
+    const XReg row2_ = x5, row3_ = x6;
+    const XReg out_ = x13, k_iters_ = x14, weight_lut_ = x16, scale_lut_ = x17;
+    const PReg p_cols_ = p4, p_bytes_ = p5;
+    const ZReg lut0_ = z16, lut1_ = z17, nibble_mask_ = z18;
+    const ZReg data0_ = z20, data1_ = z21, scale_values_ = z22;
+    const ZReg raw_ = z23, indices_ = z24, lookup_tmp_ = z25;
+    const ZReg packed_ = z26, zero_ = z31;
+    const ZReg packed2_ = z29, combined_ = z30;
+
+    void decode(const XReg &ptr, const ZReg &data) {
+        ld1b(raw_.h, p_bytes_ / T_z, Xbyak_aarch64::ptr(ptr));
+        and_(indices_.d, raw_.d, nibble_mask_.d);
+        lsr(raw_.h, raw_.h, 4);
+        zip1(indices_.h, indices_.h, raw_.h);
+        // Base-SVE TBL: two eight-entry halves at 128 bits, one at 256.
+        tbl(data.h, ZRegH(lut0_.getIdx()), ZRegH(indices_.getIdx()));
+        if (isa == sve_128) {
+            sub(indices_.h, 8);
+            tbl(lookup_tmp_.h, ZRegH(lut1_.getIdx()), ZRegH(indices_.getIdx()));
+            orr(data.d, data.d, lookup_tmp_.d);
+        }
+        uunpklo(data.s, data.h);
+        lsl(data.s, data.s, 16);
+    }
+
+    void emit_columns(int active_cols, int k_step) {
+        const std::array<XReg, 4> rows = {row0_, row1_, row2_, row3_};
+        const std::array<ZReg, 2> packed = {packed_, packed2_};
+        const ZReg result = conf_->use_mmla ? combined_ : packed_;
+        if (active_cols) {
+            for (int k = 0; k < k_step; k += 2) {
+                decode(rows[k], data0_);
+                decode(rows[k + 1], data1_);
+                fmul(data0_.s, data0_.s, scale_values_.s);
+                fmul(data1_.s, data1_.s, scale_values_.s);
+                bfcvt(packed[k / 2].h, P_ALL_ONE / T_z, data0_.s);
+                bfcvtnt(packed[k / 2].h, P_ALL_ONE / T_m, data1_.s);
+            }
+            if (conf_->use_mmla) {
+                zip1(combined_.s, packed_.s, packed2_.s);
+                zip2(packed2_.s, packed_.s, packed2_.s);
+            }
+        }
+        st1h(active_cols ? result.h : zero_.h, P_ALL_ONE / T_z, ptr(out_));
+        if (conf_->use_mmla) {
+            add_imm(X_DEFAULT_ADDR, out_, cpu_isa_traits<isa>::vlen, X_TMP_0);
+            st1h(active_cols ? packed2_.h : zero_.h, P_ALL_ONE / T_z,
+                    ptr(X_DEFAULT_ADDR));
+        }
+    }
+
+    void emit_body(int ncolumns) {
+        const int k_step = conf_->use_mmla
+                ? brgemm_utils::mmla_rd_chunk_elems(sizeof(bfloat16_t))
+                : data_type_vnni_granularity(data_type::bf16);
+        // Pack the K values used by each instruction:
+        // two per BFDOT lane, or four per BFMMLA output.
+        // Full column vectors share predicates; only the final tail differs.
+        const std::array<XReg, 4> rows = {row0_, row1_, row2_, row3_};
+        if (ncolumns >= columns_) {
+            set_preg(p_cols_.s, columns_, X_TMP_0);
+            set_preg(p_bytes_.h, columns_ / 2, X_TMP_0);
+        }
+        for (int n = 0; n < conf_->LDB; n += columns_) {
+            const int active_cols
+                    = n < ncolumns ? nstl::min(columns_, ncolumns - n) : 0;
+            add_imm(out_, dst_, n * k_step * sizeof(bfloat16_t), X_TMP_0);
+            mov(k_left_, k_iters_);
+            if (active_cols) {
+                if (active_cols != columns_) {
+                    set_preg(p_cols_.s, active_cols, X_TMP_0);
+                    set_preg(p_bytes_.h, active_cols / 2, X_TMP_0);
+                }
+                add_imm(row0_, src_, n / 2, X_TMP_0);
+                for (int k = 1; k < k_step; ++k)
+                    add_imm(rows[k], rows[k - 1], row_stride_, X_TMP_0);
+                // Reuse each column's scale across the 32-row group.
+                add_imm(scale_cur_, scales_, n, X_TMP_0);
+                ld1b(indices_.s, p_cols_ / T_z, ptr(scale_cur_));
+                ld1h(scale_values_.s, P_ALL_ONE / T_z,
+                        ptr(scale_lut_, ZRegS(indices_.getIdx()), UXTW, 1));
+                lsl(scale_values_.s, scale_values_.s, 16);
+            }
+            Label k_loop;
+            L(k_loop);
+            emit_columns(active_cols, k_step);
+            if (active_cols)
+                for (int k = 0; k < k_step; ++k)
+                    add_imm(rows[k], rows[k], k_step * row_stride_, X_TMP_0);
+            add_imm(out_, out_, conf_->LDB * k_step * sizeof(bfloat16_t), X_TMP_0);
+            sub_imm(k_left_, k_left_, k_step, X_TMP_0);
+            cbnz(k_left_, k_loop);
+        }
+    }
+
+    void generate() override {
+        preamble();
+        eor(zero_.d, zero_.d, zero_.d);
+        mov_imm(weight_lut_, reinterpret_cast<size_t>(mxfp4_bf16_lut.data()));
+        mov_imm(scale_lut_, reinterpret_cast<size_t>(mxfp4_scale_lut.data()));
+        mov_imm(X_TMP_0, 0x0f);
+        dup(nibble_mask_.h, WReg(X_TMP_0.getIdx()));
+        ld1h(lut0_.h, P_ALL_ONE / T_z, ptr(weight_lut_));
+        if (isa == sve_128) {
+            add_imm(X_DEFAULT_ADDR, weight_lut_, 8 * sizeof(uint16_t), X_TMP_0);
+            ld1h(lut1_.h, P_ALL_ONE / T_z, ptr(X_DEFAULT_ADDR));
+        }
+        ldr_imm(src_, param1, GET_OFF(src));
+        ldr_imm(dst_, param1, GET_OFF(tr_src));
+        ldr_imm(scales_, param1, GET_OFF(wei_scales_ptr));
+        ldr_imm(k_iters_, param1, GET_OFF(current_K_iters));
+        ldr_imm(ncols_, param1, GET_OFF(current_N_blk));
+        Label done;
+        if (conf_->N_tail) {
+            Label full_n;
+            cmp_imm(ncols_, conf_->N_tail, X_TMP_0);
+            b(NE, full_n);
+            emit_body(conf_->N_tail);
+            b(done);
+            L(full_n);
+        }
+        emit_body(conf_->N_blk);
+        L(done);
+        postamble();
+    }
+};
+
+template <cpu_isa_t isa>
+constexpr int jit_brgemm_matmul_copy_b_mxfp4_t<isa>::columns_;
+
 status_t create_brgemm_matmul_copy_b(
         std::unique_ptr<jit_brgemm_matmul_copy_b_t> &copy_ker,
         const brgemm_matmul_conf_t *conf) {
@@ -398,6 +574,26 @@ status_t create_brgemm_matmul_copy_b(
     const bool is_f32 = everyone_is(data_type::f32, conf->src_dt, conf->wei_dt);
 
     const bool is_f16 = everyone_is(data_type::f16, conf->src_dt, conf->wei_dt);
+
+    if (conf->is_mxfp4) {
+        const int columns
+                = (conf->isa == sve_256 ? cpu_isa_traits<sve_256>::vlen
+                                        : cpu_isa_traits<sve_128>::vlen)
+                / sizeof(float);
+        if (is_B_transposed || conf->blocked_B || conf->B_strides[0] != 1
+                || conf->B_strides[1] != conf->N || conf->LDB % columns != 0)
+            return status::unimplemented;
+        if (conf->isa == sve_256) {
+            CHECK(safe_ptr_assign(copy_ker,
+                    new jit_brgemm_matmul_copy_b_mxfp4_t<sve_256>(conf)));
+        } else if (conf->isa == sve_128) {
+            CHECK(safe_ptr_assign(copy_ker,
+                    new jit_brgemm_matmul_copy_b_mxfp4_t<sve_128>(conf)));
+        } else {
+            return status::unimplemented;
+        }
+        return copy_ker->create_kernel();
+    }
 
     if (is_B_transposed) {
         if (!one_of(conf->isa, sve_128, sve_256) || !is_f32)

@@ -424,3 +424,75 @@ TEST(test_dequantize_execute, DynamicDequantizeNoZpsPerTensor_CPU) {
         ASSERT_FLOAT_EQ(dst[i], ref_dst[i]);
     }
 }
+
+// A graph may defer its source shape to the compile API, and then add_op has
+// nothing to compare the per_channel scales count against. The shape is
+// concrete by the time the op is lowered, so the backend repeats the check
+// there; without it the one-element scales constant feeds a reorder whose mask
+// makes the primitive read dims[axis] values from it.
+TEST(test_dequantize_compile, DequantizePerChannelDeferredShape) {
+    graph::engine_t *engine = get_engine();
+
+    const graph::dims deferred_dims(4, DNNL_GRAPH_UNKNOWN_DIM);
+    const graph::dims concrete_dims {1, 64, 7, 7};
+
+    for (bool unknown_rank : {false, true}) {
+        graph::op_t dequantize(graph::op_kind::Dequantize);
+        dequantize.set_attr<std::string>(graph::op_attr::qtype, "per_channel");
+        dequantize.set_attr<int64_t>(graph::op_attr::axis, 1);
+        dequantize.set_attr<std::vector<float>>(graph::op_attr::scales, {0.5f});
+        dequantize.set_attr<std::vector<int64_t>>(graph::op_attr::zps, {0});
+
+        graph::logical_tensor_t src_lt = unknown_rank
+                ? utils::logical_tensor_init(0, graph::data_type::u8)
+                : utils::logical_tensor_init(0, deferred_dims,
+                          graph::data_type::u8, graph::layout_type::undef);
+        graph::logical_tensor_t dst_lt = utils::logical_tensor_init(
+                1, graph::data_type::f32, graph::layout_type::undef);
+
+        dequantize.add_input(src_lt);
+        dequantize.add_output(dst_lt);
+
+        graph::graph_t g(engine->kind());
+        // the deferred shape carries no channel count to check against
+        ASSERT_EQ(g.add_op(&dequantize), graph::status::success);
+        g.finalize();
+
+        graph::pass::pass_base_ptr apass = get_pass("quant_dequant_pass");
+        apass->run(g);
+        ASSERT_EQ(g.get_num_partitions(), 1U);
+
+        graph::partition_t p;
+        p.init(g.get_partitions()[0]);
+
+        // one scale for a 64-channel axis, rejected now that the shape is known
+        graph::logical_tensor_t src_c = utils::logical_tensor_init(
+                0, concrete_dims, graph::data_type::u8);
+        graph::logical_tensor_t dst_c = utils::logical_tensor_init(
+                1, concrete_dims, graph::data_type::f32);
+        std::vector<const graph::logical_tensor_t *> inputs {&src_c};
+        std::vector<const graph::logical_tensor_t *> outputs {&dst_c};
+
+        graph::compiled_partition_t cp(p);
+        ASSERT_EQ(p.compile(&cp, inputs, outputs, engine),
+                graph::status::invalid_arguments);
+
+        // one scale per channel compiles as before
+        dequantize.set_attr<std::vector<float>>(
+                graph::op_attr::scales, std::vector<float>(64, 0.5f));
+        dequantize.set_attr<std::vector<int64_t>>(
+                graph::op_attr::zps, std::vector<int64_t>(64, 0));
+
+        graph::graph_t g2(engine->kind());
+        ASSERT_EQ(g2.add_op(&dequantize), graph::status::success);
+        g2.finalize();
+        apass->run(g2);
+        ASSERT_EQ(g2.get_num_partitions(), 1U);
+
+        graph::partition_t p2;
+        p2.init(g2.get_partitions()[0]);
+        graph::compiled_partition_t cp2(p2);
+        ASSERT_EQ(p2.compile(&cp2, inputs, outputs, engine),
+                graph::status::success);
+    }
+}

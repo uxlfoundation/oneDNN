@@ -123,6 +123,9 @@ void GEMMStrategy::preflight(HW hw, const GEMMProblem &problem)
     auto Ta = problem.Ta, Tb = problem.Tb, Tc = problem.Tc, Tc_ext = problem.Tc_ext;
     auto Ta_real = Ta.real();
 
+    if (problem.A.alignment == 0 || problem.B.alignment == 0)
+        stub("A/B alignment must be non-zero");
+
     // Safety checks for alignment.
     if (!legalAAlignment(problem, problem.A.alignment))
         stub("A alignment will be lost during m-parallelization");

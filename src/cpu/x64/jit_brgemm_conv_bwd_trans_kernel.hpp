@@ -89,8 +89,7 @@ protected:
             bool do_load = true);
     void generate() override;
     void copy_iw_block(bool is_oc_tail);
-    void copy_iw_block_body(
-            dim_t lpad, dim_t iw_len, dim_t ow_len, bool is_oc_tail);
+    void copy_iw_block_body(dim_t lpad, dim_t ow_len, bool is_oc_tail);
 
     dim_t inp_w(dim_t out_w) const;
     dim_t inp_w_start(dim_t iwb) const;

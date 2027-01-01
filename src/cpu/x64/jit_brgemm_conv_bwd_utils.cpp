@@ -2130,9 +2130,10 @@ status_t init_conf(jit_brgemm_conv_conf_t &jcp, cpu_isa_t isa,
     jcp.nb_id = div_up(jcp.id, jcp.id_block);
     jcp.nb_ih = div_up(jcp.ih, jcp.ih_block);
 
-    jcp.inp_buffer_size = rnd_up(jcp.odp * jcp.ohp * jcp.owp * jcp.ngroups
-                    * jcp.nb_oc * jcp.oc_block,
-            P4K);
+    // The transposed diff_dst buffer holds a single od_block x oh_block x
+    // ow_block block for one oc block, see brgemm_convolution_bwd_strided.
+    jcp.inp_buffer_size = rnd_up(
+            jcp.od_block * jcp.oh_block * jcp.ow_block * jcp.oc_block, P4K);
     jcp.inp_buffer_mask_size = rnd_up(static_cast<dim_t>(jcp.nb_id) * jcp.nb_ih
                     * jcp.nb_iw * jcp.ngroups * jcp.nb_oc,
             P4K);

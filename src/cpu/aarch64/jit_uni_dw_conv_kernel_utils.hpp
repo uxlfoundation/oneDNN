@@ -52,7 +52,7 @@ struct jit_uni_dw_conv_fwd_kernel_base_t {
             memory_desc_t &dst_md, const primitive_attr_t &attr);
 
     static void init_scratchpad(memory_tracking::registrar_t &scratchpad,
-            const jit_conv_conf_t &jcp);
+            const jit_conv_conf_t &jcp, bool pack_bias = false);
 
     jit_generator_t *ker() const { return ker_.get(); }
     void operator()(const jit_conv_args_t *p) const { (*ker_)(p); }
@@ -156,6 +156,18 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
         default: return status::unimplemented;
     }
 
+    const bool sve_f16 = src_d.data_type() == data_type::f16 && isa != asimd;
+    if (sve_f16) {
+        if (!utils::one_of(isa, sve_128, sve_256)
+                || attr.acc_mode_ != accumulation_mode::any)
+            return status::unimplemented;
+        // SVE accumulates one channel per half lane. Use an eight-channel
+        // block when the group count cannot fill a 256-bit vector.
+        const bool use_16g = isa == sve_256 && src_d.dims()[1] % 16 == 0;
+        blocked_tag = use_16g ? nChw16c : nChw8c;
+        wei_tag = use_16g ? Goihw16g : Goihw8g;
+    }
+
     const auto nxc_tag = nhwc;
     jcp.with_bias = cd.bias_desc.format_kind != format_kind::undef;
 
@@ -199,11 +211,7 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
                     && attr.acc_mode_ == accumulation_mode::any
             ? data_type::f16
             : data_type::f32;
-    // See common/convolution_pd.hpp for VDISPATCH_CONV_IC: it returns
-    // status::unimplemented if f16 accumulation lacks ASIMD or f16 source,
-    // weights, or destination.
     if (jcp.acc_dt == data_type::f16) {
-        VDISPATCH_CONV_IC(isa == asimd, VERBOSE_UNSUPPORTED_ISA);
         VDISPATCH_CONV_IC(jcp.src_dt == data_type::f16
                         && jcp.wei_dt == data_type::f16
                         && jcp.dst_dt == data_type::f16,
@@ -216,13 +224,32 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
     }
     VDISPATCH_CONV_IC(mayiuse(isa), VERBOSE_UNSUPPORTED_ISA);
     if (jcp.src_dt == data_type::f16) {
-        // FHM implies FP16 Advanced SIMD support for both accumulation modes.
-        VDISPATCH_CONV_IC(
-                mayiuse_f16() && mayiuse_fhm(), VERBOSE_UNSUPPORTED_ISA);
+        VDISPATCH_CONV_IC(mayiuse_f16(), VERBOSE_UNSUPPORTED_ISA);
+        if (sve_f16) {
+            VDISPATCH_CONV_IC(is_data_layout_nxc && src_d.is_dense()
+                            && dst_d.is_dense() && weights_d.is_dense(),
+                    VERBOSE_UNSUPPORTED_TAG);
+            VDISPATCH_CONV_IC(!jcp.with_bias, VERBOSE_UNSUPPORTED_BIAS_CFG);
+            VDISPATCH_CONV_IC(
+                    attr.post_ops_.len() == 0, VERBOSE_UNSUPPORTED_POSTOP);
+            if (jcp.is_fused_conv) return status::unimplemented;
+        }
+        if (isa == asimd && !mayiuse_fhm()) {
+            // FP32 accumulation uses the FHM instructions FMLAL and FMLAL2.
+            VDISPATCH_CONV_IC(
+                    jcp.acc_dt == data_type::f16, VERBOSE_UNSUPPORTED_ISA);
+            // The existing bias conversion and loads expect a contiguous
+            // channel vector starting at the buffer origin.
+            VDISPATCH_CONV_IC(!jcp.with_bias
+                            || (bias_d.matches_tag(x) && bias_d.off(0) == 0),
+                    VERBOSE_UNSUPPORTED_BIAS_CFG);
+        }
     }
 
-    const int simd_w
-            = blocked_tag == nChw8c ? 8 : isa_max_vlen(isa) / sizeof(float);
+    const int simd_w = blocked_tag == nChw16c ? 16
+            : blocked_tag == nChw8c           ? 8
+                                              : 4;
+    if (sve_f16 && src_d.dims()[1] % simd_w != 0) return status::unimplemented;
     jcp.prop_kind = cd.prop_kind;
 
     const bool with_groups = weights_d.ndims() == src_d.ndims() + 1;
@@ -272,6 +299,23 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
 
     jcp.loop_order = loop_ngcw;
 
+    if (dw_spatial::supports_nhwc_reuse(jcp) && attr.post_ops_.len() == 0
+            && jcp.oc_without_padding % simd_w == 0 && jcp.kh == jcp.kw
+            && jcp.stride_h == jcp.stride_w && jcp.dilate_h == 0
+            && jcp.dilate_w == 0) {
+        // Leave registers for the input columns shared by three channel blocks'
+        // output accumulators: K5/S1 needs ten for width six, K3/S2 eleven for five.
+        if (jcp.kw == 5 && jcp.stride_w == 1) jcp.ur_w = 6;
+        if ((utils::one_of(isa, asimd, sve_128) || sve_f16) && jcp.kw == 3) {
+            if (jcp.stride_w == 1) jcp.ur_w = 6;
+            if (jcp.stride_w == 2) jcp.ur_w = 5;
+        }
+        // K7/S1 and K5/S2 need 11 and 13 input registers at width five.
+        if (sve_f16
+                && ((jcp.kw == 7 && jcp.stride_w == 1)
+                        || (jcp.kw == 5 && jcp.stride_w == 2)))
+            jcp.ur_w = 5;
+    }
     jcp.ur_w = nstl::min(jcp.ur_w, jcp.ow);
 
     jcp.ch_block = simd_w;
@@ -355,13 +399,15 @@ inline status_t jit_uni_dw_conv_fwd_kernel_base_t::init_conf(
 }
 
 inline void jit_uni_dw_conv_fwd_kernel_base_t::init_scratchpad(
-        memory_tracking::registrar_t &scratchpad, const jit_conv_conf_t &jcp) {
+        memory_tracking::registrar_t &scratchpad, const jit_conv_conf_t &jcp,
+        bool pack_bias) {
     using namespace dnnl::impl::memory_tracking::names;
     if (jcp.with_bias && jcp.bia_dt == data_type::bf16) {
         scratchpad.book<float>(key_conv_bias_bf16_convert_wsp, jcp.oc);
     } else if (jcp.with_bias && jcp.bia_dt == data_type::f16) {
         scratchpad.book<float>(key_conv_bias_f16_convert_wsp, jcp.oc);
-    } else if (jcp.with_bias && jcp.oc_without_padding != jcp.oc) {
+    } else if (jcp.with_bias
+            && (pack_bias || jcp.oc_without_padding != jcp.oc)) {
         scratchpad.book<float>(key_conv_padded_bias, jcp.oc);
     }
 }

@@ -24,6 +24,7 @@
 #include "common/float16.hpp"
 
 #include "cpu/aarch64/jit_uni_dw_convolution.hpp"
+#include "cpu/ref_io_helper.hpp"
 
 namespace dnnl {
 namespace impl {
@@ -66,6 +67,45 @@ int jit_uni_dw_convolution_fwd_t<isa>::get_exec_num_of_threads(
 }
 
 template <cpu_isa_t isa>
+const float *jit_uni_dw_convolution_fwd_t<isa>::prepare_bias(
+        const exec_ctx_t &ctx) const {
+    const auto &jcp = pd()->jcp_;
+    if (!jcp.with_bias) return nullptr;
+
+    const void *input = CTX_IN_MEM(const void *, DNNL_ARG_BIAS);
+    const memory_desc_wrapper bias_d(pd()->weights_md(1));
+    const bool logical_offsets = pd()->uses_logical_bias_offsets();
+    const dim_t first = logical_offsets ? bias_d.off(0) : 0;
+    const bool pad = logical_offsets ? jcp.oc_without_padding != jcp.oc
+                                     : pd()->wants_padded_bias();
+    if (jcp.bia_dt == data_type::f32 && !pad && !pd()->pack_bias_)
+        return static_cast<const float *>(input) + first;
+
+    const auto key = jcp.bia_dt == data_type::bf16
+            ? key_conv_bias_bf16_convert_wsp
+            : jcp.bia_dt == data_type::f16 ? key_conv_bias_f16_convert_wsp
+                                           : key_conv_padded_bias;
+    auto *bias = ctx.get_scratchpad_grantor().template get<float>(key);
+    const auto channels = jcp.oc_without_padding;
+    if (pd()->pack_bias_) {
+        // The JIT consumes contiguous FP32 channel vectors.
+        for (int c = 0; c < channels; ++c)
+            bias[c] = io::load_float_value(jcp.bia_dt, input, bias_d.off(c));
+    } else if (jcp.bia_dt == data_type::bf16) {
+        cvt_bfloat16_to_float(bias,
+                static_cast<const bf16_data_t *>(input) + first, channels);
+    } else if (jcp.bia_dt == data_type::f16) {
+        cvt_float16_to_float(
+                bias, static_cast<const f16_data_t *>(input) + first, channels);
+    } else {
+        utils::array_copy(
+                bias, static_cast<const float *>(input) + first, channels);
+    }
+    utils::array_set(bias + channels, 0.f, jcp.oc - channels);
+    return bias;
+}
+
+template <cpu_isa_t isa>
 void jit_uni_dw_convolution_fwd_t<isa>::execute_forward(
         const exec_ctx_t &ctx) const {
     auto src = CTX_IN_MEM(const char *, DNNL_ARG_SRC);
@@ -79,34 +119,7 @@ void jit_uni_dw_convolution_fwd_t<isa>::execute_forward(
 
     const auto &jcp = pd()->jcp_;
 
-    f32_data_t *bias = nullptr;
-    if (pd()->desc()->bias_desc.data_type == data_type::bf16) {
-        auto bias_in = CTX_IN_MEM(const bf16_data_t *, DNNL_ARG_BIAS);
-        bias = ctx.get_scratchpad_grantor().template get<f32_data_t>(
-                key_conv_bias_bf16_convert_wsp);
-        cvt_bfloat16_to_float(bias, bias_in, jcp.oc_without_padding);
-        utils::array_set(bias + jcp.oc_without_padding, 0.f,
-                jcp.oc - jcp.oc_without_padding);
-    } else if (pd()->desc()->bias_desc.data_type == data_type::f16) {
-        auto bias_in = CTX_IN_MEM(const f16_data_t *, DNNL_ARG_BIAS);
-        bias = ctx.get_scratchpad_grantor().template get<f32_data_t>(
-                key_conv_bias_f16_convert_wsp);
-        cvt_float16_to_float(bias, bias_in, jcp.oc_without_padding);
-        utils::array_set(bias + jcp.oc_without_padding, 0.f,
-                jcp.oc - jcp.oc_without_padding);
-    } else {
-        auto bias_in = CTX_IN_MEM(const f32_data_t *, DNNL_ARG_BIAS);
-        if (pd()->wants_padded_bias()) {
-            auto padded_bias
-                    = ctx.get_scratchpad_grantor().template get<f32_data_t>(
-                            key_conv_padded_bias);
-            utils::array_copy(padded_bias, bias_in, jcp.oc_without_padding);
-            utils::array_set(padded_bias + jcp.oc_without_padding, 0.f,
-                    jcp.oc - jcp.oc_without_padding);
-            bias = padded_bias;
-        } else
-            bias = const_cast<float *>(bias_in);
-    }
+    const float *bias = prepare_bias(ctx);
 
     const int dil_h = jcp.dilate_h + 1;
     const int str_h = jcp.stride_h;
@@ -118,6 +131,7 @@ void jit_uni_dw_convolution_fwd_t<isa>::execute_forward(
     const auto is_src_layout_nxc = jcp.src_tag == format_tag::nhwc;
     const auto is_dst_layout_nxc = jcp.dst_tag == format_tag::nhwc;
 
+    const bool can_tile = dw_spatial::can_tile(jcp);
     const int work_amount = jcp.mb * chb_work * jcp.oh;
     const auto nthr = get_exec_num_of_threads(dst_d, jcp);
 
@@ -169,7 +183,13 @@ void jit_uni_dw_convolution_fwd_t<isa>::execute_forward(
 
             par_conv.filt = weights
                     + weights_d.blk_off(ch, 0, 0, kh, kw) * jcp.typesize_in;
-            if (bias) par_conv.bias = &bias[bias_d.blk_off(ch * jcp.ch_block)];
+            if (bias) {
+                const auto c = ch * jcp.ch_block;
+                par_conv.bias = bias
+                        + (pd()->uses_logical_bias_offsets()
+                                        ? c
+                                        : bias_d.blk_off(c));
+            }
 
             par_conv.kh_padding = (size_t)nstl::max(0, kh_padding);
 
@@ -186,14 +206,24 @@ void jit_uni_dw_convolution_fwd_t<isa>::execute_forward(
                 assert(jcp.loop_order != loop_nhwcg);
             }
 
+            // One NHWC worker owns every channel block for these output rows.
+            // Vertical borders and incomplete tiles use the single-row kernel.
+            const int tile_rows = dw_spatial::output_rows(jcp);
+            const bool spatial_tile = can_tile && nthr == 1 && chb == 0
+                    && jcp.oh - oh >= tile_rows && oh >= jcp.t_pad
+                    && jcp.ih - ih >= dw_spatial::input_rows;
+            if (spatial_tile)
+                par_conv.flags = 1U << dw_spatial::spatial_tile_bit;
             (*kernel_)(&par_conv);
 
             if (jcp.loop_order == loop_ngcw) {
                 ++iwork;
                 utils::nd_iterator_step(n, jcp.mb, chb, chb_work, oh, jcp.oh);
             } else if (jcp.loop_order == loop_nhwcg) {
-                utils::nd_iterator_jump(
-                        iwork, end, n, jcp.mb, oh, jcp.oh, chb, chb_work);
+                const int processed_rows = spatial_tile ? tile_rows : 1;
+                for (int row = 0; row < processed_rows; ++row)
+                    utils::nd_iterator_jump(
+                            iwork, end, n, jcp.mb, oh, jcp.oh, chb, chb_work);
             } else
                 assert(!"unsupported loop order");
         }

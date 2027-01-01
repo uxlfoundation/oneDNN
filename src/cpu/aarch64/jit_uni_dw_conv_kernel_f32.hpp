@@ -35,6 +35,83 @@ namespace impl {
 namespace cpu {
 namespace aarch64 {
 
+namespace dw_spatial {
+
+// K3/S1 spans five input rows for three outputs. K3/S2 shares those
+// same five rows between two outputs but covers more columns per row.
+constexpr int input_rows = 5;
+constexpr size_t cache_line_bytes = 64;
+constexpr size_t min_s2_pixel_lines = 5;
+constexpr int min_s2_output_size = 32;
+constexpr int max_s2_output_size = 48;
+
+inline int output_rows(const jit_conv_conf_t &jcp) {
+    return jcp.stride_w == 2 ? 2 : 3;
+}
+
+inline int output_cols(const jit_conv_conf_t &jcp) {
+    return jcp.stride_w == 2 ? 4 : 3;
+}
+
+constexpr int spatial_tile_bit = 0;
+
+inline bool supports_nhwc_reuse(const jit_conv_conf_t &jcp) {
+    const bool sve = utils::one_of(jcp.isa, sve_128, sve_256);
+    const bool f32 = jcp.src_dt == data_type::f32 && (sve || jcp.isa == asimd);
+    const bool xf16
+            = sve && utils::one_of(jcp.src_dt, data_type::bf16, data_type::f16);
+    return (f32 || xf16) && jcp.src_tag == format_tag::nhwc
+            && jcp.dst_tag == format_tag::nhwc && jcp.wei_dt == jcp.src_dt
+            && jcp.dst_dt == jcp.src_dt && !jcp.is_fused_conv;
+}
+
+inline bool is_plain(const jit_conv_conf_t &jcp) {
+    return supports_nhwc_reuse(jcp) && !jcp.with_sum && !jcp.with_eltwise
+            && jcp.ngroups == jcp.oc_without_padding
+            && (jcp.ch_block == isa_max_vlen(jcp.isa) / int(sizeof(float))
+                    || (jcp.acc_dt == data_type::f16
+                            && jcp.ch_block
+                                    == isa_max_vlen(jcp.isa)
+                                            / int(sizeof(uint16_t))))
+            && jcp.ngroups % jcp.ch_block == 0 && jcp.dilate_h == 0
+            && jcp.dilate_w == 0;
+}
+
+inline bool can_tile(const jit_conv_conf_t &jcp) {
+    if (!is_plain(jcp) || jcp.kh != 3 || jcp.kw != 3 || jcp.ih < input_rows
+            || jcp.ow < output_cols(jcp) || jcp.stride_h != jcp.stride_w
+            || jcp.t_pad < 0 || jcp.t_pad > 1 || jcp.l_pad < 0 || jcp.l_pad > 1
+            || jcp.b_pad < 0 || jcp.b_pad > 1 || jcp.r_pad < 0 || jcp.r_pad > 1)
+        return false;
+    // Rows a multiple of 16 KiB apart map to the same L1 sets on
+    // Graviton3 and Graviton4. Prefer the single-row kernel in that case.
+    constexpr size_t row_alias_period = 16 * 1024;
+    const size_t pixel_bytes
+            = static_cast<size_t>(jcp.ngroups) * jcp.typesize_in;
+    const bool rows_alias = (jcp.iw * pixel_bytes) % row_alias_period == 0;
+    const bool xf16
+            = utils::one_of(jcp.src_dt, data_type::bf16, data_type::f16);
+    if (jcp.stride_w == 1) return !rows_alias || (jcp.isa != asimd && !xf16);
+    if (jcp.stride_w != 2) return false;
+
+    // For 16-bit inputs the 2x4 tile also helps with fractional cache-line pixel
+    // strides. With a multiple of two lines, horizontal reuse is faster.
+    if (xf16) return !rows_alias && pixel_bytes % (2 * cache_line_bytes) != 0;
+
+    // The FP32 stride-two tile benefits from an odd number of whole cache
+    // lines between neighbouring NHWC pixels on both supported vector lengths.
+    const size_t pixel_lines = pixel_bytes / cache_line_bytes;
+    if (pixel_bytes % cache_line_bytes != 0 || pixel_lines % 2 == 0)
+        return false;
+    if (utils::one_of(jcp.isa, asimd, sve_128)) return true;
+
+    return jcp.t_pad == 0 && jcp.l_pad == 0 && pixel_lines >= min_s2_pixel_lines
+            && jcp.oh >= min_s2_output_size && jcp.oh <= max_s2_output_size
+            && jcp.ow >= min_s2_output_size && jcp.ow <= max_s2_output_size;
+}
+
+} // namespace dw_spatial
+
 template <cpu_isa_t isa>
 struct jit_uni_dw_conv_fwd_kernel_f32_t : public jit_generator_t {
     DECLARE_CPU_JIT_AUX_FUNCTIONS(jit_uni_dw_conv_fwd_kernel_f32_t)
@@ -82,6 +159,7 @@ private:
     reg64_t reg_tmp2_addr = x21;
 
     inline void load_src(int ur_ch_blocks, int ur_w);
+    void compute_spatial_tiles();
     inline void compute_loop(int ur_w, int ur_ch_blocks, int pad_l, int pad_r);
     inline void ow_loop(int ur_ch_blocks);
     inline void apply_filter_unrolled(

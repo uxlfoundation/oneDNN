@@ -99,9 +99,9 @@ simple_softmax_fwd_generic(__global SRC_DATA_T *src, __global DATA_T *dst,
     // finding max value for each sub_group
     if (!(NEEDS_PADDING(dim[0], dim[1], dim[2], dim[3], dim[4], begin))) {
         for (int i = begin; i < end && i < DD(SOFTMAX_AXIS_IDX); ++i) {
-            off_t data_off
-                    = DATA_OFF(dim[0], dim[1], dim[2], dim[3], dim[4], i);
-            d[i - begin] = SRC_TO_REF(src[data_off]);
+            off_t src_off
+                    = SRC_DATA_OFF(dim[0], dim[1], dim[2], dim[3], dim[4], i);
+            d[i - begin] = SRC_TO_REF(src[src_off]);
             max_ = max(max_, d[i - begin]);
         }
     }
@@ -142,7 +142,8 @@ simple_softmax_fwd_generic(__global SRC_DATA_T *src, __global DATA_T *dst,
 #endif
 
     for (int i = begin; i < end; ++i) {
-        off_t data_off = DATA_OFF(dim[0], dim[1], dim[2], dim[3], dim[4], i);
+        off_t data_off
+                = DST_DATA_OFF(dim[0], dim[1], dim[2], dim[3], dim[4], i);
 
         POST_OP_DATA_T tmp;
         if (NEEDS_PADDING(dim[0], dim[1], dim[2], dim[3], dim[4], i)) {

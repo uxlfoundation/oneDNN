@@ -256,9 +256,17 @@ struct jit_uni_layer_normalization_bwd_t : public primitive_t {
                     set_default_formats_common(), VERBOSE_UNSUPPORTED_TAG);
             VDISPATCH_LNORM(src_d.is_blocking_desc(), VERBOSE_BLOCKING_FAIL,
                     "blocking descriptor fail");
+            VDISPATCH_LNORM(src_d.is_plain(), VERBOSE_UNSUPPORTED_TAG_S, "src");
             // plain format, last logical dim is last physical
-            VDISPATCH_LNORM(src_d.blocking_desc().strides[ndims() - 1] == 1,
+            VDISPATCH_LNORM(norm_axis() == 1
+                            || src_d.blocking_desc().strides[ndims() - 1] == 1,
                     VERBOSE_BLOCKING_FAIL, "bad stride value");
+            VDISPATCH_LNORM(
+                    src_d.is_dense(true), VERBOSE_UNSUPPORTED_MEM_STRIDE);
+            VDISPATCH_LNORM(has_same_layout(src_d, diff_dst_md()),
+                    VERBOSE_INCONSISTENT_MDS, "src", "diff_dst");
+            VDISPATCH_LNORM(has_same_layout(src_d, diff_src_md()),
+                    VERBOSE_INCONSISTENT_MDS, "src", "diff_src");
 
             CHECK(fill_compatible_stats_md(*src_md(), reordered_stat_md_));
 

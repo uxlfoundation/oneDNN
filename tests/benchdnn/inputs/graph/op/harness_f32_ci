@@ -81,3 +81,21 @@
 
 # prelu
 --reset --op-attrs=0:per_channel_broadcast:1 --case=op/f32/prelu.json
+
+# zero stride of a unit dim
+--reset --in-shapes=0:2x1x4x4*16x0x4x1 --case=op/f32/abs.json
+
+# padded strides
+--reset --in-shapes=0:2x192x5x5*6144x32x5x1 --case=op/f32/bnorm.json
+--reset --in-shapes=0:*28672x896x32x1+1:*256x8x2x1 --case=op/f32/conv_2d.json
+--reset --in-shapes=0:*28672x896x32x1+1:*2048x16x3x1 --case=op/f32/deconv.json
+--reset --in-shapes=0:2x320x4x4*6400x20x4x1 --case=op/f32/gnorm.json
+--reset --in-shapes=0:*1904x112x16x1 --case=op/f32/interpolate.json
+--reset --in-shapes=0:2x4x8x16*1024x256x32x1 --case=op/f32/lnorm.json
+--reset --in-shapes=0:2x3x4x8*192x64x16x1+1:8x5*8x1 --case=op/f32/matmul.json
+--reset --in-shapes=0:1x64x8x8*5120x80x10x1 --case=op/f32/maxpool.json
+--reset --op-attrs=0:per_channel_broadcast:1 --in-shapes=0:*256x16x4x1+1:16x3x4*16x4x1 --case=op/f32/prelu.json
+--reset --in-shapes=0:2x8x4x4*256x32x4x1 --case=op/f32/reducesum.json
+--reset --in-shapes=0:*28672x896x32x1 --case=op/f32/relu.json
+--reset --in-shapes=0:*1152x18x3x1 --case=op/f32/reorder.json
+--reset --in-shapes=0:2x4x8x16*1024x256x32x1 --case=op/f32/softmax.json

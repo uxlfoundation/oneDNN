@@ -45,3 +45,11 @@
 --attr-post-ops=,add:f32:per_oc,linear:0.5:-1
 --flags=,CH
 --batch=shapes_ci
+
+# Different src and dst layouts
+--reset
+--dt=f32
+--tag=axb:abx,abx:axb
+--dir=FWD_D,BWD_DW
+--flags=CH
+--batch=shapes_ci

@@ -129,9 +129,7 @@ status_t reusable_ref_t::pd_t::init_conf(const impl::engine_t *engine) {
     }
 
     std::vector<subproblem_t> subprbs;
-    VDISPATCH_REDUCTION_IC(
-            generate_phases(src_md(), dst_md(), subprbs) == status::success,
-            "failed to create sub-problems");
+    CHECK(generate_phases(src_md(), dst_md(), subprbs));
 
     //DST zero-padding not supported on reduction dims
     subproblem_t &last_subprb = subprbs.back();

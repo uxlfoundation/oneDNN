@@ -97,9 +97,7 @@ dnn_graph_mem_t::dnn_graph_mem_t(const dnn_mem_t &mem,
             // occurred), use the graph strides; otherwise fall back to the
             // reference memory descriptor's tag
             bool has_valid_graph_strides
-                    = graph_strides_.size() == graph_dims_.size()
-                    && std::all_of(graph_strides_.begin(), graph_strides_.end(),
-                            [](int64_t s) { return s > 0; });
+                    = has_valid_strides(graph_dims_, graph_strides_);
 
             bool dims_match = has_valid_graph_strides
                     && (graph_dims_.size() == static_cast<size_t>(mem.ndims()));

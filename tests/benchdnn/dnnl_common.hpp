@@ -329,6 +329,10 @@ void erase_unused_args(
 void get_kinds_to_check_shared(
         std::vector<data_kind_t> &check_kinds, const attr_t &attr);
 
+// Returns `true` if `exec_arg` is the `input_arg` of any post-op, e.g.,
+// `DNNL_ARG_SRC_1` of a binary post-op.
+bool is_post_op_input(int exec_arg, int input_arg);
+
 int update_ref_mem_map_from_prim(dnnl_primitive_t prim_ref,
         const dnn_mem_t &library_mem, dnn_mem_map_t &ref_mem_map, int exec_arg,
         dnnl_data_type_t swapped_dt, res_t *res);

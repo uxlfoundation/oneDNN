@@ -133,6 +133,9 @@ dnnl::graph::op::attr attrstr2kind(const std::string &attr_name);
 const std::string &attrstr2type(const std::string &attr_name);
 
 std::string get_default_tag(size_t length);
+// A zero stride is valid only for a unit dim because its only index is 0.
+bool has_valid_strides(const dnnl::graph::logical_tensor::dims &shape,
+        const dnnl::graph::logical_tensor::dims &strides);
 std::string strides2memory_tag(const dnnl::graph::logical_tensor::dims &dims,
         const dnnl::graph::logical_tensor::dims &strides,
         bool use_x_tag = true);

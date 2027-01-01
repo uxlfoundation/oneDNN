@@ -65,6 +65,8 @@ static status_t init_kernel_ctx_common(
     offsets_t off;
     set_offsets(input_data_mdw, off.src_off);
     def_offsets(off.src_off, kernel_ctx, "SRC", input_data_mdw.ndims());
+    set_offsets(output_data_mdw, off.dst_off);
+    def_offsets(off.dst_off, kernel_ctx, "DST", output_data_mdw.ndims());
 
     return status::success;
 }

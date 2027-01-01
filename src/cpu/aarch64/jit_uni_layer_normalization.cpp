@@ -469,8 +469,12 @@ status_t jit_uni_layer_normalization_fwd_t<isa>::pd_t::init(
     VDISPATCH_LNORM(set_default_formats_common(), VERBOSE_UNSUPPORTED_TAG);
     VDISPATCH_LNORM(src_d.is_blocking_desc(), VERBOSE_BLOCKING_FAIL,
             "blocking descriptor fail");
+    VDISPATCH_LNORM(src_d.is_plain(), VERBOSE_UNSUPPORTED_TAG_S, "src");
     VDISPATCH_LNORM(src_d.blocking_desc().strides[ndims() - 1] == 1,
             VERBOSE_BLOCKING_FAIL, "bad stride value");
+    VDISPATCH_LNORM(src_d.is_dense(true), VERBOSE_UNSUPPORTED_MEM_STRIDE);
+    VDISPATCH_LNORM(has_same_layout(src_d, dst_md()), VERBOSE_INCONSISTENT_MDS,
+            "src", "dst");
     VDISPATCH_LNORM(impl::is_dense_format_kind({src_md(), dst_md()}),
             VERBOSE_UNSUPPORTED_SPARSE_CFG);
 

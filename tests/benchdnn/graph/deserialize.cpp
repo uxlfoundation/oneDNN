@@ -393,16 +393,16 @@ bool deserialized_op_t::has_NXC_format() const {
                 "BiasAddBackward", "Convolution", "ConvolutionBackwardData",
                 "ConvolutionBackwardWeights", "ConvTranspose",
                 "ConvTransposeBackwardData", "ConvTransposeBackwardWeights",
-                "Interpolate", "InterpolateBackward", "MaxPool",
+                "GroupNorm", "Interpolate", "InterpolateBackward", "MaxPool",
                 "MaxPoolBackward", "PReLU", "PReLUBackward"};
-        return op_has_dflt_nxc_attr.find(name_) != op_has_dflt_nxc_attr.end();
+        return op_has_dflt_nxc_attr.find(kind_) != op_has_dflt_nxc_attr.end();
     }
 }
 
 logical_tensor::dims deserialized_op_t::get_NCX_shape(
         size_t idx, bool input) const {
     auto src_dims = input ? in_lts_.at(idx).shape_ : out_lts_.at(idx).shape_;
-    if (has_NXC_format()) { change_format_to_ncx(src_dims); }
+    to_ncx(src_dims);
     return src_dims;
 }
 

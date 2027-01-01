@@ -605,9 +605,7 @@ void binary_po_fill_cfg(std::unordered_map<int, fill_cfg_t> &fill_cfg_map,
                 = exec_arg / DNNL_ARG_ATTR_MULTIPLE_POST_OP_BASE - 1;
         assert(bin_po_idx < attr.post_ops.len());
         const auto alg = attr.post_ops.entry[bin_po_idx].kind;
-        const bool is_src1_arg = !(exec_arg
-                ^ (DNNL_ARG_ATTR_MULTIPLE_POST_OP(bin_po_idx)
-                        | DNNL_ARG_SRC_1));
+        const bool is_src1_arg = is_post_op_input(exec_arg, DNNL_ARG_SRC_1);
 
         if (is_src1_arg) {
             cfg = fill_cfg_t(mem.dt(), 4.f, 16.f, /* int = */ true, alg,

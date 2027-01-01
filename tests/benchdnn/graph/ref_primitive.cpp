@@ -56,13 +56,14 @@ void init_memory_args_native(dnn_mem_map_t &mem_map, const base_prb_t *base_prb,
                 "init_memory_args_native");
     }
 
-    mem_map.emplace(DNNL_ARG_SRC,
-            dnn_mem_t(prb->ndims, prb->dims.data(), dnnl_f32, prb->stag,
-                    ref_eng, /* prefill = */ true));
-
-    mem_map.emplace(DNNL_ARG_DST,
-            dnn_mem_t(prb->ndims, prb->dims.data(), dnnl_f32, prb->dtag,
-                    ref_eng, /* prefill = */ true));
+    const auto make_mem = [&](const std::string &tag, const dims_t &strides) {
+        benchdnn_dnnl_wrapper_t<dnnl_memory_desc_t> md;
+        DNN_SAFE_V(dnn_mem_t::init_md(
+                md, prb->ndims, prb->dims.data(), dnnl_f32, tag, strides));
+        return dnn_mem_t(md, ref_eng, /* prefill = */ true);
+    };
+    mem_map.emplace(DNNL_ARG_SRC, make_mem(prb->stag, prb->strides[0]));
+    mem_map.emplace(DNNL_ARG_DST, make_mem(prb->dtag, prb->strides[1]));
 
     dims_t stats_shapes = base_op_ref.out_lts_[1].shape_;
     dims_t stats_strides = base_op_ref.out_lts_[1].stride_;

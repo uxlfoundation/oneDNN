@@ -132,9 +132,12 @@ __kernel void ref_gnorm_fwd(__global const SRC_DATA_T *src,
 
             result_val *= src_scale_val;
 
+            const size_t dst_idx
+                    = DST_OFF(id_batch, channel, depth, height, width);
+
             // post-op operation
             GNORM_ACC post_op_acc
-                    = WITH_SUM ? DST_TO_REF(dst[idx]) : GNORM_ACC_CONST_0;
+                    = WITH_SUM ? DST_TO_REF(dst[dst_idx]) : GNORM_ACC_CONST_0;
 
 // the macro changes meaning of the input parameters with diffrent ndims
 #if NDIMS == 3
@@ -152,7 +155,7 @@ __kernel void ref_gnorm_fwd(__global const SRC_DATA_T *src,
 #endif
             result_val *= r_dst_scale_val;
 
-            dst[idx] = TO_DST(result_val);
+            dst[dst_idx] = TO_DST(result_val);
         }
     }
 }
@@ -214,7 +217,9 @@ __kernel void ref_gnorm_bwd(__global const SRC_DATA_T *src,
             // load main data values
             const size_t idx = SRC_OFF(batch, id_channel, depth, height, width);
             const GNORM_ACC src_val = SRC_TO_REF(src[idx]);
-            const GNORM_ACC diff_dst_val = DST_TO_REF(diff_dst[idx]);
+            const size_t dst_idx
+                    = DST_OFF(batch, id_channel, depth, height, width);
+            const GNORM_ACC diff_dst_val = DST_TO_REF(diff_dst[dst_idx]);
 
             diff_scale += (src_val - mean_val) * diff_dst_val * variance_recip;
             diff_shift += diff_dst_val;
@@ -239,7 +244,9 @@ __kernel void ref_gnorm_bwd(__global const SRC_DATA_T *src,
             // load main data values
             const size_t idx = SRC_OFF(batch, id_channel, depth, height, width);
             const GNORM_ACC src_val = SRC_TO_REF(src[idx]);
-            GNORM_ACC result = DST_TO_REF(diff_dst[idx]);
+            const size_t dst_idx
+                    = DST_OFF(batch, id_channel, depth, height, width);
+            GNORM_ACC result = DST_TO_REF(diff_dst[dst_idx]);
 
             if (CALCULATE_STATS) {
                 const GNORM_ACC diff_stat = diff_shift * CSP_recip

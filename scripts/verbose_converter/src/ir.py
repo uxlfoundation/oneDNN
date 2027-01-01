@@ -305,9 +305,10 @@ class SelectPostOp(PostOp):
     dt: str
     mask: int = 0
     tag: str = "any"
-    src2_dt: str = "s8"
-    src2_mask: int = 0
+    strides: str = ""
+    src2_mask: Optional[int] = None
     src2_tag: str = "any"
+    src2_strides: str = ""
 
 
 @dataclass(eq=False)

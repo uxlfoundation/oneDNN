@@ -27,11 +27,27 @@
 --reset --case=op/f32/select.json
 
 # Quantization ops
---reset --case=op/f32/quantize.json
---reset --case=op/f32/dequantize_s8.json
---reset --case=op/f32/dequantize_u8.json
---reset --case=op/f32/dynamicdq_s4.json
---reset --case=op/f32/dynamicdq_u4.json
+--reset --dt=1:u8,1:s8
+        --op-attrs=0:scales:1*zps:0,0:scales:1*zps:10,\
+                   0:scales:0.1*zps:0,0:scales:0.1*zps:10,\
+                   0:zps:undef,\
+                   0:qtype:per_channel*axis:1*scales:0.1x0.2*zps:0x0
+        --case=op/f32/quantize.json
+--reset --in-shapes=0:0x2x2 --case=op/f32/quantize.json
+--reset --dt=0:s8,0:u8
+        --op-attrs=0:scales:1*zps:0,0:scales:1*zps:10,\
+                   0:scales:0.1*zps:0,0:scales:0.1*zps:10,\
+                   0:zps:undef,\
+                   0:qtype:per_channel*axis:1*scales:0.1x0.2*zps:0x0,\
+                   0:qtype:per_channel*axis:-1*scales:0.1x0.2*zps:0x0,\
+                   0:qtype:per_channel*axis:0*scales:0.1*zps:0,\
+                   0:qtype:per_channel*axis:3*scales:0.1x0.2*zps:0x0
+        --case=op/f32/dequantize_s8.json
+--reset --dt=2:s8,2:u8 --op-attrs=0:qtype:per_tensor*axis:0 --in-shapes=1:1 --case=op/f32/dynamicq.json
+--reset --dt=0:s8,0:u8 --op-attrs=0:qtype:per_tensor*axis:0 --in-shapes=1:1 --case=op/f32/dynamicdq.json
+--reset --dt=2:s32,2:s8,2:u8,3:s8,3:s8+2:s8,3:s8+2:u8 --case=op/f32/dynamicq_zps.json
+--reset --dt=2:s32,2:s8,2:u8,0:s8 --case=op/f32/dynamicdq_zps.json
+--reset --dt=0:s4+2:s4,0:u4+2:u4 --case=op/f32/dynamicdq_s4.json
 
 # BatchNorm
 --reset --in-shapes=0:2x71x71x192 --op-attrs=0:data_format:NXC --case=op/f32/bnorm_fwd_d.json

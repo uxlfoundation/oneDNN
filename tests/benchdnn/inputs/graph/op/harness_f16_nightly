@@ -61,7 +61,7 @@
 --reset --dt=f16 --in-shapes=2:1x1x1x128 --case=op/f32/select.json
 
 # Quantization ops
---reset --case=op/f16/dynamicdq_u4.json
+--reset --dt=0:u4+2:u4 --case=op/f16/dynamicdq_s4.json
 
 # BatchNorm
 --reset --dt=f16 --in-shapes=0:2x192 --case=op/f32/bnorm_fwd_d.json

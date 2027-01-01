@@ -1,0 +1,120 @@
+{
+  "version": "3.16.0",
+  "engine_kind": "cpu",
+  "fpmath_mode": "strict",
+  "fpmath_mode_apply_to_int": "false",
+  "deterministic": "false",
+  "input_ports": [
+    0
+  ],
+  "output_ports": [
+    2
+  ],
+  "graph": [
+    {
+      "id": 0,
+      "name": "TYPECAST_0",
+      "kind": "TypeCast",
+      "attrs": {},
+      "inputs": [
+        {
+          "id": 0,
+          "dtype": "bf16",
+          "shape": [
+            1,
+            8,
+            16
+          ],
+          "stride": [
+            128,
+            16,
+            1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 1,
+          "dtype": "f32",
+          "shape": [
+            1,
+            8,
+            16
+          ],
+          "stride": [
+            128,
+            16,
+            1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "name": "QUANTIZE_1",
+      "kind": "Quantize",
+      "attrs": {
+        "zps": {
+          "type": "s64[]",
+          "value": [
+            10
+          ]
+        },
+        "qtype": {
+          "type": "string",
+          "value": "per_tensor"
+        },
+        "scales": {
+          "type": "f32[]",
+          "value": [
+            0.125
+          ]
+        },
+        "axis": {
+          "type": "s64",
+          "value": 0
+        }
+      },
+      "inputs": [
+        {
+          "id": 1,
+          "dtype": "f32",
+          "shape": [
+            1,
+            8,
+            16
+          ],
+          "stride": [
+            128,
+            16,
+            1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ],
+      "outputs": [
+        {
+          "id": 2,
+          "dtype": "u8",
+          "shape": [
+            1,
+            8,
+            16
+          ],
+          "stride": [
+            128,
+            16,
+            1
+          ],
+          "layout_type": "strided",
+          "property_type": "undef"
+        }
+      ]
+    }
+  ]
+}

@@ -68,7 +68,7 @@ argument index as specified by the following table.
    specified shapes and memory formats. The run-time specified dimensions or
    strides are specified using the #DNNL_RUNTIME_DIM_VAL wildcard value during
    the primitive initialization and creation stage. At the execution stage, the
-   the user must pass fully specified memory objects so that the primitive is able
+   user must pass fully specified memory objects so that the primitive is able
    to perform the computations. Note that the less information about shapes
    or format is available at the creation stage, the less performant the execution
    will be. In particular, if the shape is not known at the creation stage, you

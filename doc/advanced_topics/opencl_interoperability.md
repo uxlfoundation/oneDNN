@@ -57,7 +57,7 @@ To construct a oneDNN memory object, use one of the following interfaces:
 - dnnl::memory(const memory::desc &, const engine &, void \*)
 
     Constructs a buffer-based memory object. The call is equivalent to calling the
-    function above with with `kind` equal to dnnl::ocl_interop::memory_kind::buffer.
+    function above with `kind` equal to dnnl::ocl_interop::memory_kind::buffer.
 
 - dnnl::ocl_interop::make_memory(const memory::desc &, const engine &, cl_mem)
 

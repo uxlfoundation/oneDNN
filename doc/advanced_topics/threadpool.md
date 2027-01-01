@@ -49,7 +49,7 @@ public:
 oneDNN supports non-blocked verbose profiling of primitive executions for
 threadpool runtimes provided the user define a threadpool event and event interface 
 for the profiling mechanism to poll for event completion. An example of this event
-interfasce is also provided in ``include/oneapi/dnnl/dnnl_threadpool_iface.hpp`` 
+interface is also provided in ``include/oneapi/dnnl/dnnl_threadpool_iface.hpp`` 
 and the following sample implementation from `test/test_thread.cpp` can be used for
 testing.
 

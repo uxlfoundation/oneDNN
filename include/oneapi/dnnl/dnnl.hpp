@@ -441,7 +441,7 @@ enum class algorithm {
     eltwise_hardswish = dnnl_eltwise_hardswish,
     /// Elementwise: hardsigmoid
     eltwise_hardsigmoid = dnnl_eltwise_hardsigmoid,
-    /// Elementwise: rectified linar unit (ReLU) (dst for backward)
+    /// Elementwise: rectified linear unit (ReLU) (dst for backward)
     eltwise_relu_use_dst_for_bwd = dnnl_eltwise_relu_use_dst_for_bwd,
     /// Elementwise: hyperbolic tangent non-linearity (tanh) (dst for backward)
     eltwise_tanh_use_dst_for_bwd = dnnl_eltwise_tanh_use_dst_for_bwd,

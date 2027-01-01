@@ -187,7 +187,7 @@
 // When defined, it disables GPU compute reference kernels.
 #cmakedefine DNNL_DISABLE_GPU_REF_KERNELS
 
-// List of configurating build controls
+// List of configuring build controls
 // Workload controls
 #cmakedefine01 BUILD_TRAINING
 #cmakedefine01 BUILD_INFERENCE

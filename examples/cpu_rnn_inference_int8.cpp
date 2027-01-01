@@ -410,7 +410,7 @@ void simple_net() {
     /// Encoder: unidirectional layers
     ///
     ///
-    /// First unidirectinal layer scales 2 * feature_size output of bidirectional
+    /// First unidirectional layer scales 2 * feature_size output of bidirectional
     /// layer to feature_size output
     /// @snippet cpu_rnn_inference_int8.cpp first uni layer
     ///

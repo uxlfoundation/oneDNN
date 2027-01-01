@@ -324,7 +324,7 @@ void simple_net(engine::kind engine_kind) {
     //
     // Weights and biases, layer memory
     // Same layout should work across the layer, no reorders
-    // needed between leftmost and rigthmost, only reordering
+    // needed between leftmost and rightmost, only reordering
     // user memory to the RNN-friendly shapes.
     //
 

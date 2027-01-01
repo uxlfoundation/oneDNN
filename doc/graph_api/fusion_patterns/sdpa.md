@@ -157,7 +157,7 @@ oneDNN supports the floating-point SDPA pattern with data types `f32`, `bf16`, a
 data type fields for each operation.
 
 oneDNN supports `bf16` or `f16` SDPA with `f32` intermediate type. For
-inference and traing forward propagation, the Q, K and V tensors use `bf16` or `f16`
+inference and training forward propagation, the Q, K and V tensors use `bf16` or `f16`
 data types, while the outputs of the first MatMul, Scale, Mask, and the input of
 SoftMax are in `f32`. Similarly, in training backpropagation, the Q, K, V, dO, dQ,
 dK and dV tensors use `bf16` or `f16`, while the Stats input uses `f32`. The intermediate
@@ -211,7 +211,7 @@ demonstrating how to construct a floating-point MQA pattern with the same
 pattern structure as in the SDPA example but different head number in Key and
 Value tensors. In MQA, the head number of Key and Value is always one.
 
-oneDNN also proides an [SDPA with bottom-right implicit causal mask
+oneDNN also provides an [SDPA with bottom-right implicit causal mask
 example](https://github.com/uxlfoundation/oneDNN/tree/main/examples/graph/sdpa_bottom_right_causal_mask.cpp)
 demonstrating how to construct a floating-point SDPA pattern with implicit
 library-generated attention masks.

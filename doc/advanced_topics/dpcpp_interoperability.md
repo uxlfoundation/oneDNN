@@ -70,7 +70,7 @@ To construct a oneDNN memory object, use one of the following interfaces:
 - dnnl::memory(const memory::desc &, const engine &, void \*)
 
     Constructs a USM-based memory object. The call is equivalent to calling the
-    function above with with `kind` equal to
+    function above with `kind` equal to
     dnnl::sycl_interop::memory_kind::usm.
 
 - dnnl::sycl_interop::make_memory(const memory::desc &, const engine &, sycl::buffer<T, ndims> &)

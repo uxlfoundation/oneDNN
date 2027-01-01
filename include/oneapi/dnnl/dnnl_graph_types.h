@@ -138,7 +138,7 @@ typedef struct {
 /// Policy specifications for partitioning
 typedef enum {
     /// Fusion policy returns partitions with typical post-op fusions, eg.
-    /// Convolution + ReLU or other element-wise operations or a chian of
+    /// Convolution + ReLU or other element-wise operations or a chain of
     /// post-ops.
     dnnl_graph_partition_policy_fusion = 1,
     /// Debug policy doesn't not apply any fusions. It returns partitions with
@@ -410,7 +410,7 @@ typedef enum {
     /// "strict", "relaxed", "any", "f32", "s32", or "f16".
     dnnl_graph_op_attr_accumulation_mode,
 
-    /// Specifies the end of all above exteral attributes for check.
+    /// Specifies the end of all above external attributes for check.
     dnnl_graph_op_attr_end = 0xFF,
 } dnnl_graph_op_attr_t;
 

@@ -107,9 +107,12 @@ struct reusable_vectorized_fwd_t : public primitive_t {
 
             const bool uses_f16 = utils::one_of(f16, src_dt, dst_dt);
             const bool uses_f64 = utils::one_of(f64, src_dt, dst_dt);
+            const bool uses_f8 = utils::one_of(f8_e5m2, src_dt, dst_dt)
+                    || utils::one_of(f8_e4m3, src_dt, dst_dt);
 
             /// TODO(umar): Can be implemented if we have a compatible WEI_TO_ACC macro in kernel
             if (uses_f64) return status::unimplemented;
+            VDISPATCH_LNORM(!uses_f8, VERBOSE_UNSUPPORTED_DT);
 
             const bool f16_ok = IMPLICATION(uses_f16,
                     intel_engine->mayiuse(compute::device_ext_t::khr_fp16));

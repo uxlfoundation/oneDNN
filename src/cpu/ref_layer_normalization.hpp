@@ -46,11 +46,11 @@ struct ref_layer_normalization_fwd_t : public primitive_t {
             using skip_mask_t = primitive_attr_t::skip_mask_t;
 
             VDISPATCH_LNORM(is_fwd(), VERBOSE_BAD_PROPKIND);
-            VDISPATCH_LNORM(
-                    utils::one_of(src_md()->data_type, f32, bf16, f16, s8, u8),
+            VDISPATCH_LNORM(utils::one_of(src_md()->data_type, f32, bf16, f16,
+                                    s8, u8, f8_e4m3, f8_e5m2),
                     VERBOSE_UNSUPPORTED_DT);
-            VDISPATCH_LNORM(
-                    utils::one_of(dst_md()->data_type, f32, bf16, f16, s8, u8),
+            VDISPATCH_LNORM(utils::one_of(dst_md()->data_type, f32, bf16, f16,
+                                    s8, u8, f8_e4m3, f8_e5m2),
                     VERBOSE_UNSUPPORTED_DT);
             VDISPATCH_LNORM(
                     platform::has_data_type_support(src_md()->data_type),

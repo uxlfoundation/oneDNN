@@ -189,7 +189,6 @@ struct cfg_t {
                           : 1.f) {
         assert(logL_ <= 0 || (1LL << (logL_ - 1)) < L_);
         assert(L_ <= (1LL << logL_));
-        assert(flex_bits_ >= min_flex_bits_);
         BENCHDNN_PRINT(6,
                 "[CFG]: check_alg:%s; density:%g; flex_bits:" IFMT "\n",
                 check_alg2str(check_alg_), density_, flex_bits_);

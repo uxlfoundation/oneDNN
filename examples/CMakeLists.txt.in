@@ -95,13 +95,13 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wno-recommended-option -Wno-unknown-warning-option")
 endif()
 
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 if(UNIX OR MINGW)
     find_library(LIBM m REQUIRED)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=c99")
-
-    if(NOT DNNL_WITH_SYCL)
-        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -std=c++11")
-    endif()
 
     if(NOT APPLE)
         set(CMAKE_EXE_LINKER_FLAGS "-Wl,--as-needed")

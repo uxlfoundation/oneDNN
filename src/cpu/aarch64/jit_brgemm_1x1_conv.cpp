@@ -17,6 +17,7 @@
 *******************************************************************************/
 
 #include "common/c_types_map.hpp"
+#include "common/compiler_workarounds.hpp"
 #include "common/dnnl_thread.hpp"
 #include "common/nstl.hpp"
 #include "common/type_helpers.hpp"
@@ -382,8 +383,9 @@ void brgemm_1x1_convolution_fwd_t<isa>::exec_ker(
             ? &s8s8_compensation[comp_offset]
             : nullptr;
 
-    const auto call_brgemm = [=](int brg_idx, int ic_block_s, int n_ic_blocks,
-                                     bool do_postops) {
+    const auto call_brgemm
+            = [= COMPAT_THIS_CAPTURE](int brg_idx, int ic_block_s,
+                      int n_ic_blocks, bool do_postops) {
         for (int k = 0; k < n_ic_blocks; k++) {
             const auto ic_off = (ic_block_s + k) * jcp.ic_block;
             const auto src_ic = ic_off;

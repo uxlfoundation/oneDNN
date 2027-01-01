@@ -237,7 +237,12 @@ gh attestation verify <package file> --repo uxlfoundation/oneDNN
 oneDNN supports systems meeting the following requirements:
 * Operating system with Intel 64/AMD64, AArch64, RV64, PPC64, or s390x
   architecture support
-* C++ compiler with C++11 standard support
+* C++ compiler with C++20 standard support:
+  * GNU C++ Compiler 11 or later
+  * Clang 14 or later
+  * Apple Clang from Xcode 13 or later
+  * Microsoft Visual C++ Compiler 19.30 (Visual Studio 2022) or later
+  * Intel oneAPI DPC++/C++ Compiler 2024.2 or later
 * [CMake] 3.13 or later
 
 The following tools are required to build oneDNN documentation:

@@ -102,6 +102,37 @@ if(CMAKE_VERSION VERSION_LESS "3.20" AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     endif()
 endif()
 
+# The minimums are the oldest default system compilers of the supported
+# operating systems and the oldest Visual Studio in Mainstream Support.
+set(_min_cxx_compiler_ver_GNU 11.0)
+set(_min_cxx_compiler_ver_Clang 14.0)
+set(_min_cxx_compiler_ver_AppleClang 13.0)
+set(_min_cxx_compiler_ver_IntelLLVM 2024.2)
+set(_min_cxx_compiler_ver_MSVC 19.30)
+set(_min_cxx_compiler_ver ${_min_cxx_compiler_ver_${CMAKE_CXX_COMPILER_ID}})
+if(_min_cxx_compiler_ver AND
+        CMAKE_CXX_COMPILER_VERSION VERSION_LESS _min_cxx_compiler_ver)
+    message(FATAL_ERROR "The minimum version of ${CMAKE_CXX_COMPILER_ID} "
+        "compiler is ${_min_cxx_compiler_ver}, found "
+        "${CMAKE_CXX_COMPILER_VERSION}.")
+endif()
+
+# A lower standard set by a parent project is overridden in the oneDNN
+# directory scope only, so the parent project's own targets keep it.
+if(DEFINED CMAKE_CXX_STANDARD AND
+        (CMAKE_CXX_STANDARD EQUAL 98 OR CMAKE_CXX_STANDARD LESS 20))
+    if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+        message(FATAL_ERROR "oneDNN requires C++20 or later, "
+            "CMAKE_CXX_STANDARD=${CMAKE_CXX_STANDARD} is not supported.")
+    endif()
+    message(STATUS "CMAKE_CXX_STANDARD=${CMAKE_CXX_STANDARD} is raised to "
+        "20 for oneDNN.")
+    set(CMAKE_CXX_STANDARD 20)
+elseif(NOT DEFINED CMAKE_CXX_STANDARD)
+    set(CMAKE_CXX_STANDARD 20)
+endif()
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 
 set(CMAKE_SRC_CCXX_FLAGS)       # SRC specifics
@@ -143,9 +174,6 @@ if(UNIX OR MINGW)
     # overridden by the user
     if(NOT DEFINED CMAKE_C_STANDARD)
         set(CMAKE_C_STANDARD 99)
-    endif()
-    if(NOT DEFINED CMAKE_CXX_STANDARD AND NOT DNNL_WITH_SYCL)
-        set(CMAKE_CXX_STANDARD 11)
     endif()
 
     # Disable -std=gnuXX and -std=gnu++XX

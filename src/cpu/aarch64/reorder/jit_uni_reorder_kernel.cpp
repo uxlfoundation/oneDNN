@@ -21,6 +21,7 @@
 #include <cstddef>
 
 #include "common/c_types_map.hpp"
+#include "common/compiler_workarounds.hpp"
 #include "common/nstl.hpp"
 #include "common/type_helpers.hpp"
 #include "common/utils.hpp"
@@ -383,8 +384,8 @@ void jit_uni_reorder_kernel_f32_t::tr4x8_sve256(int i_off, int o_off) {
 void jit_uni_reorder_kernel_f32_t::tr8x8_sve256(int i_off, int o_off) {
     using namespace data_type;
 
-    const auto cvt2ps
-            = [=](const int startIdx, const int regNum, data_type_t idt) {
+    const auto cvt2ps = [= COMPAT_THIS_CAPTURE](const int startIdx,
+                                const int regNum, data_type_t idt) {
         switch (idt) {
             case f32:
                 /* do nothing */
@@ -404,8 +405,9 @@ void jit_uni_reorder_kernel_f32_t::tr8x8_sve256(int i_off, int o_off) {
         }
     };
 
-    const auto cvt2odt = [=](const int startIdx, const int regNum,
-                                 data_type_t odt, data_type_t idt) {
+    const auto cvt2odt
+            = [= COMPAT_THIS_CAPTURE](const int startIdx, const int regNum,
+                      data_type_t odt, data_type_t idt) {
         switch (odt) {
             case s32:
                 if (idt == f32)
@@ -728,7 +730,8 @@ void jit_uni_reorder_kernel_f32_t::process_unroll_generic_step(int reg_unroll,
         const int *zero_padding, const bool tail_processing) {
     using namespace data_type;
 
-    auto cvt2ps = [=](const int startIdx, const int regNum, data_type_t idt) {
+    auto cvt2ps = [= COMPAT_THIS_CAPTURE](const int startIdx, const int regNum,
+                          data_type_t idt) {
         switch (idt) {
             case f32:
                 /* do nothing */
@@ -748,8 +751,8 @@ void jit_uni_reorder_kernel_f32_t::process_unroll_generic_step(int reg_unroll,
         }
     };
 
-    auto cvt2odt = [=](const int startIdx, const int regNum, data_type_t odt,
-                           data_type_t idt) {
+    auto cvt2odt = [= COMPAT_THIS_CAPTURE](const int startIdx, const int regNum,
+                           data_type_t odt, data_type_t idt) {
         switch (odt) {
             case f32:
                 if (idt == bf16) cvt_v_bf16_fp32(startIdx, regNum);
@@ -783,11 +786,11 @@ void jit_uni_reorder_kernel_f32_t::process_unroll_generic_step(int reg_unroll,
         }
     };
 
-    auto load_bytes_addr = [=](const int ur, const int r) {
+    auto load_bytes_addr = [= COMPAT_THIS_CAPTURE](const int ur, const int r) {
         add_imm(temp_xregs[r], x_ptr_in_off, i_off[ur + r] * itype_sz_,
                 X_DEFAULT_ADDR);
     };
-    auto load_bytes = [=](const int ur, int size, int r) {
+    auto load_bytes = [= COMPAT_THIS_CAPTURE](const int ur, int size, int r) {
         switch (size) {
             case 4: ld1(VReg4S(ur)[r], ptr(temp_xregs[r])); break;
             case 2: ld1(VReg8H(ur)[r], ptr(temp_xregs[r])); break;
@@ -796,7 +799,8 @@ void jit_uni_reorder_kernel_f32_t::process_unroll_generic_step(int reg_unroll,
         }
     };
 
-    auto store = [=](const XReg &addr, const VReg ymm, int size) {
+    auto store = [= COMPAT_THIS_CAPTURE](
+                         const XReg &addr, const VReg ymm, int size) {
         const uint32_t xmm = ymm.getIdx();
         switch (size) {
             case 16: str(QReg(xmm), ptr(addr)); break;

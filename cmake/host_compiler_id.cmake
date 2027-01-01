@@ -130,23 +130,17 @@ list(GET DPCPP_HOST_COMPILER_VER_LIST 1 DPCPP_HOST_COMPILER_MINOR_VER)
 
 message(STATUS "Host compiler version: ${DPCPP_HOST_COMPILER_MAJOR_VER}.${DPCPP_HOST_COMPILER_MINOR_VER}")
 
-# Check the version of the provided host compiler.
-if(DPCPP_HOST_COMPILER_KIND STREQUAL "GNU")
-    if(DPCPP_HOST_COMPILER_MAJOR_VER LESS 8)
-        message(FATAL_ERROR "The minimum version of ${DPCPP_HOST_COMPILER_KIND} host compiler is 8.0.")
-    endif()
-endif()
-
+# Check the version of the provided host compiler against the minimums
+# defined in the top-level CMakeLists.txt.
+# TODO: consider renaming the CLANG kind to Clang to match
+# CMAKE_CXX_COMPILER_ID and drop this special case.
 if(DPCPP_HOST_COMPILER_KIND STREQUAL "CLANG")
-    if(DPCPP_HOST_COMPILER_MAJOR_VER LESS 11)
-        message(FATAL_ERROR "The minimum version of ${DPCPP_HOST_COMPILER_KIND} host compiler is 11.0.")
-    endif()
+    set(_min_host_compiler_ver ${_min_cxx_compiler_ver_Clang})
+else()
+    set(_min_host_compiler_ver ${_min_cxx_compiler_ver_${DPCPP_HOST_COMPILER_KIND}})
 endif()
-
-# The compiler driver passes `/external:I` to MSVC, which requires
-# Visual Studio 2019 version 16.10 (MSVC 19.29) or later.
-if(DPCPP_HOST_COMPILER_KIND STREQUAL "MSVC")
-    if(DPCPP_HOST_COMPILER_VER VERSION_LESS 19.29)
-        message(FATAL_ERROR "The minimum version of ${DPCPP_HOST_COMPILER_KIND} host compiler is 19.29.")
-    endif()
+if(DPCPP_HOST_COMPILER_VER VERSION_LESS _min_host_compiler_ver)
+    message(FATAL_ERROR "The minimum version of ${DPCPP_HOST_COMPILER_KIND} "
+        "host compiler is ${_min_host_compiler_ver}, found "
+        "${DPCPP_HOST_COMPILER_VER}.")
 endif()

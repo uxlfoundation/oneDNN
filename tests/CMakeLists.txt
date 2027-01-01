@@ -125,6 +125,7 @@ endif()
 
 add_subdirectory(gtests)
 add_subdirectory(benchdnn)
+add_subdirectory(headers)
 
 if(NOT DNNL_WITH_SYCL AND NOT DNNL_ENABLE_STACK_CHECKER)
     if(UNIX OR MINGW)

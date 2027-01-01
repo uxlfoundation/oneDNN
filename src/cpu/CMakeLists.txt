@@ -135,8 +135,6 @@ add_library(${OBJ_LIB} OBJECT ${SOURCES})
 if (DNNL_X64_USE_ZEN)
     # Link ZenDNN to dnnl_cpu (propagates includes and dependencies automatically)
     target_link_zendnnl(${OBJ_LIB} PRIVATE)
-    # ZenDNN public headers require C++17. Scoped to this target only.
-    target_compile_features(${OBJ_LIB} PRIVATE cxx_std_17)
 endif()
 set_property(GLOBAL APPEND PROPERTY DNNL_LIB_DEPS
     $<TARGET_OBJECTS:${OBJ_LIB}>)

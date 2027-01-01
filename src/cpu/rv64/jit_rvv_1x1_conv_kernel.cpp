@@ -1,5 +1,6 @@
 /*******************************************************************************
 * Copyright 2025 ZTE Corporation
+* Copyright 2026 Intel Corporation
 *
 * Licensed under the Apache License, Version 2.0 (the "License");
 * you may not use this file except in compliance with the License.
@@ -16,6 +17,7 @@
 
 #include <assert.h>
 #include "common/c_types_map.hpp"
+#include "common/compiler_workarounds.hpp"
 #include "common/dnnl_thread.hpp"
 #include "common/memory.hpp"
 #include "common/type_helpers.hpp"
@@ -283,7 +285,7 @@ void jit_rvv_1x1_conv_kernel_t::generate() {
     ld(reg_reduce_pos_flag, reg_param, GET_OFF(first_last_flag));
 
     // Main loop generation
-    auto load_loop_body = [=](int load_loop_blk) {
+    auto load_loop_body = [= COMPAT_THIS_CAPTURE](int load_loop_blk) {
         bcast_loop(load_loop_blk);
 
         // Update pointers and work counters
@@ -434,7 +436,7 @@ void jit_rvv_1x1_conv_kernel_t::reduce_loop(int load_loop_blk, int ur) {
     const bool bia16 = jcp.with_bias
             && utils::one_of(jcp.bia_dt, data_type::bf16, data_type::f16);
 
-    auto emit_wload = [=](const VReg &vr, const Reg &addr) {
+    auto emit_wload = [= COMPAT_THIS_CAPTURE](const VReg &vr, const Reg &addr) {
         if (wei_decomp) {
             // 16-bit weights: load into the scratch and widen to f32. Runs
             // under the e16/mf2 view set by wsew_load(); the widened result is
@@ -453,23 +455,25 @@ void jit_rvv_1x1_conv_kernel_t::reduce_loop(int load_loop_blk, int ur) {
     // Weight compression toggles the SEW view around a batch of weight loads:
     // e16/mf2 for the vle16 + widening convert, then back to e32/m1 for the
     // f32 FMA (no-op for the f32 and symmetric bf16/f16 paths).
-    auto wsew_load = [=]() {
+    auto wsew_load = [= COMPAT_THIS_CAPTURE]() {
         if (wei_decomp)
             vsetvli(reg_tmp_imm, reg_blk_vl, SEW::e16, LMUL::mf2, VTA::ta,
                     VMA::ma);
     };
-    auto wsew_fma = [=]() {
+    auto wsew_fma = [= COMPAT_THIS_CAPTURE]() {
         if (wei_decomp)
             vsetvli(reg_tmp_imm, reg_blk_vl, SEW::e32, LMUL::m1, VTA::ta,
                     VMA::ma);
     };
-    auto emit_bcast = [=](const FReg &fr, const Reg &addr, int off) {
+    auto emit_bcast = [= COMPAT_THIS_CAPTURE](
+                              const FReg &fr, const Reg &addr, int off) {
         if (is_lowp)
             flh(fr, addr, off);
         else
             flw(fr, addr, off);
     };
-    auto emit_fma = [=](const VReg &acc, const FReg &fr, const VReg &vr) {
+    auto emit_fma = [= COMPAT_THIS_CAPTURE](
+                            const VReg &acc, const FReg &fr, const VReg &vr) {
         if (is_bf16)
             vfwmaccbf16_vf(acc, fr, vr);
         else if (is_lowp)
@@ -477,12 +481,12 @@ void jit_rvv_1x1_conv_kernel_t::reduce_loop(int load_loop_blk, int ur) {
         else
             vfmacc_vf(acc, fr, vr);
     };
-    auto sew_compute = [=]() {
+    auto sew_compute = [= COMPAT_THIS_CAPTURE]() {
         if (is_lowp)
             vsetvli(reg_tmp_imm, reg_blk_vl, SEW::e16, LMUL::m1, VTA::ta,
                     VMA::ma);
     };
-    auto sew_accum = [=]() {
+    auto sew_accum = [= COMPAT_THIS_CAPTURE]() {
         if (is_lowp || jcp.dst_dt == data_type::f16) {
             const auto accum_lmul = is_lowp ? LMUL::m2 : LMUL::m1;
             vsetvli(reg_tmp_imm, reg_blk_vl, SEW::e32, accum_lmul, VTA::ta,
@@ -490,7 +494,7 @@ void jit_rvv_1x1_conv_kernel_t::reduce_loop(int load_loop_blk, int ur) {
         }
     };
 
-    auto init = [=]() {
+    auto init = [= COMPAT_THIS_CAPTURE]() {
         Label init_zero, init_done;
         andi(reg_tmp_imm, reg_reduce_pos_flag, FLAG_REDUCE_FIRST);
         bnez(reg_tmp_imm, init_zero);
@@ -556,7 +560,7 @@ void jit_rvv_1x1_conv_kernel_t::reduce_loop(int load_loop_blk, int ur) {
         L(init_done);
     };
 
-    auto store = [=]() {
+    auto store = [= COMPAT_THIS_CAPTURE]() {
         // f16 dst narrows the f32 accumulators on store: e32/m2 -> e16/m1 for
         // the low-precision paths, e32/m1 -> e16/mf2 for f32. The narrowing
         // destination LMUL is half the accumulator LMUL, keeping VL unchanged.
@@ -589,7 +593,8 @@ void jit_rvv_1x1_conv_kernel_t::reduce_loop(int load_loop_blk, int ur) {
         if (narrow_dst) sew_accum();
     };
 
-    auto fma_block = [=](int current_unroll, bool last_block) {
+    auto fma_block
+            = [= COMPAT_THIS_CAPTURE](int current_unroll, bool last_block) {
         for (int i_unroll = 0; i_unroll < current_unroll; ++i_unroll) {
             emit_bcast(freg_bcast, aux_reg_bcast_data, 0);
 

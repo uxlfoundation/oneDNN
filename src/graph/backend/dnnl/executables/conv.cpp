@@ -164,7 +164,7 @@ ocl_event_t conv_fwd_executable_t::execute_ocl(const stream &stream,
                         {{DNNL_ARG_FROM, const_cast<memory &>(psrc_mem)},
                                 {DNNL_ARG_TO, const_cast<memory &>(to_mem)}},
                         ocl_deps));
-                ocl_deps = {reorder_event.get()};
+                ocl_deps.assign(1, reorder_event.get());
             } else {
                 auto prim = dnnl::reorder(psrc_mem, dst_mem);
                 reorder_event = ocl_event_t(dnnl::ocl_interop::execute(prim,
@@ -172,7 +172,7 @@ ocl_event_t conv_fwd_executable_t::execute_ocl(const stream &stream,
                         {{DNNL_ARG_FROM, const_cast<memory &>(psrc_mem)},
                                 {DNNL_ARG_TO, const_cast<memory &>(dst_mem)}},
                         ocl_deps));
-                ocl_deps = {reorder_event.get()};
+                ocl_deps.assign(1, reorder_event.get());
             }
         }
     }

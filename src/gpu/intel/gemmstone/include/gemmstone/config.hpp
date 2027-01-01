@@ -36,7 +36,7 @@ inline int getVerbose(GEMMVerbose v) { return 0; }
 #if (__cplusplus >= 202002L || _MSVC_LANG >= 202002L)
 #if __has_include(<version>)
 #include <version>
-#if __cpp_lib_source_location >= 201907L
+#if defined(__cpp_lib_source_location) && __cpp_lib_source_location >= 201907L
 #define GEMMSTONE_ENABLE_SOURCE_LOCATION true
 #endif
 #endif

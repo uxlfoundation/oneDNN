@@ -188,7 +188,7 @@ private:
     std::map<size_t, std::vector<deserialized_op_t>> in_lt_2_ops_;
     std::map<size_t, deserialized_op_t> out_lt_2_op_;
     std::vector<std::string> binary_ops_ {"Add", "BiasAdd", "Divide", "Maximum",
-            "Minimum", "Multiply", "Substract"};
+            "Minimum", "Multiply", "Subtract"};
     // need change dst_shape or weight_shape attribute value
     std::vector<std::string> unsupport_mb_rewrite_ops_ {
             "ConvolutionBackwardData", "ConvolutionBackwardWeights",

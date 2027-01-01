@@ -70,3 +70,10 @@
 --batch=option_set_fwks_key_gpu
 --reset
 --batch=option_set_fwks_ext_gpu
+
+# softmax_accurate_inf_as_zero
+--reset
+--dir=FWD_D,BWD_D
+--alg=SOFTMAX_INF_AS_ZERO
+--stag=abx
+--axis=0,1 --batch=shapes_0d

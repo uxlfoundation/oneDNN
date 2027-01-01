@@ -48,8 +48,8 @@ std::string relative_md_t::ocl_defines(const std::string &prefix,
                 offset += "*" + std::to_string(align * inner_stride);
 
             align = total_block;
-            inner_stride *= block;
         }
+        if (block) inner_stride *= block;
     }
 
     for (int i = 0; i < MAX_NDIMS; i++) {
@@ -95,8 +95,8 @@ gemmstone::dsl::ir::expr_t relative_md_t::get_offset(
             offset = offset + block_offset;
 
             align = total_block;
-            inner_stride *= block;
         }
+        if (block) inner_stride *= block;
     }
 
     for (int i = 0; i < ndims; i++) {

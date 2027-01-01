@@ -74,7 +74,7 @@ struct specializations_t {
 
     private:
         enum class mode_t : uint8_t { always, never, if_zero };
-        constexpr inline_mode_t(mode_t m) : mode_(m) {};
+        constexpr inline_mode_t(mode_t m) : mode_(m) {}
 
         mode_t mode_ = mode_t::always;
     };
@@ -83,7 +83,7 @@ struct specializations_t {
         constexpr eltwise_t() = default;
         constexpr eltwise_t(
                 inline_mode_t scale, inline_mode_t alpha, inline_mode_t beta)
-            : scale(scale), alpha(alpha), beta(beta) {};
+            : scale(scale), alpha(alpha), beta(beta) {}
         inline_mode_t scale;
         inline_mode_t alpha;
         inline_mode_t beta;
@@ -92,7 +92,7 @@ struct specializations_t {
     struct sum_t {
         constexpr sum_t() = default;
         constexpr sum_t(inline_mode_t scale, inline_mode_t zero_point)
-            : scale(scale), zero_point(zero_point) {};
+            : scale(scale), zero_point(zero_point) {}
         inline_mode_t scale;
         inline_mode_t zero_point;
     } sum;
@@ -100,7 +100,7 @@ struct specializations_t {
     struct binary_t {
         constexpr binary_t() = default;
         constexpr binary_t(inline_mode_t src1_desc_layout)
-            : src1_desc_layout(src1_desc_layout) {};
+            : src1_desc_layout(src1_desc_layout) {}
         inline_mode_t src1_desc_layout;
     } binary;
 };
@@ -143,7 +143,7 @@ struct ndim_normalizer_t {
 // New type to prevent misuse of relative_md_t indices with memory_desc_t indices
 struct relative_idx_t {
     constexpr relative_idx_t() = default;
-    constexpr relative_idx_t(int8_t v) : value_(v) {};
+    constexpr relative_idx_t(int8_t v) : value_(v) {}
     constexpr bool operator==(const relative_idx_t &o) const {
         return value_ == o.value_;
     }
@@ -184,7 +184,7 @@ struct relative_md_t {
         static constexpr uint8_t unset_block = 0;
         static constexpr int max_dims = 4;
 
-        bool empty() const { return idxs[0].is_unset(); }
+        bool empty() const { return blocks[0] == unset_block; }
 
         std::string str() const {
             ostringstream_t oss;
@@ -249,6 +249,18 @@ struct relative_md_t {
                 rmd.broadcast_mask &= ~mask_bit;
             mask_bit = static_cast<uint16_t>(mask_bit << 1);
         }
+
+        // Normalize inner_layout
+        bool is_inner_broadcast = true;
+        for (auto &idx : rmd.inner_layout.idxs) {
+            if (idx.is_unset()) continue;
+            if (rmd.is_broadcast(to_md_idx(idx, ndims), ndims)) {
+                idx = {};
+                continue;
+            }
+            is_inner_broadcast = false;
+        }
+        if (is_inner_broadcast) rmd.inner_layout = {};
 
         idx_t min_stride_dim;
         dim_t min_stride = std::numeric_limits<dim_t>::max();

@@ -41,6 +41,11 @@ if \f$ih < 0\f$, or \f$ih \geq IH\f$, or \f$iw < 0\f$, or \f$iw \geq IW\f$.
 
 ### Forward
 
+Direct 2D CPU convolution supports zero input channels with a non-empty
+destination for FP32 inference. An empty reduction contributes zero to each
+destination element. The primitive adds bias when present and applies supported
+post-ops in order. A sum post-op reads the original destination values.
+
 #### Regular Convolution
 
 \f[\dst(n, oc, oh, ow) =  \bias(oc) \\

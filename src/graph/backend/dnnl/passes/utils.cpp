@@ -657,6 +657,21 @@ bool is_layout_reorder(const op_t *op) {
     return is_layout_reorder;
 }
 
+bool is_int8_matmul_with_u8_wei(const op_t *op) {
+    return op->get_kind() == op_kind::_matmul
+            && graph::utils::one_of(op->get_input_logical_tensor(0).data_type,
+                    graph::data_type::u8, graph::data_type::s8)
+            && op->get_input_logical_tensor(1).data_type
+            == graph::data_type::u8;
+}
+
+bool has_int8_matmul_with_u8_wei(const std::shared_ptr<subgraph_t> &sg) {
+    for (const auto &op : sg->get_ops()) {
+        if (is_int8_matmul_with_u8_wei(op.get())) return true;
+    }
+    return false;
+}
+
 std::shared_ptr<op_t> clone_mul_scales(const std::shared_ptr<op_t> &scale_op) {
     VCHECK_UTILS(scale_op->num_inputs() <= 1
                     && !scale_op->has_attr(op_attr::with_runtime_scales),

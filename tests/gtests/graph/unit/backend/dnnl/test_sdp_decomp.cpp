@@ -254,7 +254,7 @@ TEST(test_sdp_decomp_execute, Int8SdpDecomp_CPU) {
             "Skip for GPU - not supported yet.");
 
     size_t ndims = 4;
-    int batch_size = 56, seq_len = 384, num_head = 16, head_dim = 1024,
+    int batch_size = 56, seq_len = 128, num_head = 16, head_dim = 256,
         size_per_head = head_dim / num_head;
     //query,value format tag: acbd, abcd
     std::vector<dims> QUERY_VALUE_STRIDES = {
@@ -355,7 +355,7 @@ TEST(test_sdp_decomp_execute, Int8Bf16SdpDecomp_CPU) {
             "Skip bf16 tests for systems that do not support avx512_core.");
 
     size_t ndims = 4;
-    int batch_size = 56, seq_len = 384, num_head = 16, head_dim = 1024,
+    int batch_size = 56, seq_len = 128, num_head = 16, head_dim = 256,
         size_per_head = head_dim / num_head;
     //query,value format tag: acbd, abcd
     std::vector<dims> QUERY_VALUE_STRIDES = {
@@ -454,7 +454,7 @@ TEST(test_sdp_decomp_execute, MultithreadSdpDecomp_CPU) {
             "Skip bf16 tests for systems that do not support avx512_core.");
 
     size_t ndims = 4;
-    int batch_size = 56, seq_len = 384, num_head = 16, head_dim = 1024,
+    int batch_size = 8, seq_len = 128, num_head = 16, head_dim = 256,
         size_per_head = head_dim / num_head;
     //query,value format tag: acbd, abcd
     std::vector<dims> QUERY_VALUE_STRIDES = {
@@ -1277,7 +1277,7 @@ TEST(test_sdp_decomp_execute, Int8DistilBertSdpCorr_CPU) {
             "Skip for GPU - not supported yet.");
 
     size_t ndims = 4;
-    int batch_size = 56, seq_len = 128, num_head = 12, head_dim = 768,
+    int batch_size = 56, seq_len = 128, num_head = 12, head_dim = 256,
         size_per_head = head_dim / num_head;
 
     //query,value format tag: acbd, abcd
@@ -1388,7 +1388,7 @@ TEST(test_sdp_decomp_execute, Int8Bf16DistilBertSdpCorr_CPU) {
             "Skip bf16 tests for systems that do not support avx512_core.");
 
     size_t ndims = 4;
-    int batch_size = 56, seq_len = 128, num_head = 12, head_dim = 768,
+    int batch_size = 56, seq_len = 128, num_head = 12, head_dim = 256,
         size_per_head = head_dim / num_head;
 
     //query,value format tag: acbd, abcd

@@ -27,6 +27,7 @@
 #include "graph/backend/dnnl/common.hpp"
 #include "graph/backend/dnnl/passes/insert_ops.hpp"
 #include "graph/backend/dnnl/passes/utils.hpp"
+#include "graph/backend/dnnl/platform.hpp"
 
 #define VCHECK_INSERT_OPS(cond, status, msg, ...) \
     VCONDCHECK(graph, create, check, insert_ops, (cond), status, msg, \
@@ -899,16 +900,12 @@ status_t insert_unsqueeze_and_squeeze_for_matmul(
 
 impl::status_t insert_runtime_u8_to_s8_for_matmul(
         std::shared_ptr<subgraph_t> &sg) {
+    if (!platform::can_shift_u8_weights_to_s8(sg->get_engine_kind()))
+        return status::success;
+
     subgraph_rewriter_t rewriter(sg);
     for (auto &cur_op : sg->get_ops()) {
-        if (cur_op->get_kind() != op_kind::_matmul) continue;
-
-        int32_t new_src0_dtype = cur_op->get_input_logical_tensor(0).data_type;
-        int32_t new_src1_dtype = cur_op->get_input_logical_tensor(1).data_type;
-        if (!impl::utils::one_of(
-                    new_src0_dtype, impl::data_type::u8, impl::data_type::s8)
-                || new_src1_dtype != impl::data_type::u8)
-            continue;
+        if (!is_int8_matmul_with_u8_wei(cur_op.get())) continue;
 
         bool with_bias = cur_op->has_attr(op_attr::with_bias)
                 && cur_op->get_attr<bool>(op_attr::with_bias);
@@ -1015,18 +1012,13 @@ impl::status_t insert_runtime_u8_to_s8_for_matmul(
 }
 
 status_t insert_u8_to_s8_for_matmul(std::shared_ptr<subgraph_t> &sg) {
+    if (!platform::can_shift_u8_weights_to_s8(sg->get_engine_kind()))
+        return status::success;
 
     subgraph_rewriter_t rewriter(sg);
 
     for (auto &cur_op : sg->get_ops()) {
-        if (cur_op->get_kind() != op_kind::_matmul) continue;
-
-        int32_t new_src0_dtype = cur_op->get_input_logical_tensor(0).data_type;
-        int32_t new_src1_dtype = cur_op->get_input_logical_tensor(1).data_type;
-        if (!graph::utils::one_of(
-                    new_src0_dtype, graph::data_type::u8, graph::data_type::s8)
-                || new_src1_dtype != graph::data_type::u8)
-            continue;
+        if (!is_int8_matmul_with_u8_wei(cur_op.get())) continue;
 
         if (!cur_op->has_attr(op_attr::fusion_info)) {
             fusion_info_t fusion_info;

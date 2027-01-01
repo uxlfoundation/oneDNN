@@ -34,6 +34,7 @@
 #include "backend/dnnl/passes/lower.hpp"
 #include "backend/dnnl/passes/memory_planning.hpp"
 #include "backend/dnnl/passes/transform.hpp"
+#include "backend/dnnl/platform.hpp"
 #include "backend/dnnl/subgraph.hpp"
 
 #include "graph/unit/unit_test_common.hpp"
@@ -1658,8 +1659,12 @@ TEST(test_subgraph_pass_int8_matmul_passes_with_diff_inputs,
         dnnl_impl::larger_partition_kernel_t::setup_pipeline_stage1(pipeline);
         ASSERT_EQ(pipeline.run(subgraph), graph::status::success);
 
-        // reorder, matmul, 4 const
-        ASSERT_EQ(subgraph->get_ops().size(), 6U);
+        // Shifting the weights adds a reorder and two zero-point constants.
+        const size_t expected_ops
+                = dnnl_impl::platform::can_shift_u8_weights_to_s8(g_eng->kind())
+                ? 6U
+                : 3U;
+        ASSERT_EQ(subgraph->get_ops().size(), expected_ops);
 
         for (auto &val : subgraph->get_input_values()) {
             auto lt = val->get_logical_tensor();
@@ -1678,8 +1683,7 @@ TEST(test_subgraph_pass_int8_matmul_passes_with_diff_inputs,
 
         ASSERT_EQ(dnnl_impl::layout_propagation(subgraph),
                 graph::status::success);
-        // reorder, matmul, 4 const
-        ASSERT_EQ(subgraph->get_ops().size(), 6U);
+        ASSERT_EQ(subgraph->get_ops().size(), expected_ops);
     }
 }
 

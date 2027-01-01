@@ -93,7 +93,8 @@ int get_buffer_size(int index, int subgroup, int local_off) {
     if (index > 0 && subgroup == (SUBGROUPS_REPEATED - 1)) {
         if (SMALL_BUFFER) {
             int tail = SOFTMAX_AXIS_SIZE
-                    - ((GROUP_SIZE + subgroup) * THREAD_BUF_SIZE);
+                    - ((GROUP_SIZE + SUB_GROUP_SIZE * subgroup)
+                            * THREAD_BUF_SIZE);
             return ((local_off + REPEAT_SUBGRP_BUF_SIZE) <= SOFTMAX_AXIS_SIZE)
                     ? REPEAT_SUBGRP_BUF_SIZE
                     : tail % REPEAT_SUBGRP_BUF_SIZE;

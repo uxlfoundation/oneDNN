@@ -2593,6 +2593,14 @@ status_t binary_canonicalization(std::shared_ptr<subgraph_t> &sg) {
         } else {
             shape_check_ok
                     = binary_doable(ltw(src0_lt).vdims(), ltw(src1_lt).vdims());
+            // The Select condition is only unsqueezed to the output rank and
+            // can't be squeezed when it has more dims than `src0` and `src1`.
+            if (cur_op->num_inputs() == 3) {
+                const auto cond_ndims
+                        = cur_op->get_input_logical_tensor(2).ndims;
+                shape_check_ok = shape_check_ok
+                        && cond_ndims <= std::max(src0_lt.ndims, src1_lt.ndims);
+            }
         }
 
         VCHECK_TRANSFORM(shape_check_ok, status::invalid_shape,
@@ -4222,14 +4230,22 @@ impl::status_t fuse_dst_transpose_to_predecessor(
         auto &consumer = transpose_op->get_output_value(0)
                                  ->get_consumers()[0]
                                  .get_op();
-        if (is_layout_reorder(&consumer)) {
-            value_ptr reorder_out_val = consumer.get_output_value(0);
-            if (ltw(reorder_out_val->get_logical_tensor()).layout_type()
-                    == layout_type::strided) {
-                expected_stride
-                        = ltw(reorder_out_val->get_logical_tensor()).vstrides();
-                rewriter.fuse_op_to_predecessor(consumer.shared_from_this());
-            }
+        const auto consumer_out_lt
+                = consumer.get_output_value(0)->get_logical_tensor();
+        const bool is_strided_consumer_out
+                = ltw(consumer_out_lt).layout_type() == layout_type::strided;
+        const bool fuse_reorder
+                = is_layout_reorder(&consumer) && is_strided_consumer_out;
+        if (fuse_reorder) {
+            expected_stride = ltw(consumer_out_lt).vstrides();
+        } else if (consumer.get_kind() == op_kind::_reshape
+                && is_strided_consumer_out) {
+            // A reshape doesn't move data, so the transpose output must have
+            // the layout that the reshape output has in transpose dims.
+            const auto reshaped_md = make_dnnl_memory_desc(consumer_out_lt)
+                                             .reshape(ltw(out_lt).vdims(),
+                                                     /* allow_empty = */ true);
+            if (reshaped_md) expected_stride = reshaped_md.get_strides();
         }
         dnnl::memory::desc out_md {ltw(out_lt).vdims(),
                 static_cast<dnnl::memory::data_type>(ltw(out_lt).data_type()),
@@ -4242,6 +4258,8 @@ impl::status_t fuse_dst_transpose_to_predecessor(
                         == dnnl::memory::format_tag::adbc) {
             break;
         }
+        if (fuse_reorder)
+            rewriter.fuse_op_to_predecessor(consumer.shared_from_this());
         const auto &strides = expected_out_md.get_strides();
         in_val->set_strides(strides);
         if (in_val->get_producer().get_kind() == op_kind::_matmul) {
@@ -4681,6 +4699,13 @@ status_t fuse_sdpa(std::shared_ptr<subgraph_t> &sg) {
                     } else if (alg == dnnl::algorithm::binary_add) {
                         if (has_mask) valid_pattern = false;
                         has_mask = true;
+                    } else {
+                        // The fused op carries only scale and additive mask
+                        // inputs, so any other binary (e.g., an explicit
+                        // select mask) would be silently dropped.
+                        // TODO: support an explicit select mask, possibly
+                        // combined with an implicit causal one.
+                        valid_pattern = false;
                     }
                     break;
                 }
@@ -4713,7 +4738,9 @@ status_t fuse_sdpa(std::shared_ptr<subgraph_t> &sg) {
                 default: valid_pattern = false;
             }
 
-            if (!valid_pattern) return status::unimplemented;
+            VCHECK_TRANSFORM(valid_pattern, status::unimplemented,
+                    "unsupported or repeated op %s in sdpa pattern",
+                    walker->get_name().c_str());
 
             auto out_val = walker->get_output_value(0);
             if (out_val->get_consumers().size() != 1) break;
@@ -4726,7 +4753,9 @@ status_t fuse_sdpa(std::shared_ptr<subgraph_t> &sg) {
         }
     }
 
-    if (candidates.empty()) return status::success;
+    // The pipeline is SDPA-primitive specific, so unfused ops left behind
+    // (e.g., an unrecognized mask) would fail later without a fallback.
+    if (candidates.empty()) return status::unimplemented;
 
     // The primitive takes no output quantization yet, so don't fuse (and
     // drop) any that was already folded into the VS matmul

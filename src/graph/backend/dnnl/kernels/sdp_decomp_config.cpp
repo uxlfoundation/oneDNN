@@ -32,10 +32,10 @@ namespace dnnl_impl {
 
 bool sdp_decomp_config_t::initial_check(const std::shared_ptr<subgraph_t> &sg,
         const std::vector<logical_tensor_t> &inputs,
-        const std::vector<logical_tensor_t> &outputs) {
+        const std::vector<logical_tensor_t> &outputs, bool quantized) {
     // The order of input logical tensors in inputs is not certain, we need
     // to record the input offset in a certain order of ops.
-    CHECK_BOOL(record_input_offset(sg, inputs));
+    CHECK_BOOL(record_input_offset(sg, inputs, quantized));
     dims src1_user_dims = ltw(inputs[graph_inport[mm1_src]]).vdims();
     ndims = src1_user_dims.size();
     VCHECK_SDP_DECOMP(ndims == 4 || ndims == 5, false,
@@ -128,6 +128,46 @@ impl::status_t sdp_decomp_config_t::construct_params(
 
     // Record the ops inside of SDP pattern for later usage
     CHECK(record_sdp_ops(sg, quantized));
+
+    // The kernel executes no ops after the second matmul and writes its output
+    // straight into the partition output. Layout ops after it are correct only
+    // if the fusion passes encoded them into the matmul output strides.
+    memory::desc mm2_dst_md
+            = make_dnnl_memory_desc(sdp_op[4]->get_output_logical_tensor(0));
+    std::shared_ptr<value_t> cur_val = sdp_op[4]->get_output_value(0);
+    while (!cur_val->get_consumers().empty()) {
+        VCHECK_SDP_DECOMP(cur_val->get_consumers().size() == 1,
+                status::unimplemented,
+                "second matmul output has more than one consumer");
+        const auto &op = cur_val->get_consumers()[0].get_op();
+        if (op.get_kind() == op_kind::_transpose) {
+            auto order = op.get_attr<std::vector<int64_t>>(op_attr::order);
+            // `permute_axes` moves dim `i` to `perm[i]`, so a transpose takes
+            // the inverse of its `order`.
+            std::vector<int> perm(order.size());
+            for (size_t i = 0; i < order.size(); i++) {
+                if (order[i] < 0) order[i] += mm2_dst_md.get_ndims();
+                perm[order[i]] = static_cast<int>(i);
+            }
+            mm2_dst_md = mm2_dst_md.permute_axes(perm);
+        } else if (op.get_kind() == op_kind::_reshape) {
+            mm2_dst_md = mm2_dst_md.reshape(
+                    ltw(op.get_output_logical_tensor(0)).vdims(),
+                    /* allow_empty = */ true);
+            VCHECK_SDP_DECOMP(mm2_dst_md, status::unimplemented,
+                    "second matmul output can't be reshaped in place");
+        } else {
+            VCHECK_SDP_DECOMP(false, status::unimplemented,
+                    "unsupported op %s after second matmul",
+                    op_t::kind2str(op.get_kind()).c_str());
+        }
+        cur_val = op.get_output_value(0);
+    }
+    VCHECK_SDP_DECOMP(
+            mm2_dst_md == make_dnnl_memory_desc(cur_val->get_logical_tensor()),
+            status::unimplemented,
+            "second matmul output layout mismatches partition output");
+
     const dim_t last_dim = ndims - 1, second_last_dim = ndims - 2;
 
     // Update SDPA input params. Sequence length for query and key/value are
@@ -157,7 +197,7 @@ impl::status_t sdp_decomp_config_t::construct_params(
 #if DNNL_CPU_RUNTIME == DNNL_RUNTIME_OMP
     // TODO: Here we create primitive with single thread, no exact reason,
     // pending on primitive investigation and fix
-    omp_set_num_threads(1);
+    const utils::omp_num_threads_guard_t omp_nthr_guard(1);
 #endif
     // intermediate md used to create primitives
     memory::desc sub_src1_md, sub_wei1_user_md, sub_mm1_src_md, sub_mm1_wei_md,
@@ -259,22 +299,16 @@ impl::status_t sdp_decomp_config_t::construct_params(
     //select
     if (has_select && !select_fusiable) {
         dnnl::primitive_attr sub_select_attr = make_primitive_attr(sdp_op[5]);
-        auto select_cond_lt = sdp_op[5]->get_input_logical_tensor(2);
-        auto select_cond_ltw = ltw(select_cond_lt);
-        auto select_src0_lt = sdp_op[5]->get_input_logical_tensor(0);
-        auto select_src0_ltw = ltw(select_src0_lt);
-        sub_select_cond_md = memory::desc(
-                {select_cond_ltw.vdims()[second_last_dim],
-                        select_cond_ltw.vdims()[last_dim]},
-                static_cast<memory::data_type>(select_cond_ltw.data_type()),
-                {select_cond_ltw.vstrides()[second_last_dim],
-                        select_cond_ltw.vstrides()[last_dim]});
-        sub_select_src_md = memory::desc(
-                {select_src0_ltw.vdims()[second_last_dim],
-                        select_src0_ltw.vdims()[last_dim]},
-                static_cast<memory::data_type>(select_src0_ltw.data_type()),
-                {select_src0_ltw.vstrides()[second_last_dim],
-                        select_src0_ltw.vstrides()[last_dim]});
+        // Inputs of a lower rank pass through an inserted unsqueeze with an
+        // opaque layout, which only the backend memory desc can resolve.
+        const auto select_cond_md
+                = make_dnnl_memory_desc(sdp_op[5]->get_input_logical_tensor(2));
+        const auto select_src0_md
+                = make_dnnl_memory_desc(sdp_op[5]->get_input_logical_tensor(0));
+        sub_select_cond_md
+                = make_sub_md(*select_cond_md.get(), second_last_dim, last_dim);
+        sub_select_src_md
+                = make_sub_md(*select_src0_md.get(), second_last_dim, last_dim);
         auto sub_select_pd = binary::primitive_desc(p_engine,
                 algorithm::binary_select, sub_select_src_md, sub_mm1_dst_md,
                 sub_select_cond_md, sub_mm1_dst_md, sub_select_attr);
@@ -509,10 +543,6 @@ impl::status_t sdp_decomp_config_t::construct_params(
 
     // memory planing for buffer sharing
     memory_planning(sdp_registry);
-    // TODO: remove this when primitive new API ready
-#if DNNL_CPU_RUNTIME == DNNL_RUNTIME_OMP
-    omp_set_num_threads(nthr);
-#endif
     return status::success;
 }
 
@@ -525,7 +555,7 @@ op_ptr sdp_decomp_config_t::get_post_op(const op_ptr &op) const {
 
 impl::status_t sdp_decomp_config_t::record_input_offset(
         const std::shared_ptr<subgraph_t> &sg,
-        const std::vector<logical_tensor_t> &inputs) {
+        const std::vector<logical_tensor_t> &inputs, bool quantized) {
     auto find_graph_inport = [&](std::shared_ptr<value_t> val) {
         // for quantized matmul, it has producer such as add_zp,sub_zp,mul_scale.
         if (val->get_consumers()[0].get_op().get_kind()
@@ -596,14 +626,31 @@ impl::status_t sdp_decomp_config_t::record_input_offset(
             if (post_op) {
                 // find mask
                 if (post_op->get_kind() == graph::op_kind::Add) {
-                    add = std::move(post_op);
+                    add = post_op;
                     has_attention_mask = true;
+                    post_op = get_post_op(post_op);
                 } else if (post_op->get_kind() == graph::op_kind::Select) {
                     // mm1 -> scale -> select -> ...
-                    select = std::move(post_op);
+                    select = post_op;
                     has_select = true;
+                    post_op = get_post_op(post_op);
                 }
             }
+            // The kernel holds a single mask, either Add or Select.
+            VCHECK_SDP_DECOMP(
+                    post_op && post_op->get_kind() == graph::op_kind::SoftMax,
+                    status::unimplemented,
+                    "Only a single mask before softmax is supported");
+            // The float pipeline doesn't fuse an op between softmax and the
+            // second matmul, e.g., TypeCast or Dropout, and the kernel has no
+            // stage for it.
+            const auto softmax_post_op = get_post_op(post_op);
+            VCHECK_SDP_DECOMP(quantized
+                            || (softmax_post_op
+                                    && softmax_post_op->get_kind()
+                                            == graph::op_kind::MatMul),
+                    status::unimplemented,
+                    "Only matmul is supported after softmax");
         } else {
             // find mm2
             mm2 = cur_op;
@@ -734,6 +781,8 @@ impl::status_t sdp_decomp_config_t::record_sdp_ops(
         this->sdp_op = {reorder1, cur_op, post_op, reorder2, ppost_op, select};
         break;
     }
+    VCHECK_SDP_DECOMP(!sdp_op.empty(), status::unimplemented,
+            "Failed to find matmul and softmax ops");
     return status::success;
 }
 

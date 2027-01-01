@@ -17,6 +17,8 @@
 #include "graph/backend/dnnl/kernels/kernel_base.hpp"
 #include "graph/backend/dnnl/dnnl_constant_tensor_cache.hpp"
 
+#include "common/verbose.hpp"
+
 namespace dnnl {
 namespace impl {
 namespace graph {
@@ -25,9 +27,15 @@ namespace dnnl_impl {
 status_t kernel_base_t::compile(const dnnl_partition_impl_t *part,
         engine_t *aengine, const std::vector<logical_tensor_t> &inputs,
         const std::vector<logical_tensor_t> &outputs) {
-    auto ret = compile_impl(part, aengine, inputs, outputs);
-    if (ret != status::success) return ret;
-    return prepare_inplace_pairs_impl();
+    try {
+        auto ret = compile_impl(part, aengine, inputs, outputs);
+        if (ret != status::success) return ret;
+        return prepare_inplace_pairs_impl();
+    } catch (const dnnl::error &e) {
+        VINFO(graph, create, dispatch, compile, "%s failed to compile: %s",
+                str().c_str(), e.what());
+        return static_cast<status_t>(e.status);
+    }
 }
 
 status_t kernel_base_t::execute(stream_t *astream,

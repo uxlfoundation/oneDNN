@@ -130,7 +130,7 @@ public:
     // If no, return unimplemented status directly and fallback to large kernel
     bool initial_check(const std::shared_ptr<subgraph_t> &sg,
             const std::vector<logical_tensor_t> &inputs,
-            const std::vector<logical_tensor_t> &outputs);
+            const std::vector<logical_tensor_t> &outputs, bool quantized);
 
     // Used to construct all params that SDP need
     template <bool quantized = false,
@@ -143,7 +143,7 @@ private:
     op_ptr get_post_op(const op_ptr &op) const;
 
     impl::status_t record_input_offset(const std::shared_ptr<subgraph_t> &sg,
-            const std::vector<logical_tensor_t> &inputs);
+            const std::vector<logical_tensor_t> &inputs, bool quantized);
 
     impl::status_t record_sdp_ops(
             std::shared_ptr<subgraph_t> &sg, bool is_quantize);

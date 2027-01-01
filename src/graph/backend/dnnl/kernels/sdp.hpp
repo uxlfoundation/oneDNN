@@ -56,25 +56,25 @@ public:
 
         if (use_larger_partition) {
             kernel = std::make_shared<larger_partition_kernel_t>();
-            ret = kernel->compile_impl(part, eng, inputs, outputs);
+            ret = kernel->compile(part, eng, inputs, outputs);
         } else {
             kernel = std::make_shared<sdp_primitive_kernel_t<quantized>>();
-            ret = kernel->compile_impl(part, eng, inputs, outputs);
+            ret = kernel->compile(part, eng, inputs, outputs);
 
             if (ret != status::success) {
                 kernel = std::make_shared<sdp_decomp_kernel_t<quantized, dt>>();
-                ret = kernel->compile_impl(part, eng, inputs, outputs);
+                ret = kernel->compile(part, eng, inputs, outputs);
             }
 
             // TODO(xxx): merge with the decomp kernel above.
             if (ret != status::success) {
                 kernel = std::make_shared<sdp_decomp_training_kernel_t>();
-                ret = kernel->compile_impl(part, eng, inputs, outputs);
+                ret = kernel->compile(part, eng, inputs, outputs);
             }
 
             if (ret != status::success) {
                 kernel = std::make_shared<larger_partition_kernel_t>();
-                ret = kernel->compile_impl(part, eng, inputs, outputs);
+                ret = kernel->compile(part, eng, inputs, outputs);
             }
         }
 

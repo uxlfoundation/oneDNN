@@ -50,13 +50,12 @@ public:
         status_t mqa_decomp_status = status::success;
         if (enable_decomp) {
             kernel = std::make_shared<mqa_decomp_kernel_t<quantized, dt>>();
-            mqa_decomp_status
-                    = kernel->compile_impl(part, eng, inputs, outputs);
+            mqa_decomp_status = kernel->compile(part, eng, inputs, outputs);
         }
 
         if (!enable_decomp || mqa_decomp_status != status::success) {
             kernel = std::make_shared<larger_partition_kernel_t>();
-            return kernel->compile_impl(part, eng, inputs, outputs);
+            return kernel->compile(part, eng, inputs, outputs);
         }
         return mqa_decomp_status;
     }

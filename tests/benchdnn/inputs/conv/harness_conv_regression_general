@@ -534,3 +534,9 @@ mb67ic16ih7oc176oh7kh1ph0
 
 # GitHub issue #6035: Strided channels-last 1x1 backward weights with IC below the SIMD block.
 --reset --dt=f32,bf16 --dir=BWD_W --stag=axb --dtag=axb mb1ic4ih64oc16oh32kh1sh2ph0
+
+# github #6461: SVE f32 bwd_d with kw > 20 and with too many strided registers
+--reset --dt=f32 --dir=BWD_D
+g16mb1ic16iw32oc16ow1kw32sw16pw0n"large_stride_w"
+g16mb1ic16iw64oc16ow65kw32pw16n"large_kw"
+--stag=acb --dtag=acb mb1ic16iw64oc17ow65kw32pw16n"large_kw_oc_tail"

@@ -634,6 +634,27 @@ TEST_F(attr_test_t, TestPostOpsPreluExpectFailure) {
     ASSERT_EQ(mask, prelu_mask);
 }
 
+TEST_F(attr_test_t, TestPostOpsAppendBinaryNullDesc) {
+    dnnl::post_ops ops;
+    ASSERT_EQ(dnnl_post_ops_append_binary_v2(
+                      ops.get(), dnnl_binary_add, nullptr, nullptr),
+            dnnl_invalid_arguments);
+    ASSERT_EQ(ops.len(), 0);
+
+    // Binary select needs the second descriptor as well.
+    memory::desc src1_md({1}, data_type::f32, {1});
+    ASSERT_EQ(dnnl_post_ops_append_binary_v2(
+                      ops.get(), dnnl_binary_select, src1_md.get(), nullptr),
+            dnnl_invalid_arguments);
+    ASSERT_EQ(ops.len(), 0);
+
+    // Other algorithms don't.
+    ASSERT_EQ(dnnl_post_ops_append_binary_v2(
+                      ops.get(), dnnl_binary_add, src1_md.get(), nullptr),
+            dnnl_success);
+    ASSERT_EQ(ops.len(), 1);
+}
+
 TEST_F(attr_test_t, TestPostOpsCheckLimit) {
     dnnl::post_ops ops_sum, ops_eltwise, ops_binary, ops_prelu;
 

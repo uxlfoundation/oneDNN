@@ -413,6 +413,31 @@ struct GEMMState : public CommonState {
 
     int internalSIMD() const { return simd32KMasks ? 32 : 16; }
 
+    RegisterTensor C_tensor(int buf = 0) const {
+        return buf < int(C_regs.size()) ? RegisterTensor(C_layout, C_regs[buf]) : RegisterTensor();
+    }
+    RegisterTensor Cr_tensor() const {
+        return RegisterTensor(Cr_layout, Cr_regs);
+    }
+    RegisterTensor sumTensor(bool isA, bool repack = false) const {
+        auto &layout = repack ? (isA ? Asr_layout : Bsr_layout) : (isA ? As_layout : Bs_layout);
+        auto &regs   = repack ? (isA ? Asr_regs   : Bsr_regs)   : (isA ? As_regs   : Bs_regs);
+        RegisterTensor t(layout, regs);
+        if (!isA) t.transpose();
+        return t;
+    }
+    GroupedTensor lateScaleTensor(bool isA, const GEMMProblem &problem) const {
+        if (!(isA ? lateScale2DA : lateScale2DB)) return GroupedTensor();
+        auto &layout = isA ? Ar_scaleLayout : Br_scaleLayout;
+        auto &regs   = isA ? Ar_scaleRegs   : Br_scaleRegs;
+        int groupR   = isA ? problem.aqGroupM : problem.bqGroupK;
+        int groupC   = isA ? problem.aqGroupK : problem.bqGroupN;
+        GroupedTensor t(layout, regs, groupR, groupC);
+        gemm_assert(!t.empty(), "Empty late scale tensor.");
+        if (!isA) t.transpose();
+        return t;
+    }
+
     ngen::GRF r0InfoGRF() const;
     void setTacc(Type T);
 

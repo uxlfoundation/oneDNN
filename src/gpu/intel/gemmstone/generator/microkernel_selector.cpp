@@ -294,6 +294,11 @@ GEMMSelector::GEMMSelector(const GEMMOptions &options_, HostPayload host_, HWInf
 
     /* Call kernel selector */
     entries = select(catalog, 1, &matchParams, evalParams, auxParams);
+    /* u2 without entries of its own: try the u4 ones */
+    if (entries.empty() && problemMatch.Ta_ext == Type::u2) {
+        matchParams.selector.precisions[0] = "f";
+        entries = select(catalog, 1, &matchParams, evalParams, auxParams);
+    }
     auto last_entry = std::remove_if(begin(entries), end(entries), [&](const kcatalog::Entry* e) {
         GEMMStrategy strategy(hw, stepping);
         strategy.unroll[LoopM] = e->driverInfo.unroll[LoopM];
@@ -598,8 +603,10 @@ static inline bool getStrategyByHeuristics(HW hw, GEMMStrategy &strategy, bool l
     bool block2DB = (hw >= HW::XeHPC) && systolic && (problem.B.alignment % min2DAlignmentB) == 0;
     bool useNewDP = (hw >= HW::XeHP);
 
-    // u3 is computed as u4, so size its loads as u4
-    Type Ta_load = problem.Ta_ext.is3() ? Type(Type::u4) : problem.Ta_ext;
+    // u3 is computed as u4, so size its loads as u4. So are u2 loads converted
+    // to floating point: twice the u4 k unroll runs out of registers.
+    bool u2ToFP = problem.Ta_ext.is2() && !problem.Ta.isInt8();
+    Type Ta_load = (problem.Ta_ext.is3() || u2ToFP) ? Type(Type::u4) : problem.Ta_ext;
 
     // f32 FMA loads global operands directly with prefetch instead of copying them to SLM.
     // k-contiguous A and mixed integer/f32 inputs run out of registers without the SLM copy.

@@ -178,6 +178,25 @@ TEST(test_ref_float8_conversions, f32_to_f8_e4m3) {
     });
 }
 
+TEST(test_ref_float8_conversions, e8m0_to_f32) {
+    using impl::float8_e8m0_t;
+    constexpr bool is_bitcast = true;
+    for (int i = 0; i < 256; ++i) {
+        SCOPED_TRACE(i);
+        const float8_e8m0_t scale(static_cast<uint8_t>(i), is_bitcast);
+        const float value = scale;
+        if (i == 0xff) {
+            EXPECT_TRUE(std::isnan(value));
+        } else if (i == 0) {
+            // The smallest E8M0 scale is 2^-127, a subnormal in f32.
+            EXPECT_EQ(0x00400000u, bit_cast<uint32_t>(value));
+        } else {
+            EXPECT_EQ(std::ldexp(1.f, i - 127), value);
+        }
+        EXPECT_EQ(i, float8_e8m0_t(value).raw_bits_);
+    }
+}
+
 #if DNNL_X64
 TEST(test_jit_float8_conversions, f8_e5m2_to_f32) {
     SKIP_IF(!impl::cpu::platform::has_data_type_support(

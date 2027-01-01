@@ -53,11 +53,13 @@ TEST(test_limits, f4_e2m1) {
 
 template <typename T>
 void test_conversions() {
-    impl::parallel_nd(0xff, [=](uint8_t u8) {
+    impl::parallel_nd(0x100, [=](uint8_t u8) {
         // Each uint8_t contains a pair of 4-bit numbers.
         // Convert T -> f32 and back again,
         // expecting bitwise identical values.
         impl::nibble2_t T_pair(u8);
+        ASSERT_EQ(u8 & 0xf, T_pair.get(0));
+        ASSERT_EQ(u8 >> 4, T_pair.get(1));
         float num1 = static_cast<T>(T_pair.get(0));
         float num2 = static_cast<T>(T_pair.get(1));
         // Check that the all numbers are in the range
@@ -67,17 +69,11 @@ void test_conversions() {
         ASSERT_TRUE(num1 >= T_lowest && num1 <= T_max);
         ASSERT_TRUE(num2 >= T_lowest && num2 <= T_max);
 
-        // Check that the numbers are extracted in the right order
-        if (u8 <= 0xf)
-            ASSERT_TRUE(num2 == 0);
-        else
-            // only case for num2 == -num2 is with fp types and signed 0.
-            ASSERT_TRUE(num2 != 0 || num2 == -num2);
+        // An incorrect nonzero value can still round back to code zero.
+        if (u8 <= 0xf) { ASSERT_EQ(0.f, num2); }
 
-        // The target value must be initialized
-        impl::nibble2_t new_T_pair(static_cast<T>(T_pair.get(0)).raw_bits_,
-                static_cast<T>(T_pair.get(1)).raw_bits_);
-        ASSERT_EQ(T_pair.get(), new_T_pair.get());
+        impl::nibble2_t new_T_pair(T(num1).raw_bits_, T(num2).raw_bits_);
+        ASSERT_EQ(u8, new_T_pair.get());
     });
 }
 
@@ -91,6 +87,20 @@ TEST(test_int4_conversion, uint4) {
 
 TEST(test_e2m1_conversion, f4_e2m1) {
     test_conversions<impl::float4_e2m1_t>();
+}
+
+TEST(test_e2m1_conversion, ties_to_even) {
+    using impl::float4_e2m1_t;
+    const struct {
+        float midpoint;
+        uint8_t expected;
+    } cases[] = {{0.25f, 0}, {0.75f, 2}, {1.25f, 2}, {1.75f, 4}, {2.5f, 4},
+            {3.5f, 6}, {5.f, 6}};
+    for (const auto &c : cases) {
+        SCOPED_TRACE(c.midpoint);
+        EXPECT_EQ(c.expected, float4_e2m1_t(c.midpoint).raw_bits_);
+        EXPECT_EQ(c.expected | 0x8, float4_e2m1_t(-c.midpoint).raw_bits_);
+    }
 }
 
 TEST(test_int3_conversion, uint3) {

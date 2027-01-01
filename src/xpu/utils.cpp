@@ -39,7 +39,8 @@ size_t device_uuid_hasher_t::operator()(const device_uuid_t &uuid) const {
 }
 #endif // DNNL_EXPERIMENTAL_SYCL_KERNEL_COMPILER
 
-void *find_symbol(const char *library_name, const char *symbol) {
+void *find_symbol(
+        const char *library_name, const char *symbol, bool warn_if_missing) {
 #if defined(_WIN32)
     HMODULE handle = LoadLibraryExA(
             library_name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -59,6 +60,7 @@ void *find_symbol(const char *library_name, const char *symbol) {
     void *symbol_address
             = reinterpret_cast<void *>(GetProcAddress(handle, symbol));
     if (!symbol_address) {
+        if (!warn_if_missing) return nullptr;
         LPSTR error_text = nullptr;
         FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM
                         | FORMAT_MESSAGE_ALLOCATE_BUFFER
@@ -87,6 +89,7 @@ void *find_symbol(const char *library_name, const char *symbol) {
     dlerror();
     void *symbol_address = dlsym(handle, symbol);
     if (!symbol_address) {
+        if (!warn_if_missing) return nullptr;
         VERROR(common, runtime,
                 "error while searching for a %s symbol address in %s library: "
                 "%s",

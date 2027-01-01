@@ -23,6 +23,7 @@
 #include "xpu/ze/context.hpp"
 #include "xpu/ze/utils.hpp"
 
+#include <atomic>
 #include <list>
 #include <mutex>
 
@@ -67,6 +68,23 @@ public:
 
     void reset_events();
 
+    void begin_exec() {
+        if (!can_reclaim_events()) return;
+        std::lock_guard<std::mutex> guard(list_mutex());
+        ++in_flight_ops_;
+    }
+
+    void end_exec() {
+        if (!can_reclaim_events()) return;
+        std::lock_guard<std::mutex> guard(list_mutex());
+        assert(in_flight_ops_ > 0);
+        --in_flight_ops_;
+    }
+
+    void mark_external_events() {
+        has_external_events_.store(true, std::memory_order_release);
+    }
+
     static constexpr uint32_t event_pool_count_ = 16 * 1024;
 
     ze_command_list_handle_t list() const { return list_; }
@@ -77,6 +95,11 @@ public:
             unsigned *flags, ze_command_list_handle_t list, bool profiling);
 
 private:
+    bool can_reclaim_events() const {
+        return (flags() & stream_flags::out_of_order) && !is_profiling_enabled()
+                && !use_verbose_profiler_;
+    }
+
     status_t add_event_pool();
 
     xpu::ze::wrapper_t<ze_command_list_handle_t> list_;
@@ -94,6 +117,10 @@ private:
     // needed in two different places, e.g. out-of-order queue and profiling
     // (if this mode will ever be supported).
     std::list<xpu::ze::wrapper_t<ze_event_handle_t>> events_;
+    // Guarded by `list_mutex_` when reclaiming in `wait()`.
+    size_t in_flight_ops_ = 0;
+    uint64_t event_epoch_ = 0;
+    std::atomic<bool> has_external_events_ {false};
 
     utils::thread_local_storage_t<context_t> ctx_;
 

@@ -111,7 +111,8 @@ struct runtime_version_t {
     }
 };
 
-void *find_symbol(const char *library_name, const char *symbol);
+void *find_symbol(const char *library_name, const char *symbol,
+        bool warn_if_missing = true);
 
 } // namespace xpu
 } // namespace impl

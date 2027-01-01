@@ -19,6 +19,17 @@
 
 #include "oneapi/dnnl/dnnl_ze.hpp"
 
+#ifdef DNNL_EXPERIMENTAL_PROFILING
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "windows.h"
+#elif defined(__linux__)
+#include <dlfcn.h>
+#endif
+#endif
+
 namespace dnnl {
 class ze_stream_test_c_t : public ::testing::Test {
 protected:
@@ -209,12 +220,9 @@ TEST_F(ze_stream_test_cpp_t, out_of_order_queue) {
                     {DNNL_ARG_DST, mem_dst}},
             {write_buffer_event0, write_buffer_event1});
 
-    // Note: Level Zero API doesn't allow to query if the command list was
-    // created as in-order or out-of-order. oneDNN assumes it's always in-order,
-    // thus, doesn't return any event, though for out-of-order it's expected.
-    // Once it starts, this condition should fail and be removed signalling
-    // about correct flow.
-    EXPECT_EQ(matmul_event, nullptr);
+    // Out-of-order interop lists (or loaders older than v1.32.0 where ordering
+    // cannot be queried) must be treated as out-of-order and return an event.
+    ASSERT_NE(matmul_event, nullptr);
 
     if (matmul_event) {
         // Check results.
@@ -235,7 +243,7 @@ TEST_F(ze_stream_test_cpp_t, out_of_order_queue) {
         TEST_ZE_CHECK(zeEventHostSynchronize(read_buffer_event, UINT64_MAX));
 
         for (int i = 0; i < size; i++) {
-            float exp_value = size;
+            float exp_value = dims[1];
             EXPECT_EQ(host_data_dst[i], exp_value);
         }
 
@@ -249,11 +257,61 @@ TEST_F(ze_stream_test_cpp_t, out_of_order_queue) {
 }
 
 #ifdef DNNL_EXPERIMENTAL_PROFILING
+namespace {
+void *load_ze_test_symbol(const char *name) {
+#if defined(_WIN32)
+    static HMODULE lib = [] {
+        HMODULE h = GetModuleHandleA("ze_loader.dll");
+        return h ? h
+                 : LoadLibraryExA("ze_loader.dll", nullptr,
+                           LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }();
+    return lib ? reinterpret_cast<void *>(GetProcAddress(lib, name)) : nullptr;
+#elif defined(__linux__)
+    static void *lib = dlopen("libze_loader.so.1", RTLD_NOW | RTLD_LOCAL);
+    return lib ? dlsym(lib, name) : nullptr;
+#else
+    (void)name;
+    return nullptr;
+#endif
+}
+
+bool can_query_immediate_in_order(ze_command_list_handle_t list) {
+    using ze_is_immediate_fn_t = ze_result_t(ZE_APICALL *)(
+            ze_command_list_handle_t, ze_bool_t *);
+    using ze_imm_get_flags_fn_t = ze_result_t(ZE_APICALL *)(
+            ze_command_list_handle_t, ze_command_queue_flags_t *);
+
+    static auto pfn_is_immediate = reinterpret_cast<ze_is_immediate_fn_t>(
+            load_ze_test_symbol("zeCommandListIsImmediate"));
+    static auto pfn_imm_get_flags = reinterpret_cast<ze_imm_get_flags_fn_t>(
+            load_ze_test_symbol("zeCommandListImmediateGetFlags"));
+
+    ze_bool_t is_immediate = false;
+    ze_command_queue_flags_t qflags = 0;
+    return pfn_is_immediate && pfn_imm_get_flags
+            && pfn_is_immediate(list, &is_immediate) == ZE_RESULT_SUCCESS
+            && is_immediate
+            && pfn_imm_get_flags(list, &qflags) == ZE_RESULT_SUCCESS
+            && (qflags & ZE_COMMAND_QUEUE_FLAG_IN_ORDER) != 0;
+}
+} // namespace
+
 TEST_F(ze_stream_test_cpp_t, TestProfilingAPIUserQueue) {
     SKIP_IF(!ze_dev, "Level Zero GPU devices not found.");
 
     ze_command_list_handle_t interop_ze_list
             = create_command_list(ze_ctx, ze_dev);
+
+    if (!can_query_immediate_in_order(interop_ze_list)) {
+        // On Level Zero loaders older than v1.32.0 (or drivers that do not
+        // support querying command list flags), interop streams fail closed to
+        // out-of-order and must reject kernel profiling.
+        ASSERT_ANY_THROW(auto stream = ze_interop::make_stream(
+                                 eng, interop_ze_list, /* profiling = */ true));
+        TEST_ZE_CHECK(zeCommandListDestroy(interop_ze_list));
+        return;
+    }
 
     memory::dims dims = {16, 16};
     memory::desc mem_d(dims, memory::data_type::f32, memory::format_tag::ab);
@@ -340,12 +398,10 @@ TEST_F(ze_stream_test_cpp_t, TestProfilingAPIOutOfOrderQueue) {
             = create_command_list(ze_ctx, ze_dev,
                     /* in_order = */ false);
 
-    // Create stream with a user provided queue.
-    // Note: Level Zero API doesn't allow to query if the command list was
-    // created as in-order or out-of-order. Thus, no ability to restrict this
-    // combination. Change when it becomes true.
-    ASSERT_NO_THROW(auto stream = ze_interop::make_stream(
-                            eng, interop_ze_list, /* profiling = */ true));
+    // Out-of-order interop lists (or unqueryable legacy loaders) do not
+    // support kernel profiling and must be rejected.
+    ASSERT_ANY_THROW(auto stream = ze_interop::make_stream(
+                             eng, interop_ze_list, /* profiling = */ true));
     // Create a stream with a library provided queue.
     ASSERT_ANY_THROW(
             auto stream = dnnl::stream(eng,
@@ -354,5 +410,90 @@ TEST_F(ze_stream_test_cpp_t, TestProfilingAPIOutOfOrderQueue) {
     TEST_ZE_CHECK(zeCommandListDestroy(interop_ze_list));
 }
 #endif
+
+TEST_F(ze_stream_test_cpp_t, MultiKernelOutOfOrderInterop) {
+    SKIP_IF(!ze_dev, "Level Zero GPU devices not found.");
+
+    ze_command_list_handle_t interop_ze_list
+            = create_command_list(ze_ctx, ze_dev,
+                    /* in_order = */ false);
+
+    memory::desc md({16, 64, 16, 16}, memory::data_type::f32,
+            memory::format_tag::nhwc);
+    batch_normalization_forward::primitive_desc pd(eng,
+            prop_kind::forward_training, md, md, 1e-5f,
+            normalization_flags::none);
+    batch_normalization_forward prim(pd);
+
+    const size_t nelem = 16u * 64u * 16u * 16u;
+    auto src = ze_interop::make_memory(md, eng);
+    auto dst_ooo = ze_interop::make_memory(md, eng);
+    auto dst_ref = ze_interop::make_memory(md, eng);
+    auto mean_ooo = ze_interop::make_memory(pd.mean_desc(), eng);
+    auto var_ooo = ze_interop::make_memory(pd.variance_desc(), eng);
+    auto mean_ref = ze_interop::make_memory(pd.mean_desc(), eng);
+    auto var_ref = ze_interop::make_memory(pd.variance_desc(), eng);
+
+    {
+        auto *p = static_cast<float *>(src.map_data());
+        for (size_t i = 0; i < nelem; ++i)
+            p[i] = float(int(i % 97) - 48) * 0.01f;
+        src.unmap_data(p);
+    }
+
+    stream ref_stream(eng);
+    prim.execute(ref_stream,
+            {{DNNL_ARG_SRC, src}, {DNNL_ARG_DST, dst_ref},
+                    {DNNL_ARG_MEAN, mean_ref},
+                    {DNNL_ARG_VARIANCE, var_ref}});
+    ref_stream.wait();
+
+    std::vector<float> ref_host(nelem);
+    {
+        auto *p = static_cast<const float *>(dst_ref.map_data());
+        std::copy(p, p + nelem, ref_host.begin());
+        dst_ref.unmap_data(const_cast<float *>(p));
+    }
+
+    {
+        auto ooo_stream = ze_interop::make_stream(eng, interop_ze_list);
+        ze_event_pool_desc_t epd {};
+        epd.stype = ZE_STRUCTURE_TYPE_EVENT_POOL_DESC;
+        epd.flags = ZE_EVENT_POOL_FLAG_HOST_VISIBLE;
+        epd.count = 1;
+        ze_event_pool_handle_t ep = nullptr;
+        TEST_ZE_CHECK(zeEventPoolCreate(ze_ctx, &epd, 0, nullptr, &ep));
+        ze_event_desc_t ed {};
+        ed.stype = ZE_STRUCTURE_TYPE_EVENT_DESC;
+        ed.index = 0;
+        ed.signal = ZE_EVENT_SCOPE_FLAG_HOST;
+        ed.wait = ZE_EVENT_SCOPE_FLAG_HOST;
+        ze_event_handle_t copy_ev = nullptr;
+        TEST_ZE_CHECK(zeEventCreate(ep, &ed, &copy_ev));
+
+        std::vector<float> ooo_host(nelem, -999.0f);
+        for (int it = 0; it < 16; ++it) {
+            TEST_ZE_CHECK(zeEventHostReset(copy_ev));
+            ze_event_handle_t done = ze_interop::execute(prim, ooo_stream,
+                    {{DNNL_ARG_SRC, src}, {DNNL_ARG_DST, dst_ooo},
+                            {DNNL_ARG_MEAN, mean_ooo},
+                            {DNNL_ARG_VARIANCE, var_ooo}});
+            ASSERT_NE(done, nullptr);
+            TEST_ZE_CHECK(zeCommandListAppendMemoryCopy(interop_ze_list,
+                    ooo_host.data(), dst_ooo.get_data_handle(),
+                    nelem * sizeof(float), copy_ev, 1, &done));
+            TEST_ZE_CHECK(zeEventHostSynchronize(copy_ev, UINT64_MAX));
+            for (size_t i = 0; i < nelem; ++i) {
+                ASSERT_EQ(ooo_host[i], ref_host[i])
+                        << "it=" << it << " i=" << i;
+            }
+        }
+
+        TEST_ZE_CHECK(zeEventDestroy(copy_ev));
+        TEST_ZE_CHECK(zeEventPoolDestroy(ep));
+    }
+
+    TEST_ZE_CHECK(zeCommandListDestroy(interop_ze_list));
+}
 
 } // namespace dnnl

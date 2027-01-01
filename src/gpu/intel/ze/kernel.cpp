@@ -201,7 +201,8 @@ status_t kernel_t::parallel_for(impl::stream_t &stream,
                 ze_deps.data()));
     }
 
-    if (out_event) xpu::ze::event_t::from(out_dep).append(out_event);
+    if (out_event)
+        xpu::ze::event_t::from(out_dep) = xpu::ze::event_t(out_event);
 
     // Event registration for profilers - carried out separately for each
     // profiler

@@ -119,8 +119,8 @@ ze_result_t ze_initialize();
 #endif
 
 template <typename F>
-F find_ze_symbol(const char *symbol) {
-    return (F)xpu::find_symbol(ZE_LIB_NAME, symbol);
+F find_ze_symbol(const char *symbol, bool warn_if_missing = true) {
+    return (F)xpu::find_symbol(ZE_LIB_NAME, symbol, warn_if_missing);
 }
 #undef ZE_LIB_NAME
 

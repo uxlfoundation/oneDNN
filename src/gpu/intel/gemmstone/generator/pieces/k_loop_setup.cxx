@@ -441,7 +441,8 @@ bool Generator<hw>::kLoopSetup(const GEMMProblem &problem, const GEMMStrategy &s
                 auto &L = isA ? state.A_layout : state.B_layout;
                 bool kLeading = (isColMajor(X.layout) != isA);
                 int lateGran = std::max<int>(minOPCount, kLeading ? 1 : L.crosspack());
-                // BDPAS: one step spans whole groups (K % 64 == 0 gate in pd.cpp).
+                // BDPAS: one step spans whole groups, or a partial tail (K % groupK == 0 is
+                // enforced in pd.cpp; K need not be a multiple of ksys).
                 bool ok = groupK % lateGran == 0 || (state.useBDPAS && lateGran % groupK == 0);
                 if (!ok)
                     stub("Late quantization remainder spanning multiple groups is not supported");
@@ -486,6 +487,12 @@ bool Generator<hw>::kLoopSetup(const GEMMProblem &problem, const GEMMStrategy &s
     if (!repackB && repackBRem) {
         state.Br_layout = RegisterLayout(hw, Tb, kb_repackRem, unrollN, state.B_layout.colMajor(), crosspackB, tileK_B, tileN_B);
         state.Br_regs = state.ra.allocRange(state.Br_layout.regs(), getHint(HintType::B0, strategy));
+    }
+
+    // BDPAS k tail: unloaded scale slots must not hold NaN (0xFF); 0x00 is finite.
+    if (state.useBDPAS && minOPCount > 1) {
+        if (!state.Ar_scaleRegs.empty()) zeroMatrix(state.Ar_scaleRegs, strategy);
+        if (!state.Br_scaleRegs.empty()) zeroMatrix(state.Br_scaleRegs, strategy);
     }
 
     state.remActiveA = state.remActiveB = state.remActiveSLM = false;

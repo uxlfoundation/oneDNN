@@ -15,6 +15,8 @@
 *******************************************************************************/
 
 #include <algorithm>
+#include <sstream>
+#include <string>
 #include <vector>
 
 #include "gtest/gtest.h"
@@ -77,4 +79,46 @@ TEST(test_fake_pass, FakeSingleOpReplacement) {
                                    ->get_fused_op();
         ASSERT_EQ(replaced_op->get_kind(), akind);
     }
+}
+
+TEST(test_fake_pass, PassConfigWithUnknownPassName) {
+    using namespace dnnl::impl::graph;
+    using namespace dnnl::impl::graph::op_kind;
+
+    auto &fake_backend_ptr = fake_impl::fake_backend_t::get_singleton();
+    auto fake_pm = pass::pass_manager_t(fake_backend_ptr.get_pass_registry());
+
+    // A pass configuration is dumped so that it can be edited and fed back, so
+    // it may name a pass the registry does not hold.
+    std::stringstream dumped;
+    fake_pm.print_passes(&dumped);
+    std::string config = dumped.str();
+    const std::string registered = "wildcard_match_pass";
+    const size_t pos = config.find(registered);
+    ASSERT_NE(pos, std::string::npos);
+    config.replace(pos, registered.size(), "unknown_pass");
+
+    graph_t agraph;
+    ASSERT_EQ(agraph.create_op(Wildcard)->get_kind(), Wildcard);
+
+    std::stringstream edited(config);
+    ASSERT_EQ(fake_pm.run_passes(agraph, &edited), status::success);
+    ASSERT_TRUE(agraph.get_partitions().empty());
+}
+
+TEST(test_fake_pass, PassConfigWithRegisteredPassName) {
+    using namespace dnnl::impl::graph;
+    using namespace dnnl::impl::graph::op_kind;
+
+    auto &fake_backend_ptr = fake_impl::fake_backend_t::get_singleton();
+    auto fake_pm = pass::pass_manager_t(fake_backend_ptr.get_pass_registry());
+
+    std::stringstream dumped;
+    fake_pm.print_passes(&dumped);
+
+    graph_t agraph;
+    ASSERT_EQ(agraph.create_op(Wildcard)->get_kind(), Wildcard);
+
+    ASSERT_EQ(fake_pm.run_passes(agraph, &dumped), status::success);
+    ASSERT_EQ(agraph.get_partitions().size(), 1U);
 }

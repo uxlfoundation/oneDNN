@@ -55,7 +55,9 @@ static status_t init_conf_common(conf_t &conf, offsets_t &off, const pd_t *pd,
     conf.iw = pd->IW();
 
     const auto &src_dims = src_d.padded_dims();
-    conf.ic_total = utils::array_product(&src_dims[1], conf.ndims - 1);
+    conf.ic_total = ipd.prop_kind == prop_kind::backward_weights
+            ? pd->IC_total()
+            : utils::array_product(&src_dims[1], conf.ndims - 1);
 
     conf.oc = pd->OC();
 
@@ -91,10 +93,13 @@ static status_t init_conf_common(conf_t &conf, offsets_t &off, const pd_t *pd,
                                      : data_type::f32;
         conf.dispatch = intel_engine->create_dispatch(wei_d.md_);
         conf.dispatch.define_dim("OC", 0, conf.oc);
-        conf.dispatch.define_dim("IC", 1, conf.ic);
-        conf.dispatch.define_dim("KD", nstl::max(1, ndims - 3), conf.kd);
-        conf.dispatch.define_dim("KH", nstl::max(1, ndims - 2), conf.kh);
-        conf.dispatch.define_dim("KW", nstl::max(1, ndims - 1), conf.kw);
+        // Empty weights still need one work-item per output channel for bias.
+        if (!conf.with_bias || conf.ic_total != 0) {
+            conf.dispatch.define_dim("IC", 1, conf.ic);
+            conf.dispatch.define_dim("KD", nstl::max(1, ndims - 3), conf.kd);
+            conf.dispatch.define_dim("KH", nstl::max(1, ndims - 2), conf.kh);
+            conf.dispatch.define_dim("KW", nstl::max(1, ndims - 1), conf.kw);
+        }
         conf.dispatch.generate();
     } else {
         conf.with_bias = false;
@@ -148,6 +153,17 @@ static status_t init_kernel_ctx_common(compute::kernel_ctx_t &kernel_ctx,
     def_offsets(off.src_off, kernel_ctx, "SRC", conf.src_ndims);
     def_offsets(off.wei_off, kernel_ctx, "WEI", conf.wei_ndims);
     def_offsets(off.dst_off, kernel_ctx, "DST", conf.dst_ndims);
+    if (conf.is_backward_data)
+        kernel_ctx.define_int("IP_SRC_OFFSET0", pd.invariant_src_md()->offset0);
+    def_memory_desc_info(kernel_ctx,
+            memory_desc_info_t::create(
+                    memory_desc_wrapper(pd.invariant_dst_md())),
+            "IP_DST");
+    if (conf.with_bias)
+        def_memory_desc_info(kernel_ctx,
+                memory_desc_info_t::create(
+                        memory_desc_wrapper(pd.invariant_bia_md())),
+                "IP_BIA");
 
     if (conf.src_dt == data_type::f16)
         kernel_ctx.set_data_type(data_type::f16);
@@ -178,13 +194,6 @@ status_t ref_fwd_t::pd_t::init_kernel_ctx(
     kernel_ctx.register_buffer_size(*weights_md(0));
     kernel_ctx.register_buffer_size(*weights_md(1));
 
-    def_memory_desc_info(kernel_ctx,
-            memory_desc_info_t::create(memory_desc_wrapper(dst_md())),
-            "IP_DST");
-    if (with_bias())
-        def_memory_desc_info(kernel_ctx,
-                memory_desc_info_t::create(memory_desc_wrapper(weights_md(1))),
-                "IP_BIA");
     return init_kernel_ctx_common(kernel_ctx, conf, off, *this);
 }
 

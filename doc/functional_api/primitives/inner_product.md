@@ -45,6 +45,10 @@ The backward propagation computes \diffsrc based on \diffdst and
 The weights update computes \diffweights and \diffbias based on
 \diffdst and \src.
 
+If \f$OC = 0\f$, backward propagation sets every element of \diffsrc to
+zero. If the flattened \f$IC = 0\f$, \diffweights is empty, but each
+requested \diffbias element is still the sum of \diffdst over the minibatch.
+
 @note The *optimized* memory formats \src and \weights might be
 different on forward propagation, backward propagation, and weights
 update.

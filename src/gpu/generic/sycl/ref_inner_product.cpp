@@ -198,11 +198,9 @@ status_t ref_inner_product_fwd_t::pd_t::init(const impl::engine_t *engine) {
             impl::is_dense_format_kind({src_md(), weights_md(), dst_md()}),
             VERBOSE_UNSUPPORTED_SPARSE_CFG);
 
-    // if anything contains a zero dimension, return success as this will be converted
-    // to a no-op
-
-    if (src_wrapper.has_zero_dim() || wei_wrapper.has_zero_dim()
-            || dst_wrapper.has_zero_dim()) {
+    VDISPATCH_INNER_PRODUCT(
+            !wei_wrapper.has_zero_dim(), VERBOSE_EMPTY_TENSOR, "weights");
+    if (src_wrapper.has_zero_dim() || dst_wrapper.has_zero_dim()) {
         has_zero_dim = true;
         return status::success;
     }
@@ -352,8 +350,9 @@ status_t ref_inner_product_bwd_data_t::pd_t::init(
                                     weights_md(), diff_dst_md()}),
             VERBOSE_UNSUPPORTED_SPARSE_CFG);
 
-    if (src_wrapper.has_zero_dim() || wei_wrapper.has_zero_dim()
-            || dst_wrapper.has_zero_dim()) {
+    VDISPATCH_INNER_PRODUCT(
+            !wei_wrapper.has_zero_dim(), VERBOSE_EMPTY_TENSOR, "weights");
+    if (src_wrapper.has_zero_dim() || dst_wrapper.has_zero_dim()) {
         has_zero_dim = true;
         return status::success;
     }
@@ -462,8 +461,9 @@ status_t ref_inner_product_bwd_weights_t::pd_t::init(
     auto dst_wrapper = memory_desc_wrapper(arg_md(DNNL_ARG_DIFF_WEIGHTS));
     auto wei_wrapper = memory_desc_wrapper(arg_md(DNNL_ARG_SRC));
 
-    if (src_wrapper.has_zero_dim() || wei_wrapper.has_zero_dim()
-            || dst_wrapper.has_zero_dim()) {
+    VDISPATCH_INNER_PRODUCT(
+            !dst_wrapper.has_zero_dim(), VERBOSE_EMPTY_TENSOR, "diff_weights");
+    if (src_wrapper.has_zero_dim() || wei_wrapper.has_zero_dim()) {
         has_zero_dim = true;
         return status::success;
     }

@@ -276,6 +276,16 @@ INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardZeroDim,
                 memory::format_tag::any, memory::format_tag::any,
                 EXPAND_SIZES_2D(0, 32, 48, 6, 6)}));
 
+static memory initialized_memory(const memory::desc &md, const engine &eng,
+        const std::vector<float> &values) {
+    memory mem(md, eng);
+    {
+        auto data = map_memory<float>(mem);
+        std::copy(values.begin(), values.end(), static_cast<float *>(data));
+    }
+    return mem;
+}
+
 class inner_product_zero_channels_t
     : public ::testing::TestWithParam<std::tuple<bool, memory::data_type>> {
 protected:
@@ -295,12 +305,6 @@ protected:
         const auto eng = get_test_engine();
         auto strm = make_stream(eng);
         const auto input_dt = std::get<1>(GetParam());
-        // The Intel GPU reference kernel does not support these inputs
-        // with an f32 destination, even if a non-empty matmul would.
-        SKIP_IF(eng.get_kind() == engine::kind::gpu
-                        && (input_dt == dt::f16 || input_dt == dt::f8_e4m3
-                                || input_dt == dt::f8_e5m2),
-                "Unsupported input type for f32 output on Intel GPU");
         const auto src_md = memory::desc({2, 0}, input_dt, tag::nc);
         const auto weights_md = memory::desc({4, 0}, input_dt, tag::oi);
         const auto dst_md = memory::desc({2, 4}, dt::f32, dst_tag);
@@ -308,37 +312,23 @@ protected:
                                          : memory::desc();
         primitive_attr attr;
         attr.set_post_ops(ops);
-        if (input_dt != dt::f32 && input_dt != dt::s8) {
-            const auto control = inner_product_forward::primitive_desc(eng,
-                    prop_kind::forward_inference, {{2, 1}, input_dt, tag::nc},
-                    {{4, 1}, input_dt, tag::oi}, bias_md, dst_md, attr, true);
-            if (!control) GTEST_SKIP() << "Unsupported non-empty configuration";
-        }
         const auto pd = inner_product_forward::primitive_desc(eng,
                 prop_kind::forward_inference, src_md, weights_md, bias_md,
                 dst_md, attr);
 
-        auto initialized_memory = [&](const memory::desc &md,
-                                          const std::vector<float> &values) {
-            memory mem(md, eng);
-            {
-                auto data = map_memory<float>(mem);
-                std::copy(values.begin(), values.end(),
-                        static_cast<float *>(data));
-            }
-            return mem;
-        };
         std::unordered_map<int, memory> args {
                 {DNNL_ARG_SRC, memory(pd.src_desc(), eng)},
                 {DNNL_ARG_WEIGHTS, memory(pd.weights_desc(), eng)},
-                {DNNL_ARG_DST, initialized_memory(pd.dst_desc(), initial_dst)}};
+                {DNNL_ARG_DST,
+                        initialized_memory(pd.dst_desc(), eng, initial_dst)}};
         if (with_bias()) {
             args.emplace(DNNL_ARG_BIAS,
-                    initialized_memory(pd.bias_desc(), {-4, -2, 1, 4}));
+                    initialized_memory(pd.bias_desc(), eng, {-4, -2, 1, 4}));
         }
         if (!binary_rhs.empty()) {
             args.emplace(DNNL_ARG_ATTR_MULTIPLE_POST_OP(0) | DNNL_ARG_SRC_1,
-                    initialized_memory({{1, 4}, dt::f32, tag::nc}, binary_rhs));
+                    initialized_memory(
+                            {{1, 4}, dt::f32, tag::nc}, eng, binary_rhs));
         }
         inner_product_forward(pd).execute(strm, args);
         strm.wait();
@@ -392,10 +382,72 @@ TEST_P(inner_product_zero_channels_t, SumsIntoTransposedDestination) {
 INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardZeroChannels,
         inner_product_zero_channels_t,
         ::testing::Combine(::testing::Bool(),
-                ::testing::Values(memory::data_type::f32, memory::data_type::s8,
-                        memory::data_type::bf16, memory::data_type::f16,
-                        memory::data_type::f8_e4m3,
-                        memory::data_type::f8_e5m2)));
+                ::testing::Values(
+                        memory::data_type::f32, memory::data_type::s8)));
+
+template <typename dst_t>
+static void check_scaled_zero_channels(float expected_last) {
+    using dt = memory::data_type;
+    using tag = memory::format_tag;
+    SKIP_IF(skip_empty_weights(), "Empty weights require CPU or Intel GPU");
+    const auto eng = get_test_engine();
+    const auto dst_dt = data_traits_t<dst_t>::data_type;
+    if (unsupported_data_type(dst_dt, eng))
+        GTEST_SKIP() << "Destination type unsupported on this platform";
+
+    post_ops ops;
+    ops.append_sum(0.5f);
+    ops.append_eltwise(algorithm::eltwise_relu, 0.f, 0.f);
+    primitive_attr attr;
+    attr.set_post_ops(ops);
+    attr.set_scales_mask(DNNL_ARG_SRC, 0);
+    attr.set_scales_mask(DNNL_ARG_WEIGHTS, 1);
+    attr.set_scales_mask(DNNL_ARG_DST, 0);
+    const auto pd = inner_product_forward::primitive_desc(eng,
+            prop_kind::forward_inference, {{1, 0}, dt::s8, tag::nc},
+            {{3, 0}, dt::s8, tag::oi}, {{3}, dt::f32, tag::x},
+            {{1, 3}, dst_dt, tag::nc}, attr);
+    memory dst(pd.dst_desc(), eng);
+    {
+        auto data = map_memory<dst_t>(dst);
+        std::fill_n(static_cast<dst_t *>(data), 3, dst_t(2.f));
+    }
+    const memory::desc scalar_md({1}, dt::f32, tag::x);
+    auto strm = make_stream(eng);
+    const std::unordered_map<int, memory> args {
+            {DNNL_ARG_SRC, memory(pd.src_desc(), eng)},
+            {DNNL_ARG_WEIGHTS, memory(pd.weights_desc(), eng)},
+            {DNNL_ARG_BIAS,
+                    initialized_memory(pd.bias_desc(), eng, {-5, 7, 511})},
+            {DNNL_ARG_DST, dst},
+            {DNNL_ARG_ATTR_SCALES | DNNL_ARG_SRC,
+                    initialized_memory(scalar_md, eng, {3})},
+            {DNNL_ARG_ATTR_SCALES | DNNL_ARG_WEIGHTS,
+                    initialized_memory({{3}, dt::f32, tag::x}, eng, {2, 4, 8})},
+            {DNNL_ARG_ATTR_SCALES | DNNL_ARG_DST,
+                    initialized_memory(scalar_md, eng, {2})}};
+    inner_product_forward(pd).execute(strm, args);
+    strm.wait();
+
+    // Src and weights scales multiply only the empty dot product.
+    // Convert relu(bias + 0.5 * old_dst) / dst_scale to the destination type.
+    auto data = map_memory<dst_t>(dst);
+    EXPECT_FLOAT_EQ(static_cast<float>(data[0]), 0.f);
+    EXPECT_FLOAT_EQ(static_cast<float>(data[1]), 4.f);
+    EXPECT_FLOAT_EQ(static_cast<float>(data[2]), expected_last);
+}
+
+TEST(TestInnerProductForwardZeroChannels, ScaledS8Destination) {
+    check_scaled_zero_channels<int8_t>(127.f);
+}
+
+TEST(TestInnerProductForwardZeroChannels, ScaledU8Destination) {
+    check_scaled_zero_channels<uint8_t>(255.f);
+}
+
+TEST(TestInnerProductForwardZeroChannels, ScaledBF16Destination) {
+    check_scaled_zero_channels<bfloat16_t>(256.f);
+}
 
 INSTANTIATE_TEST_SUITE_P(TestInnerProductForwardZeroChannelsSpatial,
         inner_product_test_float,

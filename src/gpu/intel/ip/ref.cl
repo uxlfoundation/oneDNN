@@ -18,6 +18,9 @@
 #include "gpu/intel/include/post_ops.h"
 #include "gpu/intel/include/types.h"
 
+#define IP_DST_OFF(mb, oc) (IP_DST_OFFSET0 + OFF_MD(IP_DST, mb, oc, 0, 0, 0, 0))
+#define IP_BIA_OFF(oc) (IP_BIA_OFFSET0 + OFF_MD(IP_BIA, oc, 0, 0, 0, 0, 0))
+
 #if IS_FWD == 1
 
 KERNEL_ATTR
@@ -40,7 +43,7 @@ __kernel void ref_inner_product_fwd(__global SRC_DATA_T *src,
                     const off_t src_off = SRC_OFF(mb, ic, kd, kh, kw);
                     const off_t wei_off = WEI_OFF(0, oc, ic, kd, kh, kw);
 #else
-    for (off_t ic = 0; ic < (IC == 0 ? 0 : IC_TOTAL); ++ic) {
+    for (off_t ic = 0; ic < IC_TOTAL; ++ic) {
         const off_t src_off = SRC_OFF(mb, ic, 0, 0, 0);
         const off_t wei_off = WEI_OFF(0, oc, ic, 0, 0, 0);
 #endif
@@ -59,11 +62,10 @@ __kernel void ref_inner_product_fwd(__global SRC_DATA_T *src,
 #endif
 
 #if WITH_BIAS
-    const off_t bias_off = IP_BIA_OFFSET0 + OFF_MD(IP_BIA, oc, 0, 0, 0, 0, 0);
-    tmp += BIA_TO_REF(bias[bias_off]);
+    tmp += BIA_TO_REF(bias[IP_BIA_OFF(oc)]);
 #endif
 
-    const off_t dst_off = IP_DST_OFFSET0 + OFF_MD(IP_DST, mb, oc, 0, 0, 0, 0);
+    const off_t dst_off = IP_DST_OFF(mb, oc);
     float dest_data;
 #if WITH_SUM
     dest_data = DST_TO_REF(dst[dst_off]);
@@ -84,6 +86,7 @@ KERNEL_ATTR
 __kernel void ref_inner_product_bwd_data(__global SRC_DATA_T *diff_src,
         __global WEI_DATA_T *wei, __global DST_DATA_T *diff_dst) {
 
+#if IC > 0
     const off_t mb = GWS_GET_MB_IC() / IC;
     const off_t ic = GWS_GET_MB_IC() % IC;
     const off_t kd = GWS_GET_KD();
@@ -92,12 +95,13 @@ __kernel void ref_inner_product_bwd_data(__global SRC_DATA_T *diff_src,
 
     float ds = 0.0f;
     for (off_t oc = 0; oc < OC; ++oc) {
-        const off_t diff_dst_off = DST_OFF(mb, oc, 0, 0, 0);
+        const off_t diff_dst_off = IP_DST_OFF(mb, oc);
         const off_t wei_off = WEI_OFF(0, oc, ic, kd, kh, kw);
         ds += DST_TO_REF(diff_dst[diff_dst_off]) * WEI_TO_REF(wei[wei_off]);
     }
-    const off_t diff_src_off = SRC_OFF(mb, ic, kd, kh, kw);
+    const off_t diff_src_off = IP_SRC_OFFSET0 + SRC_OFF(mb, ic, kd, kh, kw);
     diff_src[diff_src_off] = REF_TO_SRC(ds);
+#endif
 }
 #endif
 
@@ -108,6 +112,7 @@ __kernel void ref_inner_product_bwd_weights(__global SRC_DATA_T *src,
         __global DST_DATA_T *diff_dst) {
 
     const off_t oc = GWS_GET_OC();
+#if IC_TOTAL > 0
     const off_t ic = GWS_GET_IC();
     const off_t kd = GWS_GET_KD();
     const off_t kh = GWS_GET_KH();
@@ -115,21 +120,22 @@ __kernel void ref_inner_product_bwd_weights(__global SRC_DATA_T *src,
 
     float ds = 0.0f;
     for (off_t mb = 0; mb < MB; ++mb) {
-        const off_t diff_dst_off = DST_OFF(mb, oc, 0, 0, 0);
+        const off_t diff_dst_off = IP_DST_OFF(mb, oc);
         const off_t src_off = SRC_OFF(mb, ic, kd, kh, kw);
         ds += DST_TO_REF(diff_dst[diff_dst_off]) * SRC_TO_REF(src[src_off]);
     }
     const off_t diff_wei_off = WEI_OFF(0, oc, ic, kd, kh, kw);
     diff_wei[diff_wei_off] = REF_TO_WEI(ds);
+
+    if (ic != 0 || kd != 0 || kh != 0 || kw != 0) return;
+#endif
 #if WITH_BIAS == 1
-    if (ic == 0) {
-        float db = 0.0f;
-        for (off_t mb = 0; mb < MB; ++mb) {
-            const off_t diff_dst_off = DST_OFF(mb, oc, 0, 0, 0);
-            db += DST_TO_REF(diff_dst[diff_dst_off]);
-        }
-        diff_bias[oc] = REF_TO_BIA(db);
+    float db = 0.0f;
+    for (off_t mb = 0; mb < MB; ++mb) {
+        const off_t diff_dst_off = IP_DST_OFF(mb, oc);
+        db += DST_TO_REF(diff_dst[diff_dst_off]);
     }
+    diff_bias[IP_BIA_OFF(oc)] = REF_TO_BIA(db);
 #endif
 }
 #endif

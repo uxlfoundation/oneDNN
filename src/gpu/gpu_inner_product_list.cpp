@@ -44,15 +44,6 @@ namespace {
 using namespace dnnl::impl::prop_kind;
 
 // clang-format off
-// Only the Intel reference implementation applies bias and post-ops
-// when the reduction is empty. Other backends must not silently skip dst.
-constexpr impl_list_item_t empty_weights_fwd_list[] = {
-#if BUILD_PRIMITIVE_ALL || BUILD_INNER_PRODUCT
-        GPU_INSTANCE_INTEL_REF(intel::ip::ref_fwd_t)
-#endif
-        nullptr,
-};
-
 const std::map<pk_impl_key_t, std::vector<impl_list_item_t>>
         impl_list_map REG_IP_P({
     {{forward}, {
@@ -88,11 +79,16 @@ const impl_list_item_t *get_inner_product_impl_list(
         const inner_product_desc_t *desc) {
     static const impl_list_item_t empty_list[] = {nullptr};
 
+#if DNNL_GPU_VENDOR != DNNL_VENDOR_INTEL
+    // Other backends treat empty weights as a no-op even for non-empty outputs.
+    const auto &weights_md = desc->prop_kind == backward_weights
+            ? desc->diff_weights_desc
+            : desc->weights_desc;
+    if (memory_desc_wrapper(weights_md).has_zero_dim()) return empty_list;
+#endif
+
     const bool is_fwd = utils::one_of(
             desc->prop_kind, forward_training, forward_inference);
-    if (is_fwd && memory_desc_wrapper(desc->weights_desc).has_zero_dim())
-        return empty_weights_fwd_list;
-
     prop_kind_t prop_kind = is_fwd ? forward : backward;
 
     const auto impl_list_it = impl_list_map.find({prop_kind});

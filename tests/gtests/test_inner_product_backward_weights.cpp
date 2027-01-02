@@ -209,6 +209,12 @@ protected:
                 diff_wei_dims.push_back(ipd.kw);
             }
         }
+        SKIP_IF(get_test_engine_kind() == engine::kind::gpu
+                        && DNNL_GPU_VENDOR != DNNL_VENDOR_INTEL
+                        && std::find(diff_wei_dims.begin(), diff_wei_dims.end(),
+                                   0)
+                                != diff_wei_dims.end(),
+                "Empty weights require CPU or Intel GPU");
         auto ip_src_desc = create_md(src_dims, data_type, p.src_format);
         auto ip_diff_weights_desc
                 = create_md(diff_wei_dims, data_type, p.diff_weights_format);
@@ -253,6 +259,10 @@ protected:
                 ip_src.get_desc().get_size() / sizeof(data_t), ip_src);
         fill_data<data_t>(ip_diff_dst.get_desc().get_size() / sizeof(data_t),
                 ip_diff_dst);
+        // Empty diff_weights must not skip the bias reduction over MB.
+        if (with_bias && ipd.oc > 0
+                && ip_diff_weights.get_desc().get_size() == 0)
+            fill_data<data_t>(ipd.oc, ip_diff_bias);
 
         check_zero_tail<data_t>(1, ip_src);
         check_zero_tail<data_t>(1, ip_diff_dst);
@@ -316,18 +326,31 @@ TEST_P(inner_product_test_float, TestsInnerProduct) {}
 
 INSTANTIATE_TEST_SUITE_P(TestInnerProductBackwardWeightsZeroDim,
         inner_product_test_float,
-        ::testing::Values(inprod_test_params_float {memory::format_tag::any,
-                memory::format_tag::any, memory::format_tag::any,
-                memory::format_tag::any, EXPAND_SIZES_2D(0, 32, 48, 6, 6)}));
-
-INSTANTIATE_TEST_SUITE_P(TestInnerProductBackwardWeightsEF,
-        inner_product_test_float,
         ::testing::Values(
                 inprod_test_params_float {memory::format_tag::any,
                         memory::format_tag::any, memory::format_tag::any,
                         memory::format_tag::any,
-                        EXPAND_SIZES_2D(2, 0, 48, 6, 6), true,
-                        dnnl_invalid_arguments},
+                        EXPAND_SIZES_2D(0, 32, 48, 6, 6)},
+                inprod_test_params_float {memory::format_tag::any,
+                        memory::format_tag::any, memory::format_tag::any,
+                        memory::format_tag::any,
+                        EXPAND_SIZES_2D(2, 0, 48, 6, 6)},
+                inprod_test_params_float {memory::format_tag::any,
+                        memory::format_tag::any, memory::format_tag::undef,
+                        memory::format_tag::any,
+                        EXPAND_SIZES_2D(2, 0, 48, 6, 6)},
+                inprod_test_params_float {memory::format_tag::any,
+                        memory::format_tag::any, memory::format_tag::any,
+                        memory::format_tag::any,
+                        EXPAND_SIZES_2D(2, 32, 0, 6, 6)},
+                inprod_test_params_float {memory::format_tag::any,
+                        memory::format_tag::any, memory::format_tag::any,
+                        memory::format_tag::any,
+                        EXPAND_SIZES_2D(2, 8, 4, 3, 0)}));
+
+INSTANTIATE_TEST_SUITE_P(TestInnerProductBackwardWeightsEF,
+        inner_product_test_float,
+        ::testing::Values(
                 inprod_test_params_float {memory::format_tag::any,
                         memory::format_tag::any, memory::format_tag::any,
                         memory::format_tag::any,

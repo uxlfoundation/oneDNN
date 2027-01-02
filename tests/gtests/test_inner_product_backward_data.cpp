@@ -101,6 +101,10 @@ class inner_product_test_bwd_data_t
 protected:
     void SetUp() override {
         auto p = ::testing::TestWithParam<inprod_test_params_t>::GetParam();
+        SKIP_IF((p.test_ipd.ic == 0 || p.test_ipd.oc == 0)
+                        && get_test_engine_kind() == engine::kind::gpu
+                        && DNNL_GPU_VENDOR != DNNL_VENDOR_INTEL,
+                "Empty weights require CPU or Intel GPU");
         SKIP_IF_CUDA(!cuda_generic_check_format_tags(p.diff_src_format,
                              p.weights_format, p.diff_dst_format),
                 "Unsupported format tag");
@@ -204,6 +208,11 @@ protected:
                 ip_diff_dst);
         fill_data<data_t>(
                 ip_weights.get_desc().get_size() / sizeof(data_t), ip_weights);
+        // An empty reduction must overwrite every non-empty diff_src element.
+        if (ipd.oc == 0)
+            fill_data<data_t>(
+                    ip_diff_src.get_desc().get_size() / sizeof(data_t),
+                    ip_diff_src);
 
         check_zero_tail<data_t>(1, ip_diff_dst);
         check_zero_tail<data_t>(1, ip_weights);
@@ -256,17 +265,20 @@ TEST_P(inner_product_test_float, TestsInnerProduct) {}
 
 INSTANTIATE_TEST_SUITE_P(TestInnerProductBackwardZeroDim,
         inner_product_test_float,
-        ::testing::Values(inprod_test_params_float {memory::format_tag::any,
-                memory::format_tag::any, memory::format_tag::any,
-                EXPAND_SIZES_2D(0, 32, 48, 6, 6)}));
+        ::testing::Values(
+                inprod_test_params_float {memory::format_tag::any,
+                        memory::format_tag::any, memory::format_tag::any,
+                        EXPAND_SIZES_2D(0, 32, 48, 6, 6)},
+                inprod_test_params_float {memory::format_tag::any,
+                        memory::format_tag::any, memory::format_tag::any,
+                        EXPAND_SIZES_2D(2, 0, 48, 6, 6)},
+                inprod_test_params_float {memory::format_tag::any,
+                        memory::format_tag::any, memory::format_tag::any,
+                        EXPAND_SIZES_2D(2, 32, 0, 6, 6)}));
 
 INSTANTIATE_TEST_SUITE_P(TestInnerProductBackwardDataEF,
         inner_product_test_float,
         ::testing::Values(
-                inprod_test_params_float {memory::format_tag::any,
-                        memory::format_tag::any, memory::format_tag::any,
-                        EXPAND_SIZES_2D(2, 0, 48, 6, 6), true,
-                        dnnl_invalid_arguments},
                 inprod_test_params_float {memory::format_tag::any,
                         memory::format_tag::any, memory::format_tag::any,
                         EXPAND_SIZES_2D(-1, 32, 48, 6, 6), true,

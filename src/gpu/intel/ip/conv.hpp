@@ -50,6 +50,9 @@ struct conv_fwd_t : public primitive_t {
                     utils::one_of(desc()->prop_kind, forward_training,
                             forward_inference),
                     VERBOSE_BAD_PROPKIND);
+            VDISPATCH_INNER_PRODUCT(
+                    !memory_desc_wrapper(weights_md()).has_zero_dim(),
+                    VERBOSE_EMPTY_TENSOR, "weights");
 
             VDISPATCH_INNER_PRODUCT_SC(
                     set_default_params(true), VERBOSE_UNSUPPORTED_TAG);

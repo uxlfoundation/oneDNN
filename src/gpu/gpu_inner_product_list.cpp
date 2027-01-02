@@ -14,6 +14,7 @@
 * limitations under the License.
 *******************************************************************************/
 
+#include "common/memory_desc_wrapper.hpp"
 #include "gpu/gpu_impl_list.hpp"
 
 #if DNNL_GPU_VENDOR == DNNL_VENDOR_INTEL
@@ -77,6 +78,14 @@ const std::map<pk_impl_key_t, std::vector<impl_list_item_t>>
 const impl_list_item_t *get_inner_product_impl_list(
         const inner_product_desc_t *desc) {
     static const impl_list_item_t empty_list[] = {nullptr};
+
+#if DNNL_GPU_VENDOR != DNNL_VENDOR_INTEL
+    // Other backends treat empty weights as a no-op even for non-empty outputs.
+    const auto &weights_md = desc->prop_kind == backward_weights
+            ? desc->diff_weights_desc
+            : desc->weights_desc;
+    if (memory_desc_wrapper(weights_md).has_zero_dim()) return empty_list;
+#endif
 
     const bool is_fwd = utils::one_of(
             desc->prop_kind, forward_training, forward_inference);

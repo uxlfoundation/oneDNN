@@ -45,6 +45,7 @@ bcast_set_t get_all_strategies_supported_by_injector() {
             broadcasting_strategy_t::per_mb_w, broadcasting_strategy_t::per_w,
             broadcasting_strategy_t::per_hw, broadcasting_strategy_t::batch,
             broadcasting_strategy_t::spatial,
+            broadcasting_strategy_t::shared_axes,
             broadcasting_strategy_t::no_broadcast};
 }
 
@@ -114,6 +115,25 @@ bool is_bcast_supported(const dnnl::impl::memory_desc_t &src1_desc,
     return true;
 }
 
+// Physical order from outermost to innermost, including plain permutations.
+static std::array<int, DNNL_MAX_NDIMS> dst_dim_order(
+        const memory_desc_wrapper &dst_d) {
+    const int ndims = dst_d.ndims();
+    const auto &dst_dims = dst_d.dims();
+    const auto &dst_strides = dst_d.blocking_desc().strides;
+    std::array<int, DNNL_MAX_NDIMS> perm {};
+    std::iota(perm.begin(), perm.begin() + ndims, 0);
+    std::sort(perm.begin(), perm.begin() + ndims, [&](int a, int b) {
+        if (dst_strides[a] != dst_strides[b])
+            return dst_strides[a] > dst_strides[b];
+        // A unit dim may share a stride with another dim, the unit one goes
+        // inner, and the natural order keeps the sort deterministic.
+        if (dst_dims[a] != dst_dims[b]) return dst_dims[a] > dst_dims[b];
+        return a < b;
+    });
+    return perm;
+}
+
 // A layout-specific rhs offset is derived from the dst offset with broadcast
 // dims removed. It addresses rhs correctly only when rhs is dense and follows
 // the dst dim order. Unit rhs dims are skipped since their strides don't
@@ -123,19 +143,7 @@ static bool rhs_follows_dst_order(
     if (!rhs_d.is_plain()) return false;
 
     const int ndims = dst_d.ndims();
-    const auto &dst_dims = dst_d.dims();
-    const auto &dst_strides = dst_d.blocking_desc().strides;
-    std::vector<int> perm(ndims);
-    std::iota(perm.begin(), perm.end(), 0);
-    std::sort(perm.begin(), perm.end(), [&](int a, int b) {
-        if (dst_strides[a] != dst_strides[b])
-            return dst_strides[a] > dst_strides[b];
-        // A unit dim may share a stride with another dim, the unit one goes
-        // inner, and the natural order keeps the sort deterministic.
-        if (dst_dims[a] != dst_dims[b]) return dst_dims[a] > dst_dims[b];
-        return a < b;
-    });
-
+    const auto perm = dst_dim_order(dst_d);
     const auto &rhs_dims = rhs_d.dims();
     const auto &rhs_strides = rhs_d.blocking_desc().strides;
     dim_t expected_stride = 1;
@@ -164,14 +172,33 @@ static bool rhs_dense_along_dst_inner_dim(
             || rhs_d.blocking_desc().strides[inner_dim] == 1;
 }
 
+static int get_vectorized_dim(const memory_desc_wrapper &dst_d, int dim) {
+    return dim >= 0 ? dim : dst_d.ndims() - 1;
+}
+
 bool is_supported(cpu_isa_t isa, const dnnl::impl::memory_desc_t &src1_desc,
         const memory_desc_wrapper &dst_d,
-        const bcast_set_t &supported_strategy_set) {
+        const bcast_set_t &supported_strategy_set, int vectorized_dim) {
     VCHECK_BIN_INJ_BOOL(is_data_supported(isa, src1_desc.data_type),
             VERBOSE_ISA_DT_MISMATCH);
     const memory_desc_wrapper rhs_d(src1_desc);
     const auto bcast_type = get_rhs_arg_broadcasting_strategy(
             src1_desc, dst_d, supported_strategy_set);
+    if (bcast_type == broadcasting_strategy_t::shared_axes) {
+        // The RHS can have a different dimension order. Only the SIMD load
+        // needs consecutive elements when the RHS varies across lanes.
+        const int dim = get_vectorized_dim(dst_d, vectorized_dim);
+        VCHECK_BIN_INJ_BOOL(dim >= 0 && dim < dst_d.ndims() && dst_d.is_plain()
+                        && !dst_d.has_runtime_dims_or_strides()
+                        && rhs_d.is_plain(),
+                VERBOSE_UNSUPPORTED_TAG);
+        VCHECK_BIN_INJ_BOOL(rhs_d.is_dense(true) && dst_d.strides()[dim] == 1
+                        && (rhs_d.dims()[dim] == 1
+                                || rhs_d.strides()[dim] == 1),
+                VERBOSE_NONTRIVIAL_STRIDE);
+        return true;
+    }
+
     const bool rhs_nontrivial_strides = !rhs_d.is_dense(true)
             || (rhs_d.is_plain() && !rhs_follows_dst_order(dst_d, rhs_d));
     if (rhs_nontrivial_strides) {
@@ -540,7 +567,16 @@ static void restore_stack(jit_generator_t *host, const Vmm &vmm) {
 }
 
 static bool rhs_addr_with_broadcast(
-        broadcasting_strategy_t rhs_broadcasting_strategy) {
+        broadcasting_strategy_t rhs_broadcasting_strategy,
+        const memory_desc_wrapper &dst_d, const memory_desc_wrapper &rhs_d,
+        int vectorized_dim) {
+    if (rhs_broadcasting_strategy == broadcasting_strategy_t::shared_axes) {
+        const int dim = get_vectorized_dim(dst_d, vectorized_dim);
+        return rhs_d.dims()[dim] == 1;
+    }
+    if (rhs_broadcasting_strategy == broadcasting_strategy_t::spatial)
+        return injector_utils::get_layout_type(dst_d)
+                == injector_utils::layout_t::ncsp;
     return utils::one_of(rhs_broadcasting_strategy,
             broadcasting_strategy_t::scalar,
             broadcasting_strategy_t::per_oc_spatial,
@@ -644,16 +680,18 @@ void jit_uni_binary_injector_t<Vmm>::compute_vector_range_impl(
     const auto src2_desc = get_src2_desc(post_op, dst_d);
     const auto &vmm_tail_idx = rhs_arg_params.vmm_tail_idx_;
     const bool tail_exists_in_range = !vmm_tail_idx.empty();
+    const bool broadcast = rhs_addr_with_broadcast(rhs_broadcasting_strategy,
+            dst_d, memory_desc_wrapper(src1_desc),
+            rhs_arg_static_params_.vectorized_dim);
     // Strategies that read the right-hand side through a broadcast address,
     // which `inject_binary` loads into the helper vmm on non-avx512.
-    const bool bcast_f32_non_avx512 = !has_avx512_core_
-            && rhs_addr_with_broadcast(rhs_broadcasting_strategy)
+    const bool bcast_f32_non_avx512 = !has_avx512_core_ && broadcast
             && rhs_arg_data_type == data_type::f32;
     const bool should_preserve_vmm_tail = tail_exists_in_range
-            && (!has_avx512_core_
-                    || !utils::one_of(rhs_broadcasting_strategy,
-                            broadcasting_strategy_t::scalar,
-                            broadcasting_strategy_t::per_oc_spatial)
+            && (!has_avx512_core_ || !broadcast
+                    || utils::one_of(rhs_broadcasting_strategy,
+                            broadcasting_strategy_t::per_oc_d,
+                            broadcasting_strategy_t::per_mb)
                     || rhs_arg_data_type != data_type::f32);
     // Compare ops and ternary inputs always go through the helper vmm.
     const bool dt_helper_vmm_needed
@@ -883,6 +921,7 @@ Xbyak::Address jit_uni_binary_injector_t<Vmm>::prepare_rhs_arg_addr(int vmm_idx,
     static constexpr auto rhs_arg_ptr_size = sizeof(const void *);
     const auto &abi_param_offset = rhs_arg_static_params_.abi_param_offset;
     const auto &rhs_helper_reg = rhs_arg_static_params_.rhs_helper_reg;
+    const memory_desc_wrapper rhs_d(rhs_md);
     const auto rhs_arg_elem_size = types::data_type_size(rhs_md.data_type);
 
     if (is_first || is_ternary_input) {
@@ -972,11 +1011,19 @@ Xbyak::Address jit_uni_binary_injector_t<Vmm>::prepare_rhs_arg_addr(int vmm_idx,
                         rhs_arg_elem_size, is_first);
                 break;
             }
+            case broadcasting_strategy_t::shared_axes: {
+                append_shared_axes_offset(*out_reg, out_elem_off_vals, vmm_idx,
+                        rhs_addr_reg, rhs_helper_reg, rhs_arg_elem_size,
+                        is_first, rhs_d);
+                break;
+            }
             default: assert(!"Broadcasting type not supported");
         }
     }
 
-    return rhs_addr_with_broadcast(rhs_broadcasting_strategy)
+    return rhs_addr_with_broadcast(rhs_broadcasting_strategy,
+                   rhs_arg_static_params_.dst_d, rhs_d,
+                   rhs_arg_static_params_.vectorized_dim)
             ? host_->ptr_b[rhs_addr_reg]
             : host_->ptr[rhs_addr_reg];
 }
@@ -2809,6 +2856,74 @@ void jit_uni_binary_injector_t<Vmm>::calculate_mb_oc_cspn_partial(
     host_->mov(tmp_reg,
             elem_size_bytes > 1 ? offset_adj << math::ilog2q(elem_size_bytes)
                                 : offset_adj);
+}
+
+// A kernel block stays within each logical dimension, so its origin and
+// the displacement of each accumulator can be converted independently.
+// Decode both in the same stride order. Only the origin needs JIT code.
+template <typename Vmm>
+void jit_uni_binary_injector_t<Vmm>::append_shared_axes_offset(
+        const Xbyak::Reg64 &out_reg,
+        const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val, int vmm_idx,
+        const Xbyak::Reg64 &addr_reg, const Xbyak::Reg64 &tmp_reg,
+        dim_t elem_size_bytes, bool is_first,
+        const memory_desc_wrapper &rhs_d) const {
+    const auto &addr_cache_reg = rhs_arg_static_params_.rhs_addr_cache_reg;
+    const auto &dst_d = rhs_arg_static_params_.dst_d;
+    const auto &dst_strides = dst_d.blocking_desc().strides;
+    const auto &rhs_strides = rhs_d.blocking_desc().strides;
+    const auto perm = dst_dim_order(dst_d);
+
+    // Inner broadcast axes cannot contribute to the RHS address.
+    int end = dst_d.ndims();
+    while (end > 0 && rhs_d.dims()[perm[end - 1]] == 1)
+        --end;
+
+    if (is_first) {
+        calculate_no_broadcast_base(out_reg, tmp_reg);
+        const auto rax = host_->rax;
+        const auto rdx = host_->rdx;
+        const injector_utils::conditional_register_preserve_guard_t
+                register_guard {
+                        utils::one_of(out_reg, rax, rdx), host_, {out_reg}};
+
+        host_->mov(rdx, tmp_reg);
+        for (int i = 0; i < end; ++i) {
+            const int d = perm[i];
+            if (dst_d.dims()[d] == 1) continue;
+            host_->mov(rax, rdx);
+            if (dst_strides[d] != 1) {
+                host_->mov(tmp_reg, dst_strides[d]);
+                host_->xor_(rdx, rdx);
+                host_->div(tmp_reg);
+            }
+            // rax holds the coordinate, rdx the remaining dst offset.
+            if (rhs_d.dims()[d] == 1) continue;
+            if (rhs_strides[d] != 1) {
+                host_->mov(tmp_reg, rhs_strides[d]);
+                host_->imul(rax, tmp_reg);
+            }
+            const int scale = static_cast<int>(elem_size_bytes);
+            host_->lea(addr_reg, host_->ptr[addr_reg + rax * scale]);
+        }
+        host_->mov(addr_cache_reg, addr_reg);
+    } else {
+        host_->mov(addr_reg, addr_cache_reg);
+    }
+
+    const auto it = vmm_idx_to_out_elem_off_val.find(vmm_idx);
+    if (it == vmm_idx_to_out_elem_off_val.end()) return;
+    dim_t rem = it->second / types::data_type_size(dst_d.data_type());
+    dim_t rhs_offset = 0;
+    for (int i = 0; i < end && rem != 0; ++i) {
+        const int d = perm[i];
+        if (dst_d.dims()[d] == 1) continue;
+        if (rhs_d.dims()[d] != 1)
+            rhs_offset += (rem / dst_strides[d]) * rhs_strides[d];
+        rem %= dst_strides[d];
+    }
+    if (rhs_offset != 0)
+        host_->safe_add(addr_reg, rhs_offset * elem_size_bytes, tmp_reg);
 }
 
 template <typename Vmm>

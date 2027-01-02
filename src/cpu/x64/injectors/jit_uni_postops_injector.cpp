@@ -371,7 +371,7 @@ post_ops_ok_args_t::post_ops_ok_args_t(const cpu_isa_t isa,
         const post_ops_t &post_ops, const memory_desc_wrapper *dst_d,
         const bool sum_at_pos_0_only, const bool sum_requires_scale_one,
         const bool sum_requires_zp_zero, const bool sum_requires_same_params,
-        const bcast_set_t &enabled_bcast_strategy)
+        const bcast_set_t &enabled_bcast_strategy, int vectorized_dim)
     : isa(isa)
     , accepted_post_op_types(accepted_post_op_types)
     , post_ops(post_ops)
@@ -380,7 +380,8 @@ post_ops_ok_args_t::post_ops_ok_args_t(const cpu_isa_t isa,
     , sum_requires_scale_one(sum_requires_scale_one)
     , sum_requires_zp_zero(sum_requires_zp_zero)
     , sum_requires_same_params(sum_requires_same_params)
-    , enabled_bcast_strategy(enabled_bcast_strategy) {};
+    , enabled_bcast_strategy(enabled_bcast_strategy)
+    , vectorized_dim(vectorized_dim) {};
 
 bool post_ops_ok(const post_ops_ok_args_t &post_ops_ok_args) {
     const cpu_isa_t isa = post_ops_ok_args.isa;
@@ -395,6 +396,7 @@ bool post_ops_ok(const post_ops_ok_args_t &post_ops_ok_args) {
             = post_ops_ok_args.sum_requires_same_params;
     const auto &enabled_bcast_strategy
             = post_ops_ok_args.enabled_bcast_strategy;
+    const int vectorized_dim = post_ops_ok_args.vectorized_dim;
 
     // Save scale and zero point of first sum postop in order to check that any
     // subsequent sum postops have the same values. Callers that apply sum with
@@ -455,7 +457,7 @@ bool post_ops_ok(const post_ops_ok_args_t &post_ops_ok_args) {
 
                         bool ok = binary_injector::is_supported(isa,
                                 binary_injector::get_src1_desc(entry, *dst_d),
-                                *dst_d, enabled_bcast_strategy);
+                                *dst_d, enabled_bcast_strategy, vectorized_dim);
                         if (entry.is_binary_with_ternary_op()) {
                             const auto src2_d = binary_injector::get_src2_desc(
                                     entry, *dst_d);

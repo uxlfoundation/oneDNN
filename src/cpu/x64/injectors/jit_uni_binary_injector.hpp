@@ -154,6 +154,9 @@ struct rhs_arg_static_params_t {
     int abi_param_offset;
     dim_t dst_orig_offset;
     memory_desc_wrapper dst_d;
+    // Logical destination dimension along which the kernel
+    // vectorizes its output. Unspecified if negative.
+    int vectorized_dim = -1;
     int tail_size;
     Xbyak::Opmask tail_opmask;
     bool use_exact_tail_scalar_bcast;
@@ -272,7 +275,7 @@ bool is_bcast_supported(const dnnl::impl::memory_desc_t &src1_desc,
  */
 bool is_supported(cpu_isa_t isa, const dnnl::impl::memory_desc_t &src1_desc,
         const memory_desc_wrapper &dst_d,
-        const bcast_set_t &supported_strategy_set);
+        const bcast_set_t &supported_strategy_set, int vectorized_dim = -1);
 
 /*
  * Main mechanism responsible for injecting binary postops supporting various
@@ -612,6 +615,12 @@ private:
             const dim_t *strides, const Xbyak::Reg64 &tmp_reg) const;
     void calculate_mb_oc_cspn_partial(const dim_t *strides, const dim_t offset,
             const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes) const;
+
+    void append_shared_axes_offset(const Xbyak::Reg64 &out_reg,
+            const std::map<int, dim_t> &vmm_idx_to_out_elem_off_val,
+            int vmm_idx, const Xbyak::Reg64 &addr_reg,
+            const Xbyak::Reg64 &tmp_reg, dim_t elem_size_bytes, bool is_first,
+            const memory_desc_wrapper &rhs_d) const;
 
     template <typename T>
     void execute_cmp_binary(const Vmm &dst, const Vmm &lhs, const T &rhs,

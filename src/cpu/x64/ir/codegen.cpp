@@ -61,7 +61,7 @@ std::unique_ptr<postops_injector_t> make_postops_injector(
     return std::unique_ptr<postops_injector_t>(new postops_injector_t(gen,
             gen.max_cpu_isa(), *cfg.post_ops, *cfg.dst_md, cfg.bcast_set,
             abi_param1, cfg.rhs_arg_offset, cfg.dst_orig_off, tail_elems,
-            eltwise_opmask, binary_tail_opmask));
+            eltwise_opmask, binary_tail_opmask, cfg.vectorized_dim));
 }
 
 // Generator that `inject_postops_bytes()` emits one `inject_postops` operation

@@ -542,6 +542,14 @@ struct brgemm_desc_t {
         return transA;
     }
 
+    // A transposed GEMV with a column output packs M into SIMD lanes.
+    // Other kernels advance along N when loading binary post-op arguments.
+    int postops_vectorized_dim() const {
+        if (!dst_md()) return -1;
+        const bool along_m = is_gemv && gemv_acc_is_vector() && !treat_y_as_row;
+        return dst_md()->ndims - (along_m ? 2 : 1);
+    }
+
     // Number of accumulator indices (`bd`) processed in the current GEMV block.
     //
     // non-transA:

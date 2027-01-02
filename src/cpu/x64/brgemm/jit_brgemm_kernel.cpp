@@ -122,12 +122,14 @@ struct jit_brgemm_kernel_t : public brgemm_kernel_t {
 
             // The address cache register must not be `reg64_fp8_aux` (see the
             // note on fp8 emulator registers).
-            const binary_injector::rhs_arg_static_params_t rhs_sp {
+            binary_injector::rhs_arg_static_params_t rhs_sp {
                     vmm_tmp(0).getIdx(), this->r14, this->r15, this->rbx,
                     preserve_gpr, preserve_vmm,
                     GET_OFF(post_ops_binary_rhs_arg_vec), GET_OFF(data_C_ptr_),
                     dst_md_wrapper, tail_size, k_mask,
                     use_exact_tail_scalar_bcast};
+
+            rhs_sp.vectorized_dim = brg.postops_vectorized_dim();
 
             // The transA GEMV kernel with `y` as a column vectorizes the
             // accumulators along M. For 3D dst {B, M, 1}, M is the channel

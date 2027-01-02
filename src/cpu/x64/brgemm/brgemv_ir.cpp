@@ -756,6 +756,7 @@ struct jit_brgemv_ir_kernel_t : public brgemm_kernel_t {
             ir::postops_config_t &postops = codegen_cfg.postops;
             postops.post_ops = &brg_.attr()->post_ops_;
             postops.dst_md = brg_.dst_md();
+            postops.vectorized_dim = brg_.postops_vectorized_dim();
             // The transA accumulators run along M, the channel dimension of 3D
             // dst {B, M, 1}, so per_oc_spatial and per_mb_spatial don't apply.
             if (brg_.transA && !brg_.treat_y_as_row
@@ -823,7 +824,8 @@ status_t brgemv_ir_supported(const brgemm_desc_t &brg) {
                         /*sum_requires_zp_zero=*/false,
                         /*sum_requires_same_params=*/false,
                         binary_injector::
-                                get_all_strategies_supported_by_injector()}),
+                                get_all_strategies_supported_by_injector(),
+                        brg.postops_vectorized_dim()}),
                 VERBOSE_UNSUPPORTED_POSTOP);
 
         // The binary injector loads an fp8 argument through fp8 converters,

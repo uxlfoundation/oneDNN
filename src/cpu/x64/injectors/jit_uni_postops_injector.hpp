@@ -213,7 +213,8 @@ struct post_ops_ok_args_t {
             const bool sum_at_pos_0_only, const bool sum_requires_scale_one,
             const bool sum_requires_zp_zero = true,
             const bool sum_requires_same_params = true,
-            const bcast_set_t &enabled_bcast_strategy = default_strategies());
+            const bcast_set_t &enabled_bcast_strategy = default_strategies(),
+            int vectorized_dim = -1);
 
     const cpu_isa_t isa;
     const std::vector<post_op_type> &accepted_post_op_types;
@@ -224,6 +225,7 @@ struct post_ops_ok_args_t {
     const bool sum_requires_zp_zero;
     const bool sum_requires_same_params;
     const bcast_set_t enabled_bcast_strategy;
+    const int vectorized_dim;
 };
 
 bool post_ops_ok(const post_ops_ok_args_t &args);
